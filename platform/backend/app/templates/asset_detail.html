@@ -40,7 +40,6 @@
           <div class="v">
             {% if asset.storage_type or asset.storage_capacity %}
               {{ asset.storage_type or '' }} {{ asset.storage_capacity or '' }}
-              {% if asset.storage %}<small class="text-muted">· raw: {{ asset.storage }}</small>{% endif %}
             {% else %}{{ asset.storage or '—' }}{% endif %}
           </div>
           <div class="k">Mainboard</div><div class="v">{{ asset.mainboard or '—' }}</div>
