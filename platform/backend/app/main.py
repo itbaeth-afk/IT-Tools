@@ -16,8 +16,16 @@ from starlette.responses import RedirectResponse
 
 from .config import get_settings
 from .database import Base, SessionLocal, engine
-from .models import AssignmentMode, Setting
+from .models import Antivirus, AssignmentMode, Setting
 from .routers import legacy, web
+
+# Antivirus brands seeded into the DB on first boot, so every freshly deployed
+# instance shows a usable dropdown immediately. The user can add/delete from
+# the client; we never re-seed once the flag below is set (so deletions stick).
+_DEFAULT_ANTIVIRUSES = (
+    "ESET NOD32", "Kaspersky", "Windows Defender", "Bitdefender",
+    "McAfee", "Trend Micro", "Norton 360", "Avast", "AVG", "Sophos",
+)
 
 settings = get_settings()
 
@@ -34,7 +42,13 @@ def _create_schema_and_seed() -> None:
     try:
         if not db.get(Setting, "assignment_mode"):
             db.add(Setting(key="assignment_mode", value=AssignmentMode.SELF_PULL))
-            db.commit()
+        if not db.get(Setting, "antiviruses_seeded"):
+            existing = {a.name.lower() for a in db.query(Antivirus).all()}
+            for name in _DEFAULT_ANTIVIRUSES:
+                if name.lower() not in existing:
+                    db.add(Antivirus(name=name))
+            db.add(Setting(key="antiviruses_seeded", value="1"))
+        db.commit()
     finally:
         db.close()
 

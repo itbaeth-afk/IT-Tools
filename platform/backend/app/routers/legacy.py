@@ -169,6 +169,22 @@ def _add_option(db: Session, model, name: str | None) -> dict:
     return {"ok": True, "added": True, "name": trimmed}
 
 
+def _remove_option(db: Session, model, name: str | None) -> dict:
+    if not name or not str(name).strip():
+        return {"ok": False, "error": "Empty name"}
+    trimmed = str(name).strip()
+    item = (
+        db.query(model)
+        .filter(func.lower(model.name) == trimmed.lower())
+        .first()
+    )
+    if not item:
+        return {"ok": True, "removed": False, "name": trimmed}
+    db.delete(item)
+    db.commit()
+    return {"ok": True, "removed": True, "name": trimmed}
+
+
 @router.api_route("/exec", methods=["GET", "POST"])
 async def exec_endpoint(request: Request, db: Session = Depends(get_db)):
     params = await _read_params(request)
@@ -188,4 +204,8 @@ async def exec_endpoint(request: Request, db: Session = Depends(get_db)):
         return _add_option(db, Department, params.get("name"))
     if action == "addAntivirus":
         return _add_option(db, Antivirus, params.get("name"))
+    if action == "removeDepartment":
+        return _remove_option(db, Department, params.get("name"))
+    if action == "removeAntivirus":
+        return _remove_option(db, Antivirus, params.get("name"))
     return {"ok": False, "error": f"Unknown action: {action}"}
