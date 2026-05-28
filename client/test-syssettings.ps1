@@ -39,3 +39,11 @@ Write-Host '5) Switch Input Language Hotkey'
 $hk = Get-InputHotkeyCode
 $hkLabel = if ($script:HotkeyLabels.Contains($hk)) { $script:HotkeyLabels[$hk] } else { "Unknown ($hk)" }
 Write-Host ('   {0}  (registry code = {1})' -f $hkLabel, $hk)
+
+Write-Host ''
+Write-Host '6) Time Zone'
+$tzId = Get-CurrentTimeZoneId
+$tzObj = Get-AllTimeZones | Where-Object { $_.Id -eq $tzId } | Select-Object -First 1
+$tzLabel = if ($tzObj) { $tzObj.Display } else { $tzId }
+Write-Host ('   {0}  (Id = {1})' -f $tzLabel, $tzId)
+Write-Host ('   Available zones: {0}' -f (Get-AllTimeZones).Count)

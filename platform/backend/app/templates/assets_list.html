@@ -84,6 +84,9 @@
             <a href="/assets/{{ a.id }}" class="text-decoration-none fw-semibold">
               {{ a.device_code or a.pc_name or ('#%d' % a.id) }}
             </a>
+            <a href="/assets/{{ a.id }}/edit" class="ms-1 text-muted text-decoration-none" title="แก้ไข">
+              <i class="bi bi-pencil-square"></i>
+            </a>
           </td>
           <td>{{ a.assigned_user or '—' }}</td>
           <td>{{ a.department or '—' }}</td>

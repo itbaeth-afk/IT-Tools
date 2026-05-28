@@ -4,51 +4,31 @@
   <h1><i class="bi bi-gear"></i> ตั้งค่า</h1>
 </div>
 
-<div class="row g-3">
-  <div class="col-12 col-lg-7">
-    <div class="card">
-      <div class="card-body">
-        <h5 class="card-title">โหมดรับงาน</h5>
-        <p class="text-muted small">
-          เลือกวิธีกระจายงานให้แอดมินเมื่อมีใบงานใหม่ — หัวหน้าสามารถมอบหมายใหม่ได้ตลอดเวลาโดยไม่ขึ้นกับโหมดนี้
-        </p>
-        <form method="post" action="/settings">
-          <div class="form-check mb-2">
-            <input class="form-check-input" type="radio" name="assignment_mode" id="m1"
-                   value="round_robin" {% if assignment_mode=='round_robin' %}checked{% endif %}>
-            <label class="form-check-label" for="m1">
-              <strong>ตามลำดับ (Round-robin)</strong> — งานใหม่จ่ายให้แอดมินถัดไปอัตโนมัติ
-              ข้ามคนที่ตั้ง "ไม่ว่าง"
-            </label>
-          </div>
-          <div class="form-check mb-3">
-            <input class="form-check-input" type="radio" name="assignment_mode" id="m2"
-                   value="self_pull" {% if assignment_mode=='self_pull' %}checked{% endif %}>
-            <label class="form-check-label" for="m2">
-              <strong>ดึงเอง (Self-pull)</strong> — งานใหม่เข้า pool, แอดมินกดรับเอง
-              คนแรกที่กดได้งาน
-            </label>
-          </div>
-          <button class="btn btn-primary"><i class="bi bi-check2"></i> บันทึก</button>
-        </form>
+<div class="card" style="max-width: 720px">
+  <div class="card-body">
+    <h5 class="card-title">โหมดรับงาน</h5>
+    <p class="text-muted small">
+      เลือกวิธีกระจายงานให้แอดมินเมื่อมีใบงานใหม่ — หัวหน้าสามารถมอบหมายใหม่ได้ตลอดเวลาโดยไม่ขึ้นกับโหมดนี้
+    </p>
+    <form method="post" action="/settings">
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="radio" name="assignment_mode" id="m1"
+               value="round_robin" {% if assignment_mode=='round_robin' %}checked{% endif %}>
+        <label class="form-check-label" for="m1">
+          <strong>ตามลำดับ (Round-robin)</strong> — งานใหม่จ่ายให้แอดมินถัดไปอัตโนมัติ
+          ข้ามคนที่ตั้ง "ไม่ว่าง"
+        </label>
       </div>
-    </div>
-  </div>
-
-  <div class="col-12 col-lg-5">
-    <div class="card">
-      <div class="card-body">
-        <h5 class="card-title">เกี่ยวกับ</h5>
-        <p class="small text-muted mb-2">{{ app_name }}</p>
-        <p class="small mb-1">ตอนนี้ {% if assignment_mode=='round_robin' %}<strong>ตามลำดับ</strong>{% else %}<strong>ดึงเอง</strong>{% endif %}</p>
-        <hr>
-        <p class="small text-muted mb-0">
-          PowerShell collector ส่งข้อมูลเข้าผ่าน <code>POST /exec</code> ด้วย API token
-          (ตั้งใน <code>.env</code>) — เปลี่ยนแค่ URL ในไฟล์ <code>client/config.json</code>
-          เป็น <code>http://&lt;truenas-ip&gt;:8000/exec</code>
-        </p>
+      <div class="form-check mb-3">
+        <input class="form-check-input" type="radio" name="assignment_mode" id="m2"
+               value="self_pull" {% if assignment_mode=='self_pull' %}checked{% endif %}>
+        <label class="form-check-label" for="m2">
+          <strong>ดึงเอง (Self-pull)</strong> — งานใหม่เข้า pool, แอดมินกดรับเอง
+          คนแรกที่กดได้งาน
+        </label>
       </div>
-    </div>
+      <button class="btn btn-primary"><i class="bi bi-check2"></i> บันทึก</button>
+    </form>
   </div>
 </div>
 {% endblock %}

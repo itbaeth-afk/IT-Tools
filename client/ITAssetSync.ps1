@@ -632,18 +632,21 @@ function Show-MainWindow {
     $script:y += 22
 
     # --- Action buttons ---
-    $btnSettings = New-Object System.Windows.Forms.Button
-    $btnSettings.Text = 'Settings'
-    $btnSettings.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $btnSettings.Size = New-Object System.Drawing.Size(110, 38)
-    $form.Controls.Add($btnSettings)
-
+    # "Windows Config" sits in front of "Settings" so the two are visually
+    # distinct -- "Settings" is for the app/server URL+token; "Windows Config"
+    # is for actual Windows OS knobs (rename PC, time zone, locale, etc.).
     $btnSysSet = New-Object System.Windows.Forms.Button
-    $btnSysSet.Text = 'System Settings'
-    $btnSysSet.Location = New-Object System.Drawing.Point(135, $script:y)
+    $btnSysSet.Text = 'Windows Config'
+    $btnSysSet.Location = New-Object System.Drawing.Point($labelX, $script:y)
     $btnSysSet.Size = New-Object System.Drawing.Size(140, 38)
     $form.Controls.Add($btnSysSet)
     $btnSysSet.Add_Click({ Show-SystemSettingsDialog })
+
+    $btnSettings = New-Object System.Windows.Forms.Button
+    $btnSettings.Text = 'Settings'
+    $btnSettings.Location = New-Object System.Drawing.Point(160, $script:y)
+    $btnSettings.Size = New-Object System.Drawing.Size(110, 38)
+    $form.Controls.Add($btnSettings)
 
     $btnSubmit = New-Object System.Windows.Forms.Button
     $btnSubmit.Text = 'Send to Cloud'
@@ -992,6 +995,39 @@ function Set-InputHotkeyCode {
     Set-ItemProperty 'HKCU:\Keyboard Layout\Toggle' -Name 'Layout Hotkey'   -Value $Code -Type String
 }
 
+# --- Time zone + NTP sync (admin) ------------------------------------------
+# Get-TimeZone -ListAvailable is ~200 ms so we cache it the first time it's
+# asked for. Cache lives for the lifetime of the script process.
+$script:_TZCache = $null
+
+function Get-AllTimeZones {
+    if ($script:_TZCache) { return $script:_TZCache }
+    try {
+        $script:_TZCache = @(Get-TimeZone -ListAvailable -ErrorAction Stop |
+            Sort-Object DisplayName |
+            ForEach-Object { [pscustomobject]@{ Id = $_.Id; Display = $_.DisplayName } })
+    } catch { $script:_TZCache = @() }
+    return $script:_TZCache
+}
+
+function Get-CurrentTimeZoneId {
+    try { return (Get-TimeZone -ErrorAction Stop).Id } catch { return '' }
+}
+
+function Set-CurrentTimeZoneId {
+    param([string]$Id)
+    Set-TimeZone -Id $Id -ErrorAction Stop
+}
+
+function Sync-NtpTime {
+    # Make sure the Windows Time service is up so /resync has something to talk
+    # to. Both calls return text; we just bubble exceptions up to the caller.
+    & sc.exe config w32time start= auto 2>&1 | Out-Null
+    Start-Service w32time -ErrorAction SilentlyContinue
+    $out = & w32tm.exe /resync /force 2>&1
+    return ($out | Out-String).Trim()
+}
+
 # --- The dialog ------------------------------------------------------------
 function Show-SystemSettingsDialog {
     # Replacement design: each section has a master CheckBox ("ทำข้อนี้").
@@ -1002,8 +1038,8 @@ function Show-SystemSettingsDialog {
     $elevated = Test-IsElevated
 
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'System Settings (ตั้งค่าระบบ Windows)'
-    $form.Size = New-Object System.Drawing.Size(700, 720)
+    $form.Text = 'Windows Config (ตั้งค่าระบบ Windows)'
+    $form.Size = New-Object System.Drawing.Size(700, 845)
     $form.StartPosition = 'CenterParent'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false; $form.MinimizeBox = $false
@@ -1170,7 +1206,53 @@ function Show-SystemSettingsDialog {
         $en = $cb5.Checked
         $rbHk1.Enabled = $en; $rbHk2.Enabled = $en; $rbHk3.Enabled = $en; $rbHk4.Enabled = $en
     })
-    $y += 78 + 14
+    $y += 78 + 6
+
+    # ----- 6. Time Zone + NTP resync -----
+    $curTzId = Get-CurrentTimeZoneId
+    $tzAll = Get-AllTimeZones
+    $curTzObj = $tzAll | Where-Object { $_.Id -eq $curTzId } | Select-Object -First 1
+    $curTzLabel = if ($curTzObj) { $curTzObj.Display } else { $curTzId }
+
+    $gb6 = New-Object System.Windows.Forms.GroupBox
+    $gb6.Location = New-Object System.Drawing.Point(15, $y); $gb6.Size = New-Object System.Drawing.Size($bw, 105)
+    $gb6.Text = ''
+    $form.Controls.Add($gb6)
+    $cb6 = New-Object System.Windows.Forms.CheckBox
+    $cb6.Text = "6. Time Zone — ปัจจุบัน: $curTzLabel"
+    $cb6.Location = New-Object System.Drawing.Point(10, 0); $cb6.Size = New-Object System.Drawing.Size(640, 22)
+    $cb6.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    if (-not $elevated) { $cb6.Enabled = $false; $cb6.Text += '  [ต้อง Admin]' }
+    $gb6.Controls.Add($cb6)
+
+    $cbTZ = New-Object System.Windows.Forms.ComboBox
+    $cbTZ.DropDownStyle = 'DropDownList'
+    $cbTZ.Location = New-Object System.Drawing.Point(30, 32); $cbTZ.Size = New-Object System.Drawing.Size(560, 22)
+    $cbTZ.Enabled = $false
+    # Index by display name -> id, since ComboBox.Items only stores strings.
+    $script:_TZDisplayToId = @{}
+    foreach ($tz in $tzAll) {
+        [void]$cbTZ.Items.Add([string]$tz.Display)
+        $script:_TZDisplayToId[$tz.Display] = $tz.Id
+    }
+    if ($curTzObj) { $cbTZ.SelectedItem = $curTzObj.Display }
+    elseif ($cbTZ.Items.Count -gt 0) { $cbTZ.SelectedIndex = 0 }
+    $gb6.Controls.Add($cbTZ)
+
+    $cbSyncNtp = New-Object System.Windows.Forms.CheckBox
+    $cbSyncNtp.Text = 'ซิงค์วันที่/เวลาจากอินเทอร์เน็ตหลัง Apply (w32tm /resync)'
+    $cbSyncNtp.Location = New-Object System.Drawing.Point(30, 62); $cbSyncNtp.Size = New-Object System.Drawing.Size(560, 22)
+    $cbSyncNtp.Enabled = $false
+    $cbSyncNtp.Checked = $true
+    $gb6.Controls.Add($cbSyncNtp)
+
+    $cb6.Add_CheckedChanged({
+        $en = $cb6.Checked
+        $cbTZ.Enabled = $en
+        $cbSyncNtp.Enabled = $en
+    })
+
+    $y += 105 + 14
 
     # ----- Bottom row -----
     $btnElev = New-Object System.Windows.Forms.Button
@@ -1239,6 +1321,24 @@ function Show-SystemSettingsDialog {
             $code = if ($rbHk1.Checked) { '1' } elseif ($rbHk2.Checked) { '2' } elseif ($rbHk3.Checked) { '3' } elseif ($rbHk4.Checked) { '4' } else { '3' }
             try { Set-InputHotkeyCode -Code $code; $applied += "5) Hotkey → $($script:HotkeyLabels[$code])" }
             catch { $errors += "5) Hotkey ล้มเหลว: $($_.Exception.Message)" }
+        }
+        if ($cb6.Checked) {
+            $tzDisp = [string]$cbTZ.SelectedItem
+            $tzId = if ($tzDisp) { $script:_TZDisplayToId[$tzDisp] } else { $null }
+            if (-not $tzId) {
+                $errors += '6) ยังไม่ได้เลือก Time Zone'
+            } else {
+                try {
+                    Set-CurrentTimeZoneId -Id $tzId
+                    $applied += "6) Time Zone → $tzDisp"
+                    if ($cbSyncNtp.Checked) {
+                        $out = Sync-NtpTime
+                        $applied += "   • ซิงค์เวลา: $out"
+                    }
+                } catch {
+                    $errors += "6) Time Zone ล้มเหลว: $($_.Exception.Message)"
+                }
+            }
         }
 
         if ($applied.Count -eq 0 -and $errors.Count -eq 0) {
