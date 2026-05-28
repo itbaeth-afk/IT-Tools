@@ -82,6 +82,63 @@ function Test-ConfigValid {
     return $true
 }
 
+# === Local dropdown lists (Department / Antivirus) ==========================
+# Defaults bundled with the program. On first run the seeded values are
+# written to %APPDATA%\ITAssetSync\config.json under customDepartments /
+# customAntiviruses. The user manages the lists from the main window
+# (+ Add / − Del), changes persist immediately, and they work without a
+# server connection — Add will additionally sync to the backend when the
+# Settings dialog has a valid URL + token.
+$script:DEFAULT_DEPARTMENTS = @()
+$script:DEFAULT_ANTIVIRUSES = @(
+    'ESET NOD32',
+    'Kaspersky',
+    'Windows Defender',
+    'Bitdefender',
+    'McAfee',
+    'Trend Micro',
+    'Norton 360',
+    'Avast',
+    'AVG',
+    'Sophos'
+)
+
+function Get-CustomList {
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet('customDepartments', 'customAntiviruses')]
+        [string]$Property
+    )
+    if ($script:Config -and $script:Config.PSObject.Properties[$Property]) {
+        $v = $script:Config.$Property
+        if ($v -is [System.Collections.IEnumerable] -and -not ($v -is [string])) {
+            return @($v)
+        }
+        return @()
+    }
+    # Missing -> first-time seed with bundled defaults
+    $defaults = switch ($Property) {
+        'customDepartments' { $script:DEFAULT_DEPARTMENTS }
+        'customAntiviruses' { $script:DEFAULT_ANTIVIRUSES }
+    }
+    Set-CustomList -Property $Property -Items $defaults
+    return $defaults
+}
+
+function Set-CustomList {
+    param(
+        [Parameter(Mandatory)][string]$Property,
+        [array]$Items
+    )
+    if (-not $script:Config) { return }
+    if ($script:Config.PSObject.Properties[$Property]) {
+        $script:Config.$Property = @($Items)
+    } else {
+        Add-Member -InputObject $script:Config -NotePropertyName $Property -NotePropertyValue @($Items) -Force
+    }
+    Write-Config $script:Config
+}
+
 # === System info ============================================================
 function Get-SystemInfo {
     $os   = Get-CimInstance Win32_OperatingSystem
@@ -498,13 +555,18 @@ function Show-MainWindow {
     $cbDept = New-Object System.Windows.Forms.ComboBox
     $cbDept.DropDownStyle = 'DropDownList'
     $cbDept.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $cbDept.Size = New-Object System.Drawing.Size(280, 22)
+    $cbDept.Size = New-Object System.Drawing.Size(260, 22)
     $form.Controls.Add($cbDept)
     $btnAddDept = New-Object System.Windows.Forms.Button
     $btnAddDept.Text = '+ Add'
-    $btnAddDept.Location = New-Object System.Drawing.Point(445, ($script:y - 1))
-    $btnAddDept.Size = New-Object System.Drawing.Size(85, 25)
+    $btnAddDept.Location = New-Object System.Drawing.Point(425, ($script:y - 1))
+    $btnAddDept.Size = New-Object System.Drawing.Size(55, 25)
     $form.Controls.Add($btnAddDept)
+    $btnRemDept = New-Object System.Windows.Forms.Button
+    $btnRemDept.Text = '− Del'
+    $btnRemDept.Location = New-Object System.Drawing.Point(485, ($script:y - 1))
+    $btnRemDept.Size = New-Object System.Drawing.Size(55, 25)
+    $form.Controls.Add($btnRemDept)
     $script:y += $rowH
 
     # Email (with autocomplete: past emails from Sheet + @domain auto-append)
@@ -567,13 +629,18 @@ function Show-MainWindow {
     $cbAV = New-Object System.Windows.Forms.ComboBox
     $cbAV.DropDownStyle = 'DropDownList'
     $cbAV.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $cbAV.Size = New-Object System.Drawing.Size(280, 22)
+    $cbAV.Size = New-Object System.Drawing.Size(260, 22)
     $form.Controls.Add($cbAV)
     $btnAddAV = New-Object System.Windows.Forms.Button
     $btnAddAV.Text = '+ Add'
-    $btnAddAV.Location = New-Object System.Drawing.Point(445, ($script:y - 1))
-    $btnAddAV.Size = New-Object System.Drawing.Size(85, 25)
+    $btnAddAV.Location = New-Object System.Drawing.Point(425, ($script:y - 1))
+    $btnAddAV.Size = New-Object System.Drawing.Size(55, 25)
     $form.Controls.Add($btnAddAV)
+    $btnRemAV = New-Object System.Windows.Forms.Button
+    $btnRemAV.Text = '− Del'
+    $btnRemAV.Location = New-Object System.Drawing.Point(485, ($script:y - 1))
+    $btnRemAV.Size = New-Object System.Drawing.Size(55, 25)
+    $form.Controls.Add($btnRemAV)
     $script:y += $rowH
 
     # AV Expire date
@@ -619,7 +686,7 @@ function Show-MainWindow {
     $btnSysSet.Add_Click({ Show-SystemSettingsDialog })
 
     $btnSubmit = New-Object System.Windows.Forms.Button
-    $btnSubmit.Text = 'Submit'
+    $btnSubmit.Text = 'Send to Cloud'
     $btnSubmit.Location = New-Object System.Drawing.Point(280, $script:y)
     $btnSubmit.Size = New-Object System.Drawing.Size(160, 38)
     $btnSubmit.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
@@ -639,13 +706,28 @@ function Show-MainWindow {
         $cbDept.Items.Clear()
         $cbAV.Items.Clear()
         $tbEmail.AutoCompleteCustomSource.Clear()
-        if ($script:Options) {
-            foreach ($d in $script:Options.departments) { [void]$cbDept.Items.Add([string]$d) }
-            foreach ($a in $script:Options.antiviruses) { [void]$cbAV.Items.Add([string]$a) }
-            if ($script:Options.PSObject.Properties['emails'] -and $script:Options.emails) {
-                foreach ($e in $script:Options.emails) { [void]$tbEmail.AutoCompleteCustomSource.Add([string]$e) }
-            }
+
+        # Dropdown contents = union(local custom list, server-returned list).
+        # Deduplicated case-insensitively and sorted; server adds extras the
+        # local list doesn't have, the local list is always there even when
+        # the server is unreachable.
+        $localDept   = @(Get-CustomList 'customDepartments')
+        $localAV     = @(Get-CustomList 'customAntiviruses')
+        $serverDept  = if ($script:Options) { @($script:Options.departments) } else { @() }
+        $serverAV    = if ($script:Options) { @($script:Options.antiviruses) } else { @() }
+
+        $deptItems = ($localDept + $serverDept) | Where-Object { $_ -and $_.ToString().Trim() } |
+                     Group-Object { $_.ToString().ToLower() } | ForEach-Object { $_.Group[0] } | Sort-Object
+        $avItems   = ($localAV   + $serverAV  ) | Where-Object { $_ -and $_.ToString().Trim() } |
+                     Group-Object { $_.ToString().ToLower() } | ForEach-Object { $_.Group[0] } | Sort-Object
+
+        foreach ($d in $deptItems) { [void]$cbDept.Items.Add([string]$d) }
+        foreach ($a in $avItems)   { [void]$cbAV.Items.Add([string]$a) }
+
+        if ($script:Options -and $script:Options.PSObject.Properties['emails'] -and $script:Options.emails) {
+            foreach ($e in $script:Options.emails) { [void]$tbEmail.AutoCompleteCustomSource.Add([string]$e) }
         }
+
         if ($script:Existing -and $script:Existing.Department -and $cbDept.Items.Contains([string]$script:Existing.Department)) {
             $cbDept.SelectedItem = [string]$script:Existing.Department
         } elseif ($cbDept.Items.Count -gt 0) { $cbDept.SelectedIndex = 0 }
@@ -654,57 +736,93 @@ function Show-MainWindow {
             $cbAV.SelectedItem = [string]$script:Existing.Antivirus
         } elseif ($cbAV.Items.Count -gt 0) { $cbAV.SelectedIndex = 0 }
 
+        # Add / Del work entirely off the local list, so they're always on.
+        $btnAddDept.Enabled = $true
+        $btnRemDept.Enabled = $true
+        $btnAddAV.Enabled   = $true
+        $btnRemAV.Enabled   = $true
+
+        # Submit still needs a configured backend.
         if (Test-ConfigValid $script:Config) {
             $btnSubmit.Enabled = $true
-            $btnAddDept.Enabled = $true
-            $btnAddAV.Enabled = $true
-            if ($script:Options) {
-                $lblStatus.Text = ''
-            } else {
-                $lblStatus.Text = 'Configured but server unreachable - check URL/token in Settings.'
-            }
+            $lblStatus.Text = if ($script:Options) { '' }
+                              else { 'ตั้งค่าแล้ว แต่ต่อ server ไม่ได้ — เช็ค URL/Token ใน Settings' }
         } else {
             $btnSubmit.Enabled = $false
-            $btnAddDept.Enabled = $false
-            $btnAddAV.Enabled = $false
-            $lblStatus.Text = 'Not configured. Open Settings to enter Web App URL and token.'
+            $lblStatus.Text = 'ยังไม่ตั้งค่า server — เปิด Settings เพื่อกรอก URL/Token (ยังเพิ่ม/ลบรายการในเครื่องได้)'
         }
     }
     Update-FormState
 
     # --- Button handlers ---
+    # Add: add to the local custom list first (works offline), then best-effort
+    # sync to the server if Settings has a valid URL+token.
     $btnAddDept.Add_Click({
-        $newName = [Microsoft.VisualBasic.Interaction]::InputBox('Enter new Department name:', 'Add Department', '')
-        if ($newName) {
-            try {
-                $r = Invoke-WebApp -Method POST -Action 'addDepartment' -Body @{ name = $newName }
-                if ($r.ok) {
-                    if (-not $cbDept.Items.Contains($r.name)) { [void]$cbDept.Items.Add($r.name) }
-                    $cbDept.SelectedItem = $r.name
-                } else {
-                    [System.Windows.Forms.MessageBox]::Show("Add failed: $($r.error)", 'Error', 'OK', 'Error') | Out-Null
-                }
-            } catch {
-                [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
-            }
+        $newName = [Microsoft.VisualBasic.Interaction]::InputBox('ใส่ชื่อแผนกใหม่:', 'Add Department', '')
+        if (-not $newName) { return }
+        $name = $newName.Trim()
+        if (-not $name) { return }
+
+        $list = @(Get-CustomList 'customDepartments')
+        $exists = $list | Where-Object { $_.ToString().ToLower() -eq $name.ToLower() } | Select-Object -First 1
+        if (-not $exists) {
+            $list += $name
+            Set-CustomList 'customDepartments' $list
+        }
+        Update-FormState
+        $match = $cbDept.Items | Where-Object { $_.ToString().ToLower() -eq $name.ToLower() } | Select-Object -First 1
+        if ($match) { $cbDept.SelectedItem = $match }
+
+        if (Test-ConfigValid $script:Config) {
+            try { Invoke-WebApp -Method POST -Action 'addDepartment' -Body @{ name = $name } | Out-Null } catch {}
         }
     })
 
+    # Del: remove the currently selected item from the local list. Server-side
+    # entries can still appear (we won't push a delete to the server in v1).
+    $btnRemDept.Add_Click({
+        $sel = [string]$cbDept.SelectedItem
+        if (-not $sel) { return }
+        $ans = [System.Windows.Forms.MessageBox]::Show(
+            "ลบ '$sel' ออกจากรายการในเครื่อง?`n(ฝั่ง server ไม่ถูกลบ — ถ้า server มีอยู่จะกลับมาเมื่อ sync ใหม่)",
+            'ยืนยันการลบ', 'YesNo', 'Question')
+        if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        $list = @(Get-CustomList 'customDepartments') | Where-Object { $_.ToString().ToLower() -ne $sel.ToLower() }
+        Set-CustomList 'customDepartments' @($list)
+        Update-FormState
+    })
+
     $btnAddAV.Add_Click({
-        $newName = [Microsoft.VisualBasic.Interaction]::InputBox('Enter new Anti Virus name:', 'Add Anti Virus', '')
-        if ($newName) {
-            try {
-                $r = Invoke-WebApp -Method POST -Action 'addAntivirus' -Body @{ name = $newName }
-                if ($r.ok) {
-                    if (-not $cbAV.Items.Contains($r.name)) { [void]$cbAV.Items.Add($r.name) }
-                    $cbAV.SelectedItem = $r.name
-                } else {
-                    [System.Windows.Forms.MessageBox]::Show("Add failed: $($r.error)", 'Error', 'OK', 'Error') | Out-Null
-                }
-            } catch {
-                [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
-            }
+        $newName = [Microsoft.VisualBasic.Interaction]::InputBox('ใส่ชื่อ Anti Virus ใหม่:', 'Add Anti Virus', '')
+        if (-not $newName) { return }
+        $name = $newName.Trim()
+        if (-not $name) { return }
+
+        $list = @(Get-CustomList 'customAntiviruses')
+        $exists = $list | Where-Object { $_.ToString().ToLower() -eq $name.ToLower() } | Select-Object -First 1
+        if (-not $exists) {
+            $list += $name
+            Set-CustomList 'customAntiviruses' $list
         }
+        Update-FormState
+        $match = $cbAV.Items | Where-Object { $_.ToString().ToLower() -eq $name.ToLower() } | Select-Object -First 1
+        if ($match) { $cbAV.SelectedItem = $match }
+
+        if (Test-ConfigValid $script:Config) {
+            try { Invoke-WebApp -Method POST -Action 'addAntivirus' -Body @{ name = $name } | Out-Null } catch {}
+        }
+    })
+
+    $btnRemAV.Add_Click({
+        $sel = [string]$cbAV.SelectedItem
+        if (-not $sel) { return }
+        $ans = [System.Windows.Forms.MessageBox]::Show(
+            "ลบ '$sel' ออกจากรายการในเครื่อง?`n(ฝั่ง server ไม่ถูกลบ — ถ้า server มีอยู่จะกลับมาเมื่อ sync ใหม่)",
+            'ยืนยันการลบ', 'YesNo', 'Question')
+        if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        $list = @(Get-CustomList 'customAntiviruses') | Where-Object { $_.ToString().ToLower() -ne $sel.ToLower() }
+        Set-CustomList 'customAntiviruses' @($list)
+        Update-FormState
     })
 
     $btnSettings.Add_Click({
@@ -770,7 +888,7 @@ function Show-MainWindow {
         } catch {
             [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
         }
-        $btnSubmit.Enabled = $true; $btnSubmit.Text = 'Submit'
+        $btnSubmit.Enabled = $true; $btnSubmit.Text = 'Send to Cloud'
     })
 
     $btnClose.Add_Click({ $form.Close() })
