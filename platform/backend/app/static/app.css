@@ -139,10 +139,82 @@ html, body {
 .kv .k { color: #64748b; font-size: .9rem; }
 .kv .v { color: #0f172a; font-weight: 500; }
 
-@media (max-width: 880px) {
-  .sidebar { width: 64px; }
-  .sidebar .brand span, .sidebar .nav-link span,
-  .sidebar .sidebar-foot small { display: none; }
-  .sidebar .nav-link { justify-content: center; }
-  .content { max-width: calc(100vw - 64px); padding: 16px; }
+/* --- Mobile topbar + offcanvas sidebar ---
+   On <md screens the sidebar is hidden by default and revealed via
+   Bootstrap's offcanvas. The topbar gives a hamburger toggle. */
+.mobile-topbar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 14px;
+  background: var(--sidebar-bg);
+  color: #fff;
+  position: sticky; top: 0; z-index: 1030;
+  box-shadow: 0 2px 8px rgba(15,23,42,.15);
 }
+.mobile-topbar .brand-mini { font-weight: 600; }
+
+@media (max-width: 767.98px) {
+  .layout { display: block; }
+  .sidebar.offcanvas { width: 280px; }
+  .sidebar .brand { display: none; }
+  .content { max-width: 100vw; padding: 14px; }
+}
+@media (min-width: 768px) {
+  /* offcanvas-md collapses the offcanvas styling on md+ */
+  .sidebar.offcanvas-md {
+    position: sticky; top: 0; height: 100vh;
+    transform: none !important;
+    visibility: visible !important;
+  }
+}
+
+/* --- KPI tile polish for the new dashboard --- */
+.kpi {
+  position: relative;
+  border-left: 4px solid #cbd5e1;
+  transition: transform .12s ease, box-shadow .12s ease;
+}
+.kpi:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(15,23,42,.08); }
+.kpi .icon { position: absolute; top: 14px; right: 16px; font-size: 1.6rem; color: #cbd5e1; opacity: .55; }
+.kpi.danger  { border-left-color: #ef4444; }
+.kpi.warn    { border-left-color: #f59e0b; }
+.kpi.info    { border-left-color: #3b82f6; }
+.kpi.success { border-left-color: #10b981; }
+
+/* Compact bar chart used for workload */
+.bar-row { display: grid; grid-template-columns: 130px 1fr 50px; align-items: center; gap: 10px; padding: 4px 0; }
+.bar-track { height: 8px; background: #e2e8f0; border-radius: 4px; overflow: hidden; }
+.bar-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #38bdf8); }
+.bar-row.warn   .bar-fill { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
+.bar-row.danger .bar-fill { background: linear-gradient(90deg, #ef4444, #f87171); }
+
+/* Alert strip on dashboard */
+.alert-strip {
+  display: flex; gap: 12px; flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.alert-strip .chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 8px 14px; border-radius: 20px; font-size: .9rem;
+  background: #fff; box-shadow: var(--card-shadow);
+  text-decoration: none; color: #0f172a;
+  border-left: 3px solid #cbd5e1;
+}
+.alert-strip .chip.danger  { border-left-color: #ef4444; }
+.alert-strip .chip.warn    { border-left-color: #f59e0b; }
+.alert-strip .chip.info    { border-left-color: #3b82f6; }
+.alert-strip .chip.success { border-left-color: #10b981; }
+.alert-strip .chip strong { color: #0f172a; }
+.alert-strip .chip:hover { background: #f8fafc; }
+
+/* Asset compact card view (mobile fallback) */
+.asset-card { background: #fff; border-radius: 10px; padding: 12px 14px;
+              box-shadow: var(--card-shadow); margin-bottom: 10px; }
+.asset-card .row-top { display: flex; justify-content: space-between; align-items: start; gap: 8px; }
+.asset-card .meta { color: #64748b; font-size: .85rem; }
+
+/* Ticket activity feed item */
+.activity-item {
+  padding: 10px 14px; border-radius: 8px; background: #fff;
+  margin-bottom: 8px; box-shadow: var(--card-shadow);
+}
+.activity-item .time { color: #94a3b8; font-size: .8rem; }

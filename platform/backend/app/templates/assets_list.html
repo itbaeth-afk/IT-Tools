@@ -9,10 +9,10 @@
 </div>
 
 <form class="filter-row row g-2" method="get">
-  <div class="col-md-3">
-    <input class="form-control" name="q" value="{{ filters.q or '' }}" placeholder="ค้น Device Code / Serial / ผู้ใช้ / Brand">
+  <div class="col-12 col-md-4">
+    <input class="form-control" name="q" value="{{ filters.q or '' }}" placeholder="ค้น PC name / Serial / ผู้ใช้ / Brand">
   </div>
-  <div class="col-md-2">
+  <div class="col-6 col-md-2">
     <select class="form-select" name="type">
       <option value="">-- ประเภท --</option>
       {% for t in ASSET_TYPES %}
@@ -20,15 +20,7 @@
       {% endfor %}
     </select>
   </div>
-  <div class="col-md-2">
-    <select class="form-select" name="status">
-      <option value="">-- สถานะ --</option>
-      {% for s in ASSET_STATUSES %}
-      <option value="{{ s }}" {% if filters.status==s %}selected{% endif %}>{{ s }}</option>
-      {% endfor %}
-    </select>
-  </div>
-  <div class="col-md-2">
+  <div class="col-6 col-md-2">
     <select class="form-select" name="department">
       <option value="">-- แผนก --</option>
       {% for d in departments %}
@@ -36,89 +28,115 @@
       {% endfor %}
     </select>
   </div>
-  <div class="col-md-2">
-    <select class="form-select" name="branch">
-      <option value="">-- สาขา --</option>
-      {% for b in branches %}
-      <option value="{{ b }}" {% if filters.branch==b %}selected{% endif %}>{{ b }}</option>
+  <div class="col-6 col-md-2">
+    <select class="form-select" name="status">
+      <option value="">-- สถานะ --</option>
+      {% for s in ASSET_STATUSES %}
+      <option value="{{ s }}" {% if filters.status==s %}selected{% endif %}>{{ s }}</option>
       {% endfor %}
     </select>
   </div>
-  <div class="col-md-1 d-grid">
-    <button class="btn btn-primary"><i class="bi bi-funnel"></i></button>
+  <div class="col-6 col-md-2 d-grid">
+    <button class="btn btn-primary"><i class="bi bi-funnel"></i> Filter</button>
   </div>
 </form>
+
+{# Active-filter chips for the dashboard alert links #}
+{% if filters.av or filters.stale %}
+<div class="mb-2">
+  {% if filters.av == 'warn' %}
+    <span class="badge bg-warning text-dark">AV ใกล้หมดอายุ (30 วัน)</span>
+  {% elif filters.av == 'expired' %}
+    <span class="badge bg-danger">AV หมดอายุแล้ว</span>
+  {% endif %}
+  {% if filters.stale == '1' %}
+    <span class="badge bg-info text-dark">ไม่ sync เกิน 60 วัน</span>
+  {% endif %}
+  <a href="/assets" class="btn btn-sm btn-link">ล้างตัวกรอง</a>
+</div>
+{% endif %}
 
 <div class="table-wrap">
   <div class="table-responsive">
     <table class="table table-hover align-middle mb-0">
       <thead>
         <tr>
-          <th>Status</th>
-          <th>Type</th>
-          <th>Device Code</th>
-          <th>Assigned User</th>
-          <th>Department</th>
-          <th>Brand</th>
-          <th>Model</th>
-          <th>Serial Number</th>
-          <th>CPU</th>
-          <th>Gen</th>
-          <th>RAM</th>
-          <th>Storage</th>
-          <th>OS</th>
-          <th>AV Expiry</th>
-          <th>Purchase</th>
-          <th>Warranty</th>
-          <th>Remote ID</th>
-          <th>Supplier</th>
-          <th></th>
+          <th>PC Name</th>
+          <th class="d-none d-md-table-cell">ประเภท</th>
+          <th>ผู้ใช้ / แผนก</th>
+          <th class="d-none d-lg-table-cell">CPU</th>
+          <th class="d-none d-lg-table-cell">RAM / Storage</th>
+          <th class="d-none d-md-table-cell">OS</th>
+          <th class="d-none d-md-table-cell">Antivirus</th>
+          <th class="d-none d-xl-table-cell">Sync ล่าสุด</th>
+          <th>ซ่อม</th>
+          <th class="text-end"></th>
         </tr>
       </thead>
       <tbody>
-        {% for a in assets %}
+        {% for asset, open_count in rows %}
         <tr>
-          <td><span class="badge bg-asset-{{ a.status or 'Active' }}">{{ a.status or 'Active' }}</span></td>
-          <td><span class="badge bg-type-{{ a.asset_type or 'Other' }}">{{ a.asset_type or '-' }}</span></td>
           <td>
-            <a href="/assets/{{ a.id }}" class="text-decoration-none fw-semibold">
-              {{ a.device_code or a.pc_name or ('#%d' % a.id) }}
+            <a href="/assets/{{ asset.id }}" class="text-decoration-none fw-semibold">
+              {{ asset.pc_name or asset.device_code or ('#%d' % asset.id) }}
             </a>
-            <a href="/assets/{{ a.id }}/edit" class="ms-1 text-muted text-decoration-none" title="แก้ไข">
+            <a href="/assets/{{ asset.id }}/edit" class="ms-1 text-muted text-decoration-none" title="แก้ไข">
               <i class="bi bi-pencil-square"></i>
             </a>
+            <div class="small text-muted">
+              <code>{{ asset.serial_number or '—' }}</code>
+            </div>
           </td>
-          <td>{{ a.assigned_user or '—' }}</td>
-          <td>{{ a.department or '—' }}</td>
-          <td>{{ a.brand or '—' }}</td>
-          <td class="text-truncate" style="max-width: 220px">{{ a.model or '—' }}</td>
-          <td><code class="small">{{ a.serial_number or '—' }}</code></td>
-          <td class="text-truncate" style="max-width: 180px">{{ a.cpu or '—' }}</td>
-          <td>{{ a.cpu_gen or '—' }}</td>
-          <td>{{ a.ram or '—' }}</td>
-          <td>
-            {% if a.storage_type or a.storage_capacity %}
-              {{ a.storage_type or '' }} {{ a.storage_capacity or '' }}
-            {% else %}{{ a.storage or '—' }}{% endif %}
+          <td class="d-none d-md-table-cell">
+            <span class="badge bg-type-{{ asset.asset_type or 'Other' }}">{{ asset.asset_type or '-' }}</span>
           </td>
-          <td>{{ a.os or '—' }}</td>
-          <td><small>{{ a.antivirus_expiry or '—' }}</small></td>
-          <td><small>{{ a.purchase_date or '—' }}</small></td>
-          <td><small>{{ a.warranty_expiry or '—' }}</small></td>
-          <td><small>{{ a.remote_id or '—' }}</small></td>
-          <td class="text-truncate" style="max-width: 200px"><small>{{ a.supplier or '—' }}</small></td>
           <td>
-            <a href="/assets/{{ a.id }}/edit" class="btn btn-sm btn-outline-secondary" title="แก้ไข">
-              <i class="bi bi-pencil"></i>
+            <div>{{ asset.assigned_user or '—' }}</div>
+            <small class="text-muted">{{ asset.department or '' }}</small>
+          </td>
+          <td class="d-none d-lg-table-cell">
+            <small>{{ asset.cpu or '—' }}</small>
+          </td>
+          <td class="d-none d-lg-table-cell">
+            <small>
+              {{ asset.ram or '—' }}
+              {% if asset.storage %}<br>{{ asset.storage }}{% endif %}
+            </small>
+          </td>
+          <td class="d-none d-md-table-cell"><small>{{ asset.os or '—' }}</small></td>
+          <td class="d-none d-md-table-cell">
+            <div class="small">{{ asset.antivirus or '—' }}</div>
+            {% if asset.antivirus_expiry %}
+              <small class="text-muted">{{ asset.antivirus_expiry }}</small>
+            {% endif %}
+          </td>
+          <td class="d-none d-xl-table-cell">
+            <small class="text-muted">
+              {{ asset.last_sync.strftime('%Y-%m-%d') if asset.last_sync else '—' }}
+            </small>
+          </td>
+          <td>
+            {% if open_count and open_count > 0 %}
+              <a href="/tickets?asset_id={{ asset.id }}&status=open"
+                 class="badge bg-danger text-decoration-none" title="คลิกดูใบแจ้งซ่อมของเครื่องนี้">
+                <i class="bi bi-tools"></i> {{ open_count }}
+              </a>
+            {% else %}
+              <small class="text-muted">—</small>
+            {% endif %}
+          </td>
+          <td class="text-end">
+            <a href="/assets/{{ asset.id }}" class="btn btn-sm btn-outline-secondary" title="ดู">
+              <i class="bi bi-chevron-right"></i>
             </a>
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="19" class="text-center text-muted py-4">ไม่มีอุปกรณ์ตรงเงื่อนไข</td></tr>
+        <tr><td colspan="10" class="text-center text-muted py-4">ไม่มีอุปกรณ์ตรงเงื่อนไข</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
 </div>
-<small class="text-muted d-block mt-2">รวม {{ assets|length }} รายการ</small>
+<small class="text-muted d-block mt-2">รวม {{ rows|length }} รายการ</small>
 {% endblock %}

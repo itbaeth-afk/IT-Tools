@@ -8,93 +8,165 @@
   </div>
 </div>
 
+{# === Alert strip — "เห็นปัญหาก่อน" === #}
+{% if urgent_count or overdue_count or av_expired_count or av_warn_count or stale_sync_count %}
+<div class="alert-strip">
+  {% if urgent_count %}
+  <a class="chip danger" href="/tickets?priority=urgent">
+    <i class="bi bi-lightning-charge-fill text-danger"></i>
+    <span>งานเร่งด่วน <strong>{{ urgent_count }}</strong></span>
+  </a>
+  {% endif %}
+  {% if overdue_count %}
+  <a class="chip danger" href="/tickets?overdue=1">
+    <i class="bi bi-alarm-fill text-danger"></i>
+    <span>เลยกำหนด <strong>{{ overdue_count }}</strong></span>
+  </a>
+  {% endif %}
+  {% if av_expired_count %}
+  <a class="chip warn" href="/assets?av=expired">
+    <i class="bi bi-shield-x text-warning"></i>
+    <span>AV หมดอายุ <strong>{{ av_expired_count }}</strong></span>
+  </a>
+  {% endif %}
+  {% if av_warn_count %}
+  <a class="chip warn" href="/assets?av=warn">
+    <i class="bi bi-shield-exclamation text-warning"></i>
+    <span>AV ใกล้หมด (30 วัน) <strong>{{ av_warn_count }}</strong></span>
+  </a>
+  {% endif %}
+  {% if stale_sync_count %}
+  <a class="chip info" href="/assets?stale=1">
+    <i class="bi bi-broadcast-pin text-info"></i>
+    <span>ไม่ sync &gt; 60 วัน <strong>{{ stale_sync_count }}</strong></span>
+  </a>
+  {% endif %}
+</div>
+{% endif %}
+
+{# === KPI tiles === #}
 <div class="row g-3 mb-3">
   <div class="col-6 col-md-3">
-    <div class="kpi">
+    <div class="kpi info">
+      <i class="bi bi-ticket-detailed icon"></i>
       <div class="label">ใบงานเปิดอยู่</div>
       <div class="value">{{ open_count }}</div>
       <div class="delta">รวมทุกสถานะที่ยังไม่ปิด</div>
     </div>
   </div>
   <div class="col-6 col-md-3">
-    <div class="kpi">
-      <div class="label">รอรับงาน (New)</div>
+    <div class="kpi {% if by_status['new'] %}warn{% endif %}">
+      <i class="bi bi-inbox icon"></i>
+      <div class="label">รอรับงาน (Pool)</div>
       <div class="value">{{ by_status['new'] }}</div>
-      <div class="delta">อยู่ใน pool รอแอดมินรับ</div>
+      <div class="delta">{% if by_status['new'] %}ต้องการคนรับ{% else %}เคลียร์แล้ว ✓{% endif %}</div>
     </div>
   </div>
   <div class="col-6 col-md-3">
     <div class="kpi">
+      <i class="bi bi-tools icon"></i>
       <div class="label">กำลังดำเนินการ</div>
       <div class="value">{{ by_status['in_progress'] }}</div>
-      <div class="delta">In progress</div>
+      <div class="delta">รอ {{ by_status['waiting'] }} · กำหนด {{ by_status['assigned'] }}</div>
     </div>
   </div>
   <div class="col-6 col-md-3">
-    <div class="kpi">
-      <div class="label">อุปกรณ์ทั้งหมด</div>
-      <div class="value">{{ total_assets }}</div>
-      <div class="delta">
-        {% for t, n in assets_by_type.items() %}{{ t }} {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}
-      </div>
+    <div class="kpi success">
+      <i class="bi bi-check2-circle icon"></i>
+      <div class="label">ปิดวันนี้ / สัปดาห์นี้</div>
+      <div class="value">{{ resolved_today }} <small class="text-muted">/ {{ resolved_this_week }}</small></div>
+      <div class="delta">รวมอุปกรณ์ในระบบ {{ total_assets }} เครื่อง</div>
     </div>
   </div>
 </div>
 
 <div class="row g-3">
-  <div class="col-12 col-lg-7">
-    <div class="card">
+  {# === Left: recent tickets queue === #}
+  <div class="col-12 col-xl-7">
+    <div class="card mb-3">
       <div class="card-body">
-        <h5 class="card-title mb-3"><i class="bi bi-clock-history"></i> ใบงานล่าสุด</h5>
-        {% if recent %}
+        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+          <h5 class="card-title mb-0"><i class="bi bi-clock-history"></i> ใบงานล่าสุด</h5>
+          <a href="/tickets" class="btn btn-sm btn-outline-secondary">ดูทั้งหมด</a>
+        </div>
+        {% if recent_tickets %}
         <div class="table-responsive">
-          <table class="table table-sm align-middle">
+          <table class="table table-sm align-middle mb-0">
             <thead>
-              <tr><th>รหัส</th><th>เรื่อง</th><th>หมวด</th><th>ความสำคัญ</th><th>สถานะ</th><th>ผู้รับผิดชอบ</th></tr>
+              <tr>
+                <th>รหัส</th>
+                <th>เรื่อง</th>
+                <th class="d-none d-md-table-cell">ความสำคัญ</th>
+                <th>สถานะ</th>
+                <th class="d-none d-md-table-cell">ผู้รับผิดชอบ</th>
+              </tr>
             </thead>
             <tbody>
-              {% for t in recent %}
+              {% for t in recent_tickets %}
               <tr>
                 <td><a href="/tickets/{{ t.id }}" class="text-decoration-none fw-semibold">{{ t.code }}</a></td>
-                <td class="text-truncate" style="max-width:280px">{{ t.title }}</td>
-                <td><span class="badge bg-secondary">{{ t.category or '-' }}</span></td>
-                <td><span class="badge bg-prio-{{ t.priority }}">{{ t.priority }}</span></td>
+                <td class="text-truncate" style="max-width:240px">{{ t.title }}</td>
+                <td class="d-none d-md-table-cell"><span class="badge bg-prio-{{ t.priority }}">{{ t.priority }}</span></td>
                 <td><span class="badge bg-status-{{ t.status }}">{{ t.status }}</span></td>
-                <td>{% if t.assignee %}{{ t.assignee.name }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+                <td class="d-none d-md-table-cell">
+                  {% if t.assignee %}{{ t.assignee.full_name or t.assignee.username }}
+                  {% else %}<span class="text-muted">—</span>{% endif %}
+                </td>
               </tr>
               {% endfor %}
             </tbody>
           </table>
         </div>
         {% else %}
-          <p class="text-muted mb-0">ยังไม่มีใบงาน</p>
+          <p class="text-muted mb-0">ยังไม่มีใบงาน — เริ่มจากปุ่ม "สร้างใบงาน" ด้านบน</p>
         {% endif %}
       </div>
     </div>
+
+    {# Recent activity feed #}
+    {% if recent_events %}
+    <div class="card">
+      <div class="card-body">
+        <h5 class="card-title mb-3"><i class="bi bi-activity"></i> กิจกรรมล่าสุด</h5>
+        {% for e in recent_events %}
+        <div class="activity-item">
+          <small class="time float-end">{{ e.created_at.strftime('%d/%m %H:%M') if e.created_at else '' }}</small>
+          <div>
+            <strong>{{ e.actor or 'system' }}</strong>
+            <span class="text-muted">·</span>
+            <span class="badge bg-secondary">{{ e.type }}</span>
+            {% if e.from_status or e.to_status %}
+              <small class="text-muted">{{ e.from_status or '?' }} → {{ e.to_status or '?' }}</small>
+            {% endif %}
+            <a href="/tickets/{{ e.ticket_id }}" class="ms-1">#{{ e.ticket_id }}</a>
+          </div>
+          {% if e.note %}<small class="text-muted">{{ e.note }}</small>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
   </div>
 
-  <div class="col-12 col-lg-5">
+  {# === Right: workload + mode === #}
+  <div class="col-12 col-xl-5">
     <div class="card mb-3">
       <div class="card-body">
-        <h5 class="card-title mb-3"><i class="bi bi-people"></i> งานในมือแอดมิน</h5>
+        <h5 class="card-title mb-3"><i class="bi bi-people"></i> งานในมือเจ้าหน้าที่</h5>
         {% if workload %}
-        <table class="table table-sm align-middle mb-0">
-          <thead><tr><th>เจ้าหน้าที่</th><th>บทบาท</th><th class="text-end">งานเปิด</th></tr></thead>
-          <tbody>
-            {% for s, n in workload %}
-            <tr>
-              <td>
-                {{ s.name }}
-                {% if not s.is_available %}<span class="badge bg-warning text-dark ms-1">ไม่ว่าง</span>{% endif %}
-              </td>
-              <td><small class="text-muted">{{ s.role }}</small></td>
-              <td class="text-end fw-semibold">{{ n }}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
+          {% for u, n in workload %}
+          <div class="bar-row {% if n >= workload_max and workload_max > 0 %}warn{% endif %}">
+            <div class="text-truncate">
+              {{ u.full_name or u.username }}
+              {% if u.role == 'supervisor' %}<small class="text-primary">หัวหน้า</small>{% endif %}
+              {% if not u.is_available %}<i class="bi bi-moon-stars text-warning" title="ไม่ว่าง"></i>{% endif %}
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width: {{ (n * 100 // workload_max) if workload_max else 0 }}%"></div></div>
+            <div class="text-end fw-semibold">{{ n }}</div>
+          </div>
+          {% endfor %}
         {% else %}
-          <p class="text-muted mb-0">ยังไม่มีเจ้าหน้าที่ <a href="/staff">เพิ่มที่นี่</a></p>
+          <p class="text-muted mb-0">ยังไม่มีเจ้าหน้าที่ — <a href="/settings?tab=staff">เพิ่มที่นี่</a></p>
         {% endif %}
       </div>
     </div>
@@ -106,10 +178,10 @@
           {% if assignment_mode == 'round_robin' %}
             <i class="bi bi-arrow-repeat text-primary"></i> <strong>ตามลำดับ</strong> — จ่ายงานให้แอดมินถัดไปอัตโนมัติ
           {% else %}
-            <i class="bi bi-hand-index text-primary"></i> <strong>ดึงเอง</strong> — งานเข้า pool แอดมินกดรับเอง
+            <i class="bi bi-hand-index text-primary"></i> <strong>ดึงเอง</strong> — งานเข้า pool, แอดมินกดรับเอง
           {% endif %}
         </p>
-        <a href="/settings" class="btn btn-sm btn-outline-primary">เปลี่ยนโหมด</a>
+        <a href="/settings?tab=mode" class="btn btn-sm btn-outline-primary">เปลี่ยนโหมด</a>
       </div>
     </div>
   </div>

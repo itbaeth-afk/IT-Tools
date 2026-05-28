@@ -25,8 +25,11 @@ from .database import Base
 
 # --- string "enums" ---------------------------------------------------------
 class Role:
-    SUPERVISOR = "supervisor"   # หัวหน้า — can (re)assign work to anyone
-    ADMIN = "admin"             # ช่าง/แอดมิน — handles tickets
+    """Legacy alias used by ticket UI strings; the User model uses UserRole
+    (which has the same supervisor/admin values).
+    """
+    SUPERVISOR = "supervisor"
+    ADMIN = "admin"
     ALL = (SUPERVISOR, ADMIN)
 
 
@@ -174,18 +177,11 @@ class Asset(Base):
         return self.device_code or self.pc_name or self.serial_number or f"#{self.id}"
 
 
-class Staff(Base):
-    """IT staff who handle tickets (admins + supervisors)."""
-    __tablename__ = "staff"
-    id = Column(Integer, primary_key=True)
-    name = Column(String(200), nullable=False)
-    telegram_chat_id = Column(String(50), unique=True)
-    role = Column(String(20), default=Role.ADMIN, nullable=False)
-    is_active = Column(Boolean, default=True)        # excluded entirely if False
-    is_available = Column(Boolean, default=True)     # skipped by round-robin if False
-    created_at = Column(DateTime, server_default=func.now())
-
-    tickets = relationship("Ticket", back_populates="assignee")
+# NOTE: The old Staff table has been folded into User. A logged-in
+# dashboard user is the same person who handles tickets and receives
+# Telegram notifications -- one identity, no duplicate row to keep in
+# sync. The relevant fields (telegram_chat_id, is_available, role)
+# now live on User; assignments reference users.id directly.
 
 
 class Reporter(Base):
@@ -231,7 +227,7 @@ class Ticket(Base):
 
     # workflow
     status = Column(String(20), default=TicketStatus.NEW, nullable=False)
-    assigned_staff_id = Column(Integer, ForeignKey("staff.id"))
+    assigned_user_id = Column(Integer, ForeignKey("users.id"))
 
     # IT side of the form
     resolution = Column(Text)                            # ได้ดำเนินการแก้ไข
@@ -245,7 +241,7 @@ class Ticket(Base):
     closed_at = Column(DateTime)
 
     asset = relationship("Asset", back_populates="tickets")
-    assignee = relationship("Staff", back_populates="tickets")
+    assignee = relationship("User", back_populates="tickets")
     events = relationship(
         "TicketEvent",
         back_populates="ticket",
@@ -278,8 +274,9 @@ class Setting(Base):
 
 # --- Web/portable-exe authentication ---------------------------------------
 class UserRole:
-    ADMIN = "admin"
-    ALL = (ADMIN,)
+    SUPERVISOR = "supervisor"   # หัวหน้า — can reassign work to anyone
+    ADMIN = "admin"             # แอดมิน — handles tickets
+    ALL = (SUPERVISOR, ADMIN)
 
 
 # Tunables for the failed-login lockout policy.
@@ -288,11 +285,12 @@ MIN_PASSWORD_LENGTH = 6
 
 
 class User(Base):
-    """Logins for the web dashboard and the portable .exe.
-
-    Both surfaces share this single identity store. On the web side it
-    underpins session cookies; the .exe (planned) exchanges username +
-    password for a server-issued session token.
+    """Single identity store. The same row is:
+      * the login for the web dashboard (username + bcrypt password)
+      * the login for the portable .exe (Phase B — same credentials)
+      * the IT person who gets assigned tickets (role + is_available)
+      * the Telegram recipient when notifications go out
+        (telegram_chat_id).
     """
     __tablename__ = "users"
     id = Column(Integer, primary_key=True)
@@ -305,5 +303,10 @@ class User(Base):
     must_change_password = Column(Boolean, default=False, nullable=False)
     failed_attempts = Column(Integer, default=0, nullable=False)
     last_login_at = Column(DateTime)
+    # Staff/assignee fields (folded in from the old Staff table):
+    telegram_chat_id = Column(String(50), unique=True)
+    is_available = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    tickets = relationship("Ticket", back_populates="assignee")

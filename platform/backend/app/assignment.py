@@ -16,10 +16,11 @@ from .models import (
     AssignmentMode,
     EventType,
     Setting,
-    Staff,
     Ticket,
     TicketEvent,
     TicketStatus,
+    User,
+    UserRole,
 )
 
 
@@ -42,17 +43,24 @@ def get_assignment_mode(db: Session) -> str:
 
 
 # --- internal ---------------------------------------------------------------
-def eligible_admins(db: Session) -> list[Staff]:
-    """Active + available staff, ordered by id (the round-robin order)."""
+def eligible_admins(db: Session) -> list[User]:
+    """Active + available IT staff (admins + supervisors), ordered by id
+    (which is the round-robin order). Locked accounts are also excluded.
+    """
     return (
-        db.query(Staff)
-        .filter(Staff.is_active.is_(True), Staff.is_available.is_(True))
-        .order_by(Staff.id)
+        db.query(User)
+        .filter(
+            User.is_active.is_(True),
+            User.is_locked.is_(False),
+            User.is_available.is_(True),
+            User.role.in_(UserRole.ALL),
+        )
+        .order_by(User.id)
         .all()
     )
 
 
-def _next_round_robin(db: Session) -> Staff | None:
+def _next_round_robin(db: Session) -> User | None:
     admins = eligible_admins(db)
     if not admins:
         return None
@@ -89,46 +97,50 @@ def add_event(
 
 
 # --- public operations (caller commits) -------------------------------------
-def assign_new_ticket(db: Session, ticket: Ticket) -> Staff | None:
+def _display_name(u: User) -> str:
+    return u.full_name or u.username
+
+
+def assign_new_ticket(db: Session, ticket: Ticket) -> User | None:
     """Apply the intake policy to a freshly created ticket.
 
     Returns the assignee when auto-assigned (round-robin), or None when the
     ticket was left in the self-pull pool (notify all admins in that case).
     """
     if get_assignment_mode(db) == AssignmentMode.ROUND_ROBIN:
-        staff = _next_round_robin(db)
-        if staff:
-            ticket.assigned_staff_id = staff.id
+        user = _next_round_robin(db)
+        if user:
+            ticket.assigned_user_id = user.id
             ticket.status = TicketStatus.ASSIGNED
             ticket.assigned_at = datetime.utcnow()
             add_event(
                 db, ticket, EventType.ASSIGNED, actor="system",
-                note=f"Auto-assigned (round-robin) to {staff.name}",
+                note=f"Auto-assigned (round-robin) to {_display_name(user)}",
             )
-            return staff
+            return user
     return None
 
 
-def claim_ticket(db: Session, ticket: Ticket, staff: Staff) -> None:
+def claim_ticket(db: Session, ticket: Ticket, user: User) -> None:
     """An admin picks an unassigned ticket out of the pool."""
-    if ticket.assigned_staff_id and ticket.assigned_staff_id != staff.id:
+    if ticket.assigned_user_id and ticket.assigned_user_id != user.id:
         raise ValueError("งานนี้ถูกรับไปแล้ว")
-    ticket.assigned_staff_id = staff.id
+    ticket.assigned_user_id = user.id
     if ticket.status == TicketStatus.NEW:
         ticket.status = TicketStatus.ASSIGNED
         ticket.assigned_at = datetime.utcnow()
-    add_event(db, ticket, EventType.CLAIMED, actor=staff.name,
-              note=f"{staff.name} รับงาน")
+    add_event(db, ticket, EventType.CLAIMED, actor=_display_name(user),
+              note=f"{_display_name(user)} รับงาน")
 
 
-def reassign_ticket(db: Session, ticket: Ticket, staff: Staff, by: str) -> None:
+def reassign_ticket(db: Session, ticket: Ticket, user: User, by: str) -> None:
     """Supervisor (re)assigns a ticket to a specific admin."""
-    ticket.assigned_staff_id = staff.id
+    ticket.assigned_user_id = user.id
     if ticket.status == TicketStatus.NEW:
         ticket.status = TicketStatus.ASSIGNED
         ticket.assigned_at = datetime.utcnow()
     add_event(db, ticket, EventType.REASSIGNED, actor=by,
-              note=f"มอบหมายให้ {staff.name}")
+              note=f"มอบหมายให้ {_display_name(user)}")
 
 
 def change_status(

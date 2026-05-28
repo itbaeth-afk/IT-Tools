@@ -11,42 +11,48 @@
 </head>
 <body>
 {% if user %}
+{# Top bar: visible only on mobile, hosts the hamburger that toggles the offcanvas sidebar #}
+<nav class="mobile-topbar d-md-none">
+  <button class="btn btn-link text-light p-0 me-2" data-bs-toggle="offcanvas" data-bs-target="#sidebar" aria-controls="sidebar">
+    <i class="bi bi-list fs-3"></i>
+  </button>
+  <span class="brand-mini"><i class="bi bi-pc-display-horizontal"></i> IT Asset &amp; Repair</span>
+</nav>
+
 <div class="layout">
-  <aside class="sidebar">
-    <div class="brand">
+  <aside class="sidebar offcanvas-md offcanvas-start" id="sidebar" tabindex="-1" aria-labelledby="sidebarLabel">
+    <div class="offcanvas-header d-md-none">
+      <h5 class="offcanvas-title" id="sidebarLabel"><i class="bi bi-pc-display-horizontal"></i> IT Asset &amp; Repair</h5>
+      <button type="button" class="btn-close btn-close-white" data-bs-dismiss="offcanvas"></button>
+    </div>
+    <div class="brand d-none d-md-flex">
       <i class="bi bi-pc-display-horizontal"></i>
       <span>IT Asset &amp; Repair</span>
     </div>
     <nav class="nav flex-column">
       <a class="nav-link {% if request.url.path == '/' %}active{% endif %}" href="/">
-        <i class="bi bi-speedometer2"></i> Dashboard
+        <i class="bi bi-speedometer2"></i> <span>Dashboard</span>
       </a>
       <a class="nav-link {% if request.url.path.startswith('/tickets') %}active{% endif %}" href="/tickets">
-        <i class="bi bi-ticket-detailed"></i> ใบแจ้งซ่อม
+        <i class="bi bi-ticket-detailed"></i> <span>ใบแจ้งซ่อม</span>
       </a>
       <a class="nav-link {% if request.url.path.startswith('/assets') %}active{% endif %}" href="/assets">
-        <i class="bi bi-hdd-stack"></i> อุปกรณ์ (Assets)
-      </a>
-      <a class="nav-link {% if request.url.path.startswith('/staff') %}active{% endif %}" href="/staff">
-        <i class="bi bi-people"></i> เจ้าหน้าที่ IT
+        <i class="bi bi-hdd-stack"></i> <span>อุปกรณ์ (Assets)</span>
       </a>
       <a class="nav-link {% if request.url.path.startswith('/reporters') %}active{% endif %}" href="/reporters">
-        <i class="bi bi-person-badge"></i> ผู้แจ้ง (Telegram)
+        <i class="bi bi-person-badge"></i> <span>ผู้แจ้ง (Telegram)</span>
       </a>
-      <a class="nav-link {% if request.url.path.startswith('/users') %}active{% endif %}" href="/users">
-        <i class="bi bi-person-gear"></i> ผู้ใช้ระบบ
-      </a>
-      <a class="nav-link {% if request.url.path.startswith('/settings') %}active{% endif %}" href="/settings">
-        <i class="bi bi-gear"></i> ตั้งค่า
+      <a class="nav-link {% if request.url.path.startswith('/settings') or request.url.path.startswith('/users') %}active{% endif %}" href="/settings">
+        <i class="bi bi-gear"></i> <span>ตั้งค่า</span>
       </a>
     </nav>
     <div class="sidebar-foot">
       <small><i class="bi bi-person-circle"></i> {{ user }}</small>
       <a href="/change-password" class="btn btn-sm btn-outline-light w-100 mt-2">
-        <i class="bi bi-key"></i> เปลี่ยนรหัสผ่าน
+        <i class="bi bi-key"></i> <span>เปลี่ยนรหัสผ่าน</span>
       </a>
       <a href="/logout" class="btn btn-sm btn-outline-light w-100 mt-2">
-        <i class="bi bi-box-arrow-right"></i> ออกจากระบบ
+        <i class="bi bi-box-arrow-right"></i> <span>ออกจากระบบ</span>
       </a>
     </div>
   </aside>

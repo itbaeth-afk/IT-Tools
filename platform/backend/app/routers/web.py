@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import io
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterable
 
@@ -28,9 +28,9 @@ from ..models import (
     Reporter,
     Role,
     Setting,
-    Staff,
     Ticket,
     TicketCategory,
+    TicketEvent,
     TicketResult,
     TicketStatus,
     User,
@@ -153,45 +153,15 @@ def change_password_submit(
     return RedirectResponse("/?msg=เปลี่ยนรหัสผ่านเรียบร้อย&kind=success", status_code=303)
 
 
-# --- /users management -----------------------------------------------------
-@router.get("/users", response_class=HTMLResponse)
-def users_list(request: Request, db: Session = Depends(get_db)):
-    users = db.query(User).order_by(User.is_active.desc(), User.username).all()
-    return templates.TemplateResponse(
-        "users.html",
-        ctx(request, users=users, MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH),
-    )
+# --- เจ้าหน้าที่ดูแลระบบ (Users) — operates inside the Settings page tab ---
+# The standalone /users page is gone; the table now lives inside /settings.
+# Old /users URL just redirects to the Settings tab for backwards compat.
+@router.get("/users")
+def users_redirect():
+    return RedirectResponse("/settings?tab=staff", status_code=303)
 
 
-@router.post("/users/new")
-def users_new(
-    request: Request,
-    db: Session = Depends(get_db),
-    username: str = Form(...),
-    full_name: str = Form(""),
-    password: str = Form(...),
-    role: str = Form(UserRole.ADMIN),
-):
-    u = username.strip()
-    if not u or " " in u:
-        return flash("/users", "ชื่อผู้ใช้ต้องไม่ว่างและไม่มีช่องว่าง", "danger")
-    if len(password) < MIN_PASSWORD_LENGTH:
-        return flash("/users", f"รหัสผ่านต้องยาวอย่างน้อย {MIN_PASSWORD_LENGTH} ตัว", "danger")
-    if db.query(User).filter(User.username == u).first():
-        return flash("/users", f"มีผู้ใช้ '{u}' อยู่แล้ว", "danger")
-    if role not in UserRole.ALL:
-        role = UserRole.ADMIN
-    db.add(User(
-        username=u,
-        password_hash=hash_password(password),
-        full_name=full_name.strip() or None,
-        role=role,
-        is_active=True,
-        is_locked=False,
-        must_change_password=True,   # force a real password on first login
-    ))
-    db.commit()
-    return flash("/users", f"เพิ่มผู้ใช้ '{u}' แล้ว (จะถูกบังคับเปลี่ยนรหัสผ่านครั้งแรก)")
+_USERS_FLASH_URL = "/settings?tab=staff"
 
 
 def _other_active_admin_exists(db: Session, exclude_user_id: int) -> bool:
@@ -209,6 +179,44 @@ def _other_active_admin_exists(db: Session, exclude_user_id: int) -> bool:
     )
 
 
+@router.post("/users/new")
+def users_new(
+    request: Request,
+    db: Session = Depends(get_db),
+    username: str = Form(...),
+    full_name: str = Form(""),
+    password: str = Form(...),
+    role: str = Form(UserRole.ADMIN),
+    telegram_chat_id: str = Form(""),
+):
+    u = username.strip()
+    if not u or " " in u:
+        return flash(_USERS_FLASH_URL, "ชื่อผู้ใช้ต้องไม่ว่างและไม่มีช่องว่าง", "danger")
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return flash(_USERS_FLASH_URL, f"รหัสผ่านต้องยาวอย่างน้อย {MIN_PASSWORD_LENGTH} ตัว", "danger")
+    if db.query(User).filter(User.username == u).first():
+        return flash(_USERS_FLASH_URL, f"มีผู้ใช้ '{u}' อยู่แล้ว", "danger")
+    if role not in UserRole.ALL:
+        role = UserRole.ADMIN
+    tg = telegram_chat_id.strip() or None
+    if tg and db.query(User).filter(User.telegram_chat_id == tg).first():
+        return flash(_USERS_FLASH_URL, f"Telegram chat ID '{tg}' ถูกใช้แล้ว", "danger")
+    db.add(User(
+        username=u,
+        password_hash=hash_password(password),
+        full_name=full_name.strip() or None,
+        role=role,
+        telegram_chat_id=tg,
+        is_active=True,
+        is_locked=False,
+        is_available=True,
+        must_change_password=True,   # force a real password on first login
+    ))
+    db.commit()
+    return flash(_USERS_FLASH_URL,
+                 f"เพิ่ม '{u}' แล้ว (จะถูกบังคับเปลี่ยนรหัสผ่านครั้งแรก)")
+
+
 @router.post("/users/{user_id}/reset-password")
 def users_reset_password(
     user_id: int,
@@ -218,18 +226,16 @@ def users_reset_password(
 ):
     user = db.get(User, user_id)
     if not user:
-        return flash("/users", "ไม่พบผู้ใช้", "danger")
+        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
     if len(new_password) < MIN_PASSWORD_LENGTH:
-        return flash("/users", f"รหัสผ่านต้องยาวอย่างน้อย {MIN_PASSWORD_LENGTH} ตัว", "danger")
+        return flash(_USERS_FLASH_URL, f"รหัสผ่านต้องยาวอย่างน้อย {MIN_PASSWORD_LENGTH} ตัว", "danger")
     user.password_hash = hash_password(new_password)
     user.must_change_password = True
     user.is_locked = False
     user.failed_attempts = 0
     db.commit()
-    return flash(
-        "/users",
-        f"รีเซ็ตรหัสผ่านของ '{user.username}' แล้ว — เขาจะถูกบังคับเปลี่ยนตอน login ครั้งต่อไป",
-    )
+    return flash(_USERS_FLASH_URL,
+                 f"รีเซ็ตรหัสผ่านของ '{user.username}' แล้ว — บังคับเปลี่ยนตอน login ครั้งต่อไป")
 
 
 @router.post("/users/{user_id}/unlock")
@@ -239,69 +245,163 @@ def users_unlock(user_id: int, db: Session = Depends(get_db)):
         user.is_locked = False
         user.failed_attempts = 0
         db.commit()
-    return flash("/users", "ปลดล็อกบัญชีแล้ว")
+    return flash(_USERS_FLASH_URL, "ปลดล็อกบัญชีแล้ว")
 
 
 @router.post("/users/{user_id}/toggle-active")
 def users_toggle_active(user_id: int, request: Request, db: Session = Depends(get_db)):
     user = db.get(User, user_id)
     if not user:
-        return flash("/users", "ไม่พบผู้ใช้", "danger")
+        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
     if user.id == request.session.get("user_id"):
-        return flash("/users", "ปิดบัญชีของตัวเองไม่ได้", "danger")
+        return flash(_USERS_FLASH_URL, "ปิดบัญชีของตัวเองไม่ได้", "danger")
     if user.is_active and not _other_active_admin_exists(db, user.id):
-        return flash("/users", "ปิดบัญชีไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger")
+        return flash(_USERS_FLASH_URL, "ปิดบัญชีไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger")
     user.is_active = not user.is_active
     db.commit()
-    return flash("/users", "อัปเดตสถานะแล้ว")
+    return flash(_USERS_FLASH_URL, "อัปเดตสถานะแล้ว")
+
+
+@router.post("/users/{user_id}/toggle-available")
+def users_toggle_available(user_id: int, db: Session = Depends(get_db)):
+    user = db.get(User, user_id)
+    if user:
+        user.is_available = not user.is_available
+        db.commit()
+    return flash(_USERS_FLASH_URL, "อัปเดตสถานะ ว่าง/ไม่ว่าง แล้ว")
+
+
+@router.post("/users/{user_id}/role")
+def users_set_role(user_id: int, request: Request, db: Session = Depends(get_db),
+                   role: str = Form(...)):
+    user = db.get(User, user_id)
+    if not user:
+        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
+    if role not in UserRole.ALL:
+        return flash(_USERS_FLASH_URL, "บทบาทไม่ถูกต้อง", "danger")
+    # demoting yourself away from admin while you're the last admin
+    if (user.id == request.session.get("user_id") and user.role == UserRole.ADMIN
+            and role != UserRole.ADMIN and not _other_active_admin_exists(db, user.id)):
+        return flash(_USERS_FLASH_URL, "เปลี่ยนบทบาทไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger")
+    user.role = role
+    db.commit()
+    return flash(_USERS_FLASH_URL, "เปลี่ยนบทบาทแล้ว")
+
+
+@router.post("/users/{user_id}/telegram")
+def users_set_telegram(user_id: int, db: Session = Depends(get_db),
+                       telegram_chat_id: str = Form("")):
+    user = db.get(User, user_id)
+    if not user:
+        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
+    tg = telegram_chat_id.strip() or None
+    if tg:
+        clash = db.query(User).filter(User.telegram_chat_id == tg, User.id != user.id).first()
+        if clash:
+            return flash(_USERS_FLASH_URL, f"Telegram chat ID '{tg}' ถูกใช้แล้ว", "danger")
+    user.telegram_chat_id = tg
+    db.commit()
+    return flash(_USERS_FLASH_URL, "บันทึก Telegram chat ID แล้ว")
 
 
 @router.post("/users/{user_id}/delete")
 def users_delete(user_id: int, request: Request, db: Session = Depends(get_db)):
     user = db.get(User, user_id)
     if not user:
-        return flash("/users", "ไม่พบผู้ใช้", "danger")
+        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
     if user.id == request.session.get("user_id"):
-        return flash("/users", "ลบบัญชีของตัวเองไม่ได้", "danger")
-    if not _other_active_admin_exists(db, user.id):
-        return flash("/users", "ลบไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger")
-    db.delete(user)
+        return flash(_USERS_FLASH_URL, "ลบบัญชีของตัวเองไม่ได้", "danger")
+    if user.role == UserRole.ADMIN and not _other_active_admin_exists(db, user.id):
+        return flash(_USERS_FLASH_URL, "ลบไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger")
+    # Soft delete: keep history if they own tickets.
+    if user.tickets:
+        user.is_active = False
+        msg = f"ปิดบัญชี '{user.username}' (มีประวัติใบงาน — ไม่ลบจริง)"
+    else:
+        db.delete(user)
+        msg = f"ลบ '{user.username}' แล้ว"
     db.commit()
-    return flash("/users", "ลบผู้ใช้แล้ว")
+    return flash(_USERS_FLASH_URL, msg)
 
 
 # --- home / dashboard ------------------------------------------------------
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, db: Session = Depends(get_db)):
-    # ticket counters by status
+    today = date.today()
+    today_start = datetime(today.year, today.month, today.day)
+    week_start = today_start - timedelta(days=today.weekday())
+    stale_cutoff = datetime.utcnow() - timedelta(days=60)
+    av_warn_cutoff = today + timedelta(days=30)
+
+    # --- Ticket stats ---
     rows = db.query(Ticket.status, func.count(Ticket.id)).group_by(Ticket.status).all()
     by_status = {s: 0 for s in TicketStatus.ALL}
     by_status.update({s: n for s, n in rows})
     open_count = sum(by_status[s] for s in TicketStatus.OPEN_STATES)
 
-    # workload per admin (open tickets only)
+    urgent_count = db.query(func.count(Ticket.id)).filter(
+        Ticket.priority.in_([Priority.URGENT, Priority.HIGH]),
+        Ticket.status.in_(TicketStatus.OPEN_STATES),
+    ).scalar() or 0
+
+    overdue_count = db.query(func.count(Ticket.id)).filter(
+        Ticket.due_date.isnot(None),
+        Ticket.due_date < today,
+        Ticket.status.in_(TicketStatus.OPEN_STATES),
+    ).scalar() or 0
+
+    resolved_today = db.query(func.count(Ticket.id)).filter(
+        Ticket.resolved_at.isnot(None),
+        Ticket.resolved_at >= today_start,
+    ).scalar() or 0
+
+    resolved_this_week = db.query(func.count(Ticket.id)).filter(
+        Ticket.resolved_at.isnot(None),
+        Ticket.resolved_at >= week_start,
+    ).scalar() or 0
+
+    # --- Asset alerts ---
+    av_warn_count = db.query(func.count(Asset.id)).filter(
+        Asset.antivirus_expiry.isnot(None),
+        Asset.antivirus_expiry <= av_warn_cutoff,
+        Asset.antivirus_expiry >= today,
+    ).scalar() or 0
+
+    av_expired_count = db.query(func.count(Asset.id)).filter(
+        Asset.antivirus_expiry.isnot(None),
+        Asset.antivirus_expiry < today,
+    ).scalar() or 0
+
+    stale_sync_count = db.query(func.count(Asset.id)).filter(
+        Asset.last_sync.isnot(None),
+        Asset.last_sync < stale_cutoff,
+    ).scalar() or 0
+
+    # --- Workload per admin (open tickets only) ---
     workload = (
-        db.query(Staff, func.count(Ticket.id))
+        db.query(User, func.count(Ticket.id))
         .outerjoin(
             Ticket,
-            (Ticket.assigned_staff_id == Staff.id)
+            (Ticket.assigned_user_id == User.id)
             & (Ticket.status.in_(TicketStatus.OPEN_STATES)),
         )
-        .filter(Staff.is_active.is_(True))
-        .group_by(Staff.id)
-        .order_by(Staff.name)
+        .filter(
+            User.is_active.is_(True),
+            User.role.in_(UserRole.ALL),
+        )
+        .group_by(User.id)
+        .order_by(User.username)
         .all()
     )
+    workload_max = max((n for _, n in workload), default=0) or 1
 
-    recent = (
-        db.query(Ticket).order_by(Ticket.created_at.desc()).limit(10).all()
+    recent_tickets = (
+        db.query(Ticket).order_by(Ticket.created_at.desc()).limit(8).all()
+    )
+    recent_events = (
+        db.query(TicketEvent).order_by(TicketEvent.created_at.desc()).limit(8).all()
     )
     total_assets = db.query(Asset).count()
-    assets_by_type = dict(
-        db.query(Asset.asset_type, func.count(Asset.id))
-        .group_by(Asset.asset_type)
-        .all()
-    )
     mode = assignment.get_assignment_mode(db)
 
     return templates.TemplateResponse(
@@ -310,10 +410,18 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             request,
             by_status=by_status,
             open_count=open_count,
+            urgent_count=urgent_count,
+            overdue_count=overdue_count,
+            resolved_today=resolved_today,
+            resolved_this_week=resolved_this_week,
+            av_warn_count=av_warn_count,
+            av_expired_count=av_expired_count,
+            stale_sync_count=stale_sync_count,
             workload=workload,
-            recent=recent,
+            workload_max=workload_max,
+            recent_tickets=recent_tickets,
+            recent_events=recent_events,
             total_assets=total_assets,
-            assets_by_type=assets_by_type,
             assignment_mode=mode,
         ),
     )
@@ -330,7 +438,10 @@ def tickets_list(
     branch: str | None = None,
     assignee: int | None = None,
     q: str | None = None,
+    overdue: str | None = None,    # '1' = due_date < today + status open
+    asset_id: int | None = None,
 ):
+    today = date.today()
     query = db.query(Ticket)
     if status:
         if status == "open":
@@ -340,11 +451,23 @@ def tickets_list(
     if category:
         query = query.filter(Ticket.category == category)
     if priority:
-        query = query.filter(Ticket.priority == priority)
+        if priority == "urgent":
+            # treat the chip click as "high or urgent" for usefulness
+            query = query.filter(Ticket.priority.in_([Priority.URGENT, Priority.HIGH]))
+        else:
+            query = query.filter(Ticket.priority == priority)
     if branch:
         query = query.filter(Ticket.branch == branch)
     if assignee:
-        query = query.filter(Ticket.assigned_staff_id == assignee)
+        query = query.filter(Ticket.assigned_user_id == assignee)
+    if overdue == "1":
+        query = query.filter(
+            Ticket.due_date.isnot(None),
+            Ticket.due_date < today,
+            Ticket.status.in_(TicketStatus.OPEN_STATES),
+        )
+    if asset_id:
+        query = query.filter(Ticket.asset_id == asset_id)
     if q:
         like = f"%{q}%"
         query = query.filter(
@@ -356,7 +479,12 @@ def tickets_list(
             )
         )
     tickets = query.order_by(Ticket.created_at.desc()).limit(500).all()
-    staff = db.query(Staff).filter(Staff.is_active.is_(True)).order_by(Staff.name).all()
+    staff = (
+        db.query(User)
+        .filter(User.is_active.is_(True), User.role.in_(UserRole.ALL))
+        .order_by(User.username)
+        .all()
+    )
     return templates.TemplateResponse(
         "tickets_list.html",
         ctx(
@@ -422,7 +550,12 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
     ticket = db.get(Ticket, ticket_id)
     if not ticket:
         return RedirectResponse("/tickets?msg=ไม่พบใบงาน&kind=danger", status_code=303)
-    staff = db.query(Staff).filter(Staff.is_active.is_(True)).order_by(Staff.name).all()
+    staff = (
+        db.query(User)
+        .filter(User.is_active.is_(True), User.role.in_(UserRole.ALL))
+        .order_by(User.username)
+        .all()
+    )
     return templates.TemplateResponse(
         "ticket_detail.html",
         ctx(request, ticket=ticket, staff=staff,
@@ -436,13 +569,13 @@ def ticket_assign(
     staff_id: int = Form(...),
 ):
     ticket = db.get(Ticket, ticket_id)
-    target = db.get(Staff, staff_id)
+    target = db.get(User, staff_id)
     if not ticket or not target:
         return flash(f"/tickets/{ticket_id}", "ไม่พบใบงานหรือผู้รับผิดชอบ", "danger")
     assignment.reassign_ticket(db, ticket, target,
                                by=request.session.get("user", "web"))
     db.commit()
-    return flash(f"/tickets/{ticket_id}", f"มอบหมายให้ {target.name} แล้ว")
+    return flash(f"/tickets/{ticket_id}", f"มอบหมายให้ {target.full_name or target.username} แล้ว")
 
 
 @router.post("/tickets/{ticket_id}/status")
@@ -505,8 +638,27 @@ def assets_list(
     type: str | None = None, status: str | None = None,
     department: str | None = None, branch: str | None = None,
     q: str | None = None,
+    av: str | None = None,         # 'warn' = expires <=30 days, 'expired' = past
+    stale: str | None = None,      # '1' = last_sync > 60 days ago
 ):
-    query = db.query(Asset)
+    today = date.today()
+    stale_cutoff = datetime.utcnow() - timedelta(days=60)
+    av_warn_cutoff = today + timedelta(days=30)
+
+    # Pull each asset with its open-ticket count in one query so the row
+    # can show a "ซ่อมอยู่" badge without N+1 lookups.
+    open_states = list(TicketStatus.OPEN_STATES)
+    open_ticket_count = (
+        func.coalesce(func.count(Ticket.id), 0).label("open_count")
+    )
+    query = (
+        db.query(Asset, open_ticket_count)
+        .outerjoin(
+            Ticket,
+            (Ticket.asset_id == Asset.id) & (Ticket.status.in_(open_states)),
+        )
+        .group_by(Asset.id)
+    )
     if type:
         query = query.filter(Asset.asset_type == type)
     if status:
@@ -515,6 +667,22 @@ def assets_list(
         query = query.filter(Asset.department == department)
     if branch:
         query = query.filter(Asset.branch == branch)
+    if av == "warn":
+        query = query.filter(
+            Asset.antivirus_expiry.isnot(None),
+            Asset.antivirus_expiry >= today,
+            Asset.antivirus_expiry <= av_warn_cutoff,
+        )
+    elif av == "expired":
+        query = query.filter(
+            Asset.antivirus_expiry.isnot(None),
+            Asset.antivirus_expiry < today,
+        )
+    if stale == "1":
+        query = query.filter(
+            Asset.last_sync.isnot(None),
+            Asset.last_sync < stale_cutoff,
+        )
     if q:
         like = f"%{q}%"
         query = query.filter(
@@ -527,14 +695,15 @@ def assets_list(
                 Asset.model.ilike(like),
             )
         )
-    assets = query.order_by(Asset.asset_type, Asset.device_code, Asset.id).all()
+
+    rows = query.order_by(Asset.asset_type, Asset.device_code, Asset.id).all()
     departments = [r[0] for r in db.query(Asset.department).distinct().all() if r[0]]
     branches = [r[0] for r in db.query(Asset.branch).distinct().all() if r[0]]
     return templates.TemplateResponse(
         "assets_list.html",
-        ctx(request, assets=assets, departments=departments, branches=branches,
+        ctx(request, rows=rows, departments=departments, branches=branches,
             filters={"type": type, "status": status, "department": department,
-                     "branch": branch, "q": q}),
+                     "branch": branch, "q": q, "av": av, "stale": stale}),
     )
 
 
@@ -671,58 +840,6 @@ def assets_export(db: Session = Depends(get_db)):
     )
 
 
-# --- staff -----------------------------------------------------------------
-@router.get("/staff", response_class=HTMLResponse)
-def staff_list(request: Request, db: Session = Depends(get_db)):
-    staff = db.query(Staff).order_by(Staff.is_active.desc(), Staff.name).all()
-    return templates.TemplateResponse("staff.html", ctx(request, staff=staff))
-
-
-@router.post("/staff/new")
-def staff_new(
-    request: Request, db: Session = Depends(get_db),
-    name: str = Form(...), role: str = Form(Role.ADMIN),
-    telegram_chat_id: str = Form(""),
-):
-    if role not in Role.ALL:
-        role = Role.ADMIN
-    db.add(Staff(name=name.strip(), role=role,
-                 telegram_chat_id=telegram_chat_id.strip() or None))
-    db.commit()
-    return flash("/staff", "เพิ่มเจ้าหน้าที่แล้ว")
-
-
-@router.post("/staff/{staff_id}/toggle-available")
-def staff_toggle_available(staff_id: int, db: Session = Depends(get_db)):
-    s = db.get(Staff, staff_id)
-    if s:
-        s.is_available = not s.is_available
-        db.commit()
-    return flash("/staff", "อัปเดตสถานะแล้ว")
-
-
-@router.post("/staff/{staff_id}/toggle-active")
-def staff_toggle_active(staff_id: int, db: Session = Depends(get_db)):
-    s = db.get(Staff, staff_id)
-    if s:
-        s.is_active = not s.is_active
-        db.commit()
-    return flash("/staff", "อัปเดตสถานะแล้ว")
-
-
-@router.post("/staff/{staff_id}/delete")
-def staff_delete(staff_id: int, db: Session = Depends(get_db)):
-    s = db.get(Staff, staff_id)
-    if s:
-        # don't hard-delete if tickets reference them; soft-deactivate instead.
-        if s.tickets:
-            s.is_active = False
-        else:
-            db.delete(s)
-        db.commit()
-    return flash("/staff", "ลบ/ปิดการใช้งานแล้ว")
-
-
 # --- reporters (Telegram registrations) -----------------------------------
 @router.get("/reporters", response_class=HTMLResponse)
 def reporters_list(request: Request, db: Session = Depends(get_db)):
@@ -730,13 +847,28 @@ def reporters_list(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse("reporters.html", ctx(request, reporters=rows))
 
 
-# --- settings --------------------------------------------------------------
+# --- settings (hub page with tabs) ----------------------------------------
 @router.get("/settings", response_class=HTMLResponse)
-def settings_page(request: Request, db: Session = Depends(get_db)):
+def settings_page(
+    request: Request,
+    db: Session = Depends(get_db),
+    tab: str = "mode",
+):
     mode = assignment.get_assignment_mode(db)
+    users = db.query(User).order_by(User.is_active.desc(), User.username).all()
+    active_tab = tab if tab in ("mode", "staff") else "mode"
     return templates.TemplateResponse(
         "settings.html",
-        ctx(request, assignment_mode=mode, ASSIGNMENT_MODES=AssignmentMode.ALL),
+        ctx(
+            request,
+            assignment_mode=mode,
+            ASSIGNMENT_MODES=AssignmentMode.ALL,
+            users=users,
+            ROLES=UserRole.ALL,
+            MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH,
+            active_tab=active_tab,
+            current_user_id=request.session.get("user_id"),
+        ),
     )
 
 
@@ -748,4 +880,4 @@ def settings_save(
     if assignment_mode in AssignmentMode.ALL:
         assignment.set_setting(db, "assignment_mode", assignment_mode)
         db.commit()
-    return flash("/settings", "บันทึกการตั้งค่าแล้ว")
+    return flash("/settings?tab=mode", "บันทึกการตั้งค่าแล้ว")

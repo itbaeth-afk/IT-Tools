@@ -89,7 +89,7 @@
             <option value="">-- เลือกแอดมิน --</option>
             {% for s in staff %}
             <option value="{{ s.id }}" {% if ticket.assigned_staff_id == s.id %}selected{% endif %}>
-              {{ s.name }} ({{ s.role }}){% if not s.is_available %} · ไม่ว่าง{% endif %}
+              {{ s.full_name or s.username }} ({{ s.role }}){% if not s.is_available %} · ไม่ว่าง{% endif %}
             </option>
             {% endfor %}
           </select>

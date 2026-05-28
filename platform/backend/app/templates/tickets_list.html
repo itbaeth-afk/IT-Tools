@@ -40,7 +40,7 @@
     <select class="form-select" name="assignee">
       <option value="">-- ผู้รับผิดชอบ --</option>
       {% for s in staff %}
-      <option value="{{ s.id }}" {% if filters.assignee==s.id %}selected{% endif %}>{{ s.name }}</option>
+      <option value="{{ s.id }}" {% if filters.assignee==s.id %}selected{% endif %}>{{ s.full_name or s.username }}</option>
       {% endfor %}
     </select>
   </div>

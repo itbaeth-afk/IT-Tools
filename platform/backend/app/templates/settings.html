@@ -4,31 +4,278 @@
   <h1><i class="bi bi-gear"></i> ตั้งค่า</h1>
 </div>
 
-<div class="card" style="max-width: 720px">
-  <div class="card-body">
-    <h5 class="card-title">โหมดรับงาน</h5>
-    <p class="text-muted small">
-      เลือกวิธีกระจายงานให้แอดมินเมื่อมีใบงานใหม่ — หัวหน้าสามารถมอบหมายใหม่ได้ตลอดเวลาโดยไม่ขึ้นกับโหมดนี้
-    </p>
-    <form method="post" action="/settings">
-      <div class="form-check mb-2">
-        <input class="form-check-input" type="radio" name="assignment_mode" id="m1"
-               value="round_robin" {% if assignment_mode=='round_robin' %}checked{% endif %}>
-        <label class="form-check-label" for="m1">
-          <strong>ตามลำดับ (Round-robin)</strong> — งานใหม่จ่ายให้แอดมินถัดไปอัตโนมัติ
-          ข้ามคนที่ตั้ง "ไม่ว่าง"
-        </label>
+<ul class="nav nav-tabs mb-3" role="tablist">
+  <li class="nav-item">
+    <button class="nav-link {% if active_tab=='mode' %}active{% endif %}"
+            data-bs-toggle="tab" data-bs-target="#tab-mode" type="button">
+      <i class="bi bi-arrow-repeat"></i> โหมดรับงาน
+    </button>
+  </li>
+  <li class="nav-item">
+    <button class="nav-link {% if active_tab=='staff' %}active{% endif %}"
+            data-bs-toggle="tab" data-bs-target="#tab-staff" type="button">
+      <i class="bi bi-person-gear"></i> เจ้าหน้าที่ดูแลระบบ
+      <span class="badge bg-secondary ms-1">{{ users|length }}</span>
+    </button>
+  </li>
+</ul>
+
+<div class="tab-content">
+  {# ---- โหมดรับงาน ---- #}
+  <div class="tab-pane fade {% if active_tab=='mode' %}show active{% endif %}" id="tab-mode" role="tabpanel">
+    <div class="card" style="max-width: 720px">
+      <div class="card-body">
+        <h5 class="card-title">โหมดรับงาน</h5>
+        <p class="text-muted small">
+          เลือกวิธีกระจายงานให้แอดมินเมื่อมีใบงานใหม่ — หัวหน้าสามารถมอบหมายใหม่ได้ตลอดเวลาโดยไม่ขึ้นกับโหมดนี้
+        </p>
+        <form method="post" action="/settings">
+          <div class="form-check mb-2">
+            <input class="form-check-input" type="radio" name="assignment_mode" id="m1"
+                   value="round_robin" {% if assignment_mode=='round_robin' %}checked{% endif %}>
+            <label class="form-check-label" for="m1">
+              <strong>ตามลำดับ (Round-robin)</strong> — งานใหม่จ่ายให้แอดมินถัดไปอัตโนมัติ
+              ข้ามคนที่ตั้ง "ไม่ว่าง"
+            </label>
+          </div>
+          <div class="form-check mb-3">
+            <input class="form-check-input" type="radio" name="assignment_mode" id="m2"
+                   value="self_pull" {% if assignment_mode=='self_pull' %}checked{% endif %}>
+            <label class="form-check-label" for="m2">
+              <strong>ดึงเอง (Self-pull)</strong> — งานใหม่เข้า pool, แอดมินกดรับเอง
+              คนแรกที่กดได้งาน
+            </label>
+          </div>
+          <button class="btn btn-primary"><i class="bi bi-check2"></i> บันทึก</button>
+        </form>
       </div>
-      <div class="form-check mb-3">
-        <input class="form-check-input" type="radio" name="assignment_mode" id="m2"
-               value="self_pull" {% if assignment_mode=='self_pull' %}checked{% endif %}>
-        <label class="form-check-label" for="m2">
-          <strong>ดึงเอง (Self-pull)</strong> — งานใหม่เข้า pool, แอดมินกดรับเอง
-          คนแรกที่กดได้งาน
-        </label>
+    </div>
+  </div>
+
+  {# ---- เจ้าหน้าที่ดูแลระบบ ---- #}
+  <div class="tab-pane fade {% if active_tab=='staff' %}show active{% endif %}" id="tab-staff" role="tabpanel">
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+      <p class="text-muted small mb-0">
+        เจ้าหน้าที่ที่ login เข้าระบบและรับงานจาก ticket — รวม IT admin / supervisor เป็นบัญชีเดียว
+        Telegram chat ID จะใช้ส่งแจ้งเตือนจากบอท (Phase 3)
+      </p>
+      <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newUserModal">
+        <i class="bi bi-person-plus"></i> เพิ่มเจ้าหน้าที่
+      </button>
+    </div>
+
+    <div class="table-wrap">
+      <div class="table-responsive">
+        <table class="table align-middle mb-0">
+          <thead>
+            <tr>
+              <th>ชื่อผู้ใช้ / ชื่อจริง</th>
+              <th class="d-none d-md-table-cell">บทบาท</th>
+              <th class="d-none d-lg-table-cell">Telegram</th>
+              <th class="text-center">สถานะ</th>
+              <th class="text-center d-none d-md-table-cell">ใช้งาน</th>
+              <th class="text-center d-none d-md-table-cell">ว่าง</th>
+              <th class="d-none d-xl-table-cell">login ล่าสุด</th>
+              <th class="text-end" style="min-width: 200px">จัดการ</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for u in users %}
+            <tr>
+              <td>
+                <div class="fw-semibold">{{ u.username }}</div>
+                {% if u.full_name %}<small class="text-muted">{{ u.full_name }}</small>{% endif %}
+                <div class="d-md-none small mt-1">
+                  <span class="badge bg-primary">{{ u.role }}</span>
+                  {% if u.is_active %}<span class="badge bg-success-subtle text-success">ใช้งาน</span>
+                  {% else %}<span class="badge bg-secondary">ปิดอยู่</span>{% endif %}
+                  {% if u.is_available %}<span class="badge bg-info-subtle text-info">ว่าง</span>
+                  {% else %}<span class="badge bg-warning-subtle text-warning">ไม่ว่าง</span>{% endif %}
+                </div>
+              </td>
+              <td class="d-none d-md-table-cell">
+                <form method="post" action="/users/{{ u.id }}/role" class="d-flex gap-1">
+                  <select class="form-select form-select-sm" name="role" onchange="this.form.submit()">
+                    {% for r in ROLES %}
+                    <option value="{{ r }}" {% if u.role==r %}selected{% endif %}>
+                      {% if r=='supervisor' %}หัวหน้า{% else %}แอดมิน{% endif %}
+                    </option>
+                    {% endfor %}
+                  </select>
+                </form>
+              </td>
+              <td class="d-none d-lg-table-cell">
+                {% if u.telegram_chat_id %}
+                  <code class="small">{{ u.telegram_chat_id }}</code>
+                {% else %}
+                  <span class="text-muted small">—</span>
+                {% endif %}
+                <button class="btn btn-link btn-sm p-0 ms-1" data-bs-toggle="modal"
+                        data-bs-target="#tgModal-{{ u.id }}" title="แก้ Telegram chat ID">
+                  <i class="bi bi-pencil-square"></i>
+                </button>
+              </td>
+              <td class="text-center">
+                {% if u.is_locked %}
+                  <span class="badge bg-danger" title="ใส่รหัสผิดเกินกำหนด">
+                    <i class="bi bi-lock-fill"></i> ล็อก
+                  </span>
+                {% elif u.must_change_password %}
+                  <span class="badge bg-warning text-dark" title="ต้องเปลี่ยนรหัสผ่านครั้งแรก">
+                    <i class="bi bi-key"></i> ต้องเปลี่ยนรหัส
+                  </span>
+                {% else %}
+                  <span class="badge bg-success">ปกติ</span>
+                {% endif %}
+                {% if u.failed_attempts and not u.is_locked %}
+                  <small class="text-muted">({{ u.failed_attempts }}/5)</small>
+                {% endif %}
+              </td>
+              <td class="text-center d-none d-md-table-cell">
+                <form method="post" action="/users/{{ u.id }}/toggle-active" class="d-inline">
+                  <button class="btn btn-sm {% if u.is_active %}btn-outline-secondary{% else %}btn-outline-success{% endif %}"
+                          {% if u.id == current_user_id %}disabled title="ตัวเองปิดไม่ได้"{% endif %}>
+                    <i class="bi {{ 'bi-toggle-on' if u.is_active else 'bi-toggle-off' }}"></i>
+                  </button>
+                </form>
+              </td>
+              <td class="text-center d-none d-md-table-cell">
+                <form method="post" action="/users/{{ u.id }}/toggle-available" class="d-inline">
+                  <button class="btn btn-sm {% if u.is_available %}btn-success{% else %}btn-outline-warning{% endif %}"
+                          title="กดสลับว่าง/ไม่ว่าง (โหมด round-robin จะข้ามคนที่ไม่ว่าง)">
+                    {{ '✓' if u.is_available else '×' }}
+                  </button>
+                </form>
+              </td>
+              <td class="d-none d-xl-table-cell">
+                <small class="text-muted">
+                  {{ u.last_login_at.strftime('%Y-%m-%d %H:%M') if u.last_login_at else '—' }}
+                </small>
+              </td>
+              <td class="text-end">
+                <div class="btn-group btn-group-sm">
+                  {% if u.is_locked %}
+                  <form method="post" action="/users/{{ u.id }}/unlock" class="d-inline">
+                    <button class="btn btn-outline-success" title="ปลดล็อก"><i class="bi bi-unlock"></i></button>
+                  </form>
+                  {% endif %}
+                  <button class="btn btn-outline-warning" data-bs-toggle="modal"
+                          data-bs-target="#resetModal-{{ u.id }}" title="รีเซ็ตรหัสผ่าน">
+                    <i class="bi bi-key"></i>
+                  </button>
+                  <form method="post" action="/users/{{ u.id }}/delete" class="d-inline"
+                        onsubmit="return confirm('ลบ {{ u.username }}?')">
+                    <button class="btn btn-outline-danger" title="ลบ"
+                            {% if u.id == current_user_id %}disabled title="ตัวเองลบไม่ได้"{% endif %}>
+                      <i class="bi bi-trash"></i>
+                    </button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+
+            {# Reset password modal #}
+            <div class="modal fade" id="resetModal-{{ u.id }}" tabindex="-1">
+              <div class="modal-dialog">
+                <div class="modal-content">
+                  <form method="post" action="/users/{{ u.id }}/reset-password">
+                    <div class="modal-header">
+                      <h5 class="modal-title">รีเซ็ตรหัสผ่าน — {{ u.username }}</h5>
+                      <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body">
+                      <p class="text-muted small">
+                        ตั้งรหัสผ่านชั่วคราว — ผู้ใช้จะถูกบังคับเปลี่ยนตอน login ครั้งต่อไป
+                        (ปลดล็อก + เคลียร์ตัวนับ failed attempts โดยอัตโนมัติ)
+                      </p>
+                      <input class="form-control" type="text" name="new_password"
+                             minlength="{{ MIN_PASSWORD_LENGTH }}"
+                             placeholder="รหัสผ่านใหม่ (≥ {{ MIN_PASSWORD_LENGTH }} ตัว)" required>
+                    </div>
+                    <div class="modal-footer">
+                      <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+                      <button type="submit" class="btn btn-warning"><i class="bi bi-key"></i> รีเซ็ต</button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            </div>
+
+            {# Telegram chat id edit modal #}
+            <div class="modal fade" id="tgModal-{{ u.id }}" tabindex="-1">
+              <div class="modal-dialog">
+                <div class="modal-content">
+                  <form method="post" action="/users/{{ u.id }}/telegram">
+                    <div class="modal-header">
+                      <h5 class="modal-title">Telegram chat ID — {{ u.username }}</h5>
+                      <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body">
+                      <p class="text-muted small">
+                        ใส่ chat_id ของบอท Telegram ของคนนี้ (ตัวเลข) เพื่อรับแจ้งเตือนงาน
+                        เว้นว่างเพื่อลบ
+                      </p>
+                      <input class="form-control" name="telegram_chat_id"
+                             value="{{ u.telegram_chat_id or '' }}" placeholder="123456789">
+                    </div>
+                    <div class="modal-footer">
+                      <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+                      <button type="submit" class="btn btn-primary">บันทึก</button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            </div>
+            {% endfor %}
+          </tbody>
+        </table>
       </div>
-      <button class="btn btn-primary"><i class="bi bi-check2"></i> บันทึก</button>
-    </form>
+    </div>
+  </div>
+</div>
+
+{# New user modal #}
+<div class="modal fade" id="newUserModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <form method="post" action="/users/new">
+        <div class="modal-header">
+          <h5 class="modal-title">เพิ่มเจ้าหน้าที่ดูแลระบบ</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <label class="form-label">Username *</label>
+            <input class="form-control" name="username" required pattern="[A-Za-z0-9._-]+">
+          </div>
+          <div class="mb-3">
+            <label class="form-label">ชื่อ-นามสกุล</label>
+            <input class="form-control" name="full_name">
+          </div>
+          <div class="mb-3">
+            <label class="form-label">บทบาท</label>
+            <select class="form-select" name="role">
+              <option value="admin">แอดมิน (admin)</option>
+              <option value="supervisor">หัวหน้า (supervisor)</option>
+            </select>
+          </div>
+          <div class="mb-3">
+            <label class="form-label">Telegram chat ID (ไม่บังคับ)</label>
+            <input class="form-control" name="telegram_chat_id" placeholder="ใส่ภายหลังก็ได้">
+          </div>
+          <div class="mb-3">
+            <label class="form-label">รหัสผ่านชั่วคราว (≥ {{ MIN_PASSWORD_LENGTH }} ตัว)</label>
+            <input class="form-control" type="text" name="password"
+                   minlength="{{ MIN_PASSWORD_LENGTH }}" required>
+            <small class="text-muted">ผู้ใช้จะถูกบังคับเปลี่ยนตอน login ครั้งแรก</small>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-primary"><i class="bi bi-person-plus"></i> เพิ่ม</button>
+        </div>
+      </form>
+    </div>
   </div>
 </div>
 {% endblock %}
