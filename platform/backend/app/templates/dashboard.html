@@ -82,8 +82,11 @@
 
 {# === Chart carousel — auto-rotates, pauses on hover === #}
 <div class="dashboard-carousel mb-3">
+  {# data-bs-pause="false": ปิด hover-resume เพราะมันทับการกด pause ของผู้ใช้
+     (mouseleave จะเรียก cycle() อัตโนมัติ → pause flag หาย). ปุ่ม pause/play
+     ด้านขวาเป็น control เดียวที่ตัดสินใจว่าจะวิ่งหรือหยุด #}
   <div id="chartCarousel" class="carousel slide" data-bs-ride="carousel"
-       data-bs-interval="8000" data-bs-pause="hover">
+       data-bs-interval="8000" data-bs-pause="false">
 
     {# Slide 1 — ข้อมูลใบแจ้งซ่อม (trend + pending breakdown) #}
     <div class="carousel-inner">
@@ -435,19 +438,25 @@ new ApexCharts(document.getElementById('chart-asset-type'), {
   tooltip: { y: { formatter: (v) => v + ' เครื่อง' } },
 }).render();
 
-// ApexCharts that render inside an initially-hidden Bootstrap carousel
-// slide compute their width as 0 the first time around. Firing a resize
-// event when each slide finishes sliding lets them recalculate properly.
-const carouselEl = document.getElementById('chartCarousel');
-carouselEl.addEventListener('slid.bs.carousel', () => {
-  window.dispatchEvent(new Event('resize'));
-});
-
-// ---- Pause / play toggle (state persisted in sessionStorage so it survives
-// dashboard refreshes within the same tab) ----
-const pauseBtn = document.getElementById('chartPauseBtn');
-const carousel = bootstrap.Carousel.getOrCreateInstance(carouselEl);
+// ---- Pause / play toggle ----
+// State is persisted in sessionStorage so it survives dashboard refreshes
+// within the same tab.
+//
+// Two Bootstrap quirks make pause "sticky" non-trivial:
+//   1. data-bs-pause="hover" (default) re-arms cycling on mouseleave → we
+//      switched to data-bs-pause="false" in the markup.
+//   2. Bootstrap's _slide() internal calls cycle() after every transition
+//      (auto OR manual via indicator / arrow click), which can clobber our
+//      paused state. So on every `slid.bs.carousel` we re-assert pause if
+//      the user wanted it paused — this also lets users freely navigate
+//      between slides while keeping auto-advance off.
 const PAUSE_KEY = 'dashboardCarouselPaused';
+const carouselEl = document.getElementById('chartCarousel');
+const carousel = bootstrap.Carousel.getOrCreateInstance(carouselEl);
+const pauseBtn = document.getElementById('chartPauseBtn');
+
+function isPaused() { return sessionStorage.getItem(PAUSE_KEY) === '1'; }
+
 function applyPaused(paused) {
   if (paused) {
     carousel.pause();
@@ -461,9 +470,20 @@ function applyPaused(paused) {
     pauseBtn.title = 'หยุดเลื่อนอัตโนมัติ';
   }
 }
-applyPaused(sessionStorage.getItem(PAUSE_KEY) === '1');
+
+carouselEl.addEventListener('slid.bs.carousel', () => {
+  // ApexCharts inside initially-hidden slides compute their width as 0
+  // the first time around. A resize event makes them recalculate.
+  window.dispatchEvent(new Event('resize'));
+  // Re-assert pause after manual nav (prev/next/indicator click) — Bootstrap
+  // internally calls cycle() once the slide settles, which would restart
+  // auto-advance otherwise.
+  if (isPaused()) carousel.pause();
+});
+
+applyPaused(isPaused());
 pauseBtn.addEventListener('click', () => {
-  const nowPaused = !(sessionStorage.getItem(PAUSE_KEY) === '1');
+  const nowPaused = !isPaused();
   sessionStorage.setItem(PAUSE_KEY, nowPaused ? '1' : '0');
   applyPaused(nowPaused);
 });
