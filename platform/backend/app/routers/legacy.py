@@ -186,11 +186,24 @@ def _submit(db: Session, data) -> dict:
             val = parse_dt(val)
         setattr(a, attr, val)
 
-    # Resolve / create the Employee that owns this device, then point the
-    # asset at them. Person-level columns no longer live on Asset.
-    employee = _resolve_employee(db, data)
-    if employee is not None:
-        a.employee_id = employee.id
+    # Stock mode: IT just wants to register the hardware while it sits in
+    # storage. Leave employee unset and force status to Available so the
+    # device shows up in the "in stock" filter.
+    stock_only = bool(data.get("StockOnly"))
+    if stock_only:
+        a.employee_id = None
+        if a.status != AssetStatus.REPAIR:
+            a.status = AssetStatus.AVAILABLE
+    else:
+        # Resolve / create the Employee that owns this device, then point
+        # the asset at them. Person-level columns no longer live on Asset.
+        employee = _resolve_employee(db, data)
+        if employee is not None:
+            a.employee_id = employee.id
+            if a.status == AssetStatus.AVAILABLE:
+                a.status = AssetStatus.ACTIVE
+        if not a.status:
+            a.status = AssetStatus.ACTIVE
 
     # Derive storage_type / storage_capacity from the raw "Storage" string
     # when the inventory fields are empty (so the FIX-2025 view stays tidy).
@@ -201,8 +214,6 @@ def _submit(db: Session, data) -> dict:
 
     if not a.asset_type:
         a.asset_type = AssetType.PC
-    if not a.status:
-        a.status = AssetStatus.ACTIVE
 
     # Append AssetHistory rows for noteworthy changes (assignment, AV
     # renewal, status). actor is "collector" because this path is the

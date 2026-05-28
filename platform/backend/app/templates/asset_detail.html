@@ -112,8 +112,8 @@
         <h5 class="card-title">การดูแล</h5>
         <div class="kv">
           <div class="k">Antivirus</div><div class="v">{{ asset.antivirus or '—' }}</div>
-          <div class="k">AV หมดอายุ</div><div class="v">{{ asset.antivirus_expiry or '—' }}</div>
-          <div class="k">AV Count</div><div class="v">{{ asset.antivirus_count or '—' }}</div>
+          <div class="k">Antivirus หมดอายุ</div><div class="v">{{ asset.antivirus_expiry or '—' }}</div>
+          <div class="k">ต่ออายุแล้ว</div><div class="v">{{ asset.antivirus_renewal_count or 0 }} ครั้ง</div>
           <div class="k">วันที่ซื้อ</div><div class="v">{{ asset.purchase_date or '—' }}</div>
           <div class="k">หมดประกัน</div><div class="v">{{ asset.warranty_expiry or '—' }}</div>
           <div class="k">Remote ID</div><div class="v">{{ asset.remote_id or '—' }}</div>
@@ -122,6 +122,31 @@
         </div>
       </div>
     </div>
+
+    {# === เครื่องอื่นของพนักงานคนนี้ — visible when employee owns >1 asset === #}
+    {% if asset.employee and asset.employee.assets|length > 1 %}
+    <div class="card mb-3">
+      <div class="card-body">
+        <h6 class="card-title">
+          <i class="bi bi-collection"></i>
+          เครื่องอื่นของ {{ asset.employee.name }}
+        </h6>
+        <ul class="list-unstyled mb-0">
+          {% for a in asset.employee.assets %}
+            {% if a.id != asset.id %}
+            <li class="mb-1">
+              <a href="/assets/{{ a.id }}" class="text-decoration-none">
+                <span class="badge bg-type-{{ a.asset_type or 'Other' }}">{{ a.asset_type }}</span>
+                {{ a.pc_name or a.device_code or a.serial_number }}
+              </a>
+              <small class="text-muted">· {{ a.status }}</small>
+            </li>
+            {% endif %}
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+    {% endif %}
 
     {# === ประวัติการใช้งาน === #}
     <div class="card mb-3">

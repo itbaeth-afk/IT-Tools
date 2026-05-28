@@ -169,13 +169,12 @@ class Asset(Base):
     storage_capacity = Column(String(100))               # "512 GB"
     os = Column(String(200))
     antivirus = Column(String(200))
-    antivirus_expiry = Column(Date)
-    antivirus_count = Column(Integer)
-    # Counts how many times antivirus_expiry has been pushed forward
-    # (auto-incremented whenever the collector or web edit moves the date).
+    antivirus_expiry = Column(Date, index=True)
+    # Auto-incremented every time antivirus_expiry moves forward (collector
+    # or web edit). Replaces the old manual antivirus_count field.
     antivirus_renewal_count = Column(Integer, default=0, nullable=False)
     purchase_date = Column(Date)
-    warranty_expiry = Column(Date)
+    warranty_expiry = Column(Date, index=True)
     remote_id = Column(String(100))                      # AnyDesk / RustDesk id
     supplier = Column(String(400))
 
@@ -189,7 +188,9 @@ class Asset(Base):
     os_build = Column(String(100))
     windows_activation = Column(String(100))
 
-    last_sync = Column(DateTime)
+    # last_sync is read by the "stale sync" alert chip on the dashboard;
+    # the *_expiry columns above already index=True for the same reason.
+    last_sync = Column(DateTime, index=True)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
@@ -210,7 +211,8 @@ class Asset(Base):
 class AssetHistory(Base):
     """Audit trail for a single asset. Drives the "ประวัติการใช้งาน"
     section on the asset detail page — every assignment change, AV
-    renewal, status change appends one row here.
+    renewal, status change appends one row here. Append-only, never
+    edited. created_at is the read key (ordered desc on detail page).
     """
     __tablename__ = "asset_history"
     id = Column(Integer, primary_key=True)
@@ -219,7 +221,7 @@ class AssetHistory(Base):
     summary = Column(String(500))
     note = Column(Text)
     actor = Column(String(200))   # username, "collector", or "system"
-    created_at = Column(DateTime, server_default=func.now())
+    created_at = Column(DateTime, server_default=func.now(), index=True)
 
     asset = relationship("Asset", back_populates="history")
 
@@ -252,7 +254,9 @@ class Consumable(Base):
 
 class ConsumableIssue(Base):
     """One row per "เบิก". Per-user totals come from grouping on
-    `issued_to`.
+    `issued_to`. Append-only; rows for stale years can be exported and
+    pruned to keep the table compact (see DATA_RETENTION notes in the
+    README).
     """
     __tablename__ = "consumable_issues"
     id = Column(Integer, primary_key=True)
@@ -262,7 +266,7 @@ class ConsumableIssue(Base):
     qty = Column(Integer, default=1, nullable=False)
     note = Column(Text)
     issued_by = Column(String(200))     # admin username
-    issued_at = Column(DateTime, server_default=func.now())
+    issued_at = Column(DateTime, server_default=func.now(), index=True)
 
     consumable = relationship("Consumable", back_populates="issues")
 
@@ -325,22 +329,24 @@ class Ticket(Base):
     category = Column(String(20), default=TicketCategory.OTHER)
     title = Column(String(300), nullable=False)
     description = Column(Text)
-    priority = Column(String(20), default=Priority.NORMAL)
-    due_date = Column(Date)                              # "ด่วน ภายในวันที่"
+    priority = Column(String(20), default=Priority.NORMAL, index=True)
+    due_date = Column(Date, index=True)                    # "ด่วน ภายในวันที่"
 
-    # workflow
-    status = Column(String(20), default=TicketStatus.NEW, nullable=False)
-    assigned_user_id = Column(Integer, ForeignKey("users.id"))
+    # workflow — indexed for the dashboard's by-status / overdue queries
+    status = Column(String(20), default=TicketStatus.NEW, nullable=False, index=True)
+    assigned_user_id = Column(Integer, ForeignKey("users.id"), index=True)
 
     # IT side of the form
     resolution = Column(Text)                            # ได้ดำเนินการแก้ไข
     result = Column(String(20))                          # resolved / breakdown
     verified_by = Column(String(200))                    # ผู้ตรวจสอบ
 
-    created_at = Column(DateTime, server_default=func.now())
+    # created_at / resolved_at drive the dashboard trend chart; indexing
+    # them keeps the per-day rollup queries fast even with 50k+ tickets.
+    created_at = Column(DateTime, server_default=func.now(), index=True)
     assigned_at = Column(DateTime)
     started_at = Column(DateTime)
-    resolved_at = Column(DateTime)
+    resolved_at = Column(DateTime, index=True)
     closed_at = Column(DateTime)
 
     asset = relationship("Asset", back_populates="tickets")
@@ -354,16 +360,21 @@ class Ticket(Base):
 
 
 class TicketEvent(Base):
-    """Audit trail: every status change, claim, reassign, and comment."""
+    """Audit trail: every status change, claim, reassign, and comment.
+
+    This table grows roughly 5-10x faster than `tickets` itself, so the
+    indexes are important. created_at is the sort key for the Dashboard's
+    "กิจกรรมล่าสุด" feed.
+    """
     __tablename__ = "ticket_events"
     id = Column(Integer, primary_key=True)
-    ticket_id = Column(Integer, ForeignKey("tickets.id"), nullable=False)
+    ticket_id = Column(Integer, ForeignKey("tickets.id"), nullable=False, index=True)
     actor = Column(String(200))     # staff name, "system", or reporter
     type = Column(String(30))
     from_status = Column(String(20))
     to_status = Column(String(20))
     note = Column(Text)
-    created_at = Column(DateTime, server_default=func.now())
+    created_at = Column(DateTime, server_default=func.now(), index=True)
 
     ticket = relationship("Ticket", back_populates="events")
 

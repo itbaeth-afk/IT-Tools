@@ -245,6 +245,23 @@ html, body {
 .dashboard-carousel .dot-blue { background: #3b82f6; }
 .dashboard-carousel .dot-green { background: #10b981; }
 
+/* Status-pill row under the trend chart */
+.pending-pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pending-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 14px;
+  background: #f8fafc; color: #334155;
+  text-decoration: none; font-size: .85rem;
+  border: 1px solid #e2e8f0;
+}
+.pending-pill:hover { background: #fff; box-shadow: 0 1px 4px rgba(15,23,42,.08); }
+.pending-pill .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.pending-pill.pp-new      .dot { background: #94a3b8; }
+.pending-pill.pp-assigned .dot { background: #3b82f6; }
+.pending-pill.pp-progress .dot { background: #f59e0b; }
+.pending-pill.pp-waiting  .dot { background: #a78bfa; }
+.pending-pill strong { color: #0f172a; }
+
 .dashboard-carousel .carousel-control-prev,
 .dashboard-carousel .carousel-control-next {
   width: 44px; opacity: 0.35; transition: opacity .15s;

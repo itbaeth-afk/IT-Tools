@@ -301,6 +301,15 @@ function Show-MainWindow {
     # --- User input section ---
     Add-Section 'User Information (please fill in)'
 
+    # Stock mode: skip user fields, asset goes to Available status
+    $cbStock = New-Object System.Windows.Forms.CheckBox
+    $cbStock.Text = '📦 เก็บเป็น Stock (ไม่ผูกกับ user, สถานะจะเป็น Available)'
+    $cbStock.Location = New-Object System.Drawing.Point($labelX, $script:y)
+    $cbStock.Size = New-Object System.Drawing.Size(515, 22)
+    $cbStock.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
+    $form.Controls.Add($cbStock)
+    $script:y += 26
+
     # User Name
     $l = New-Object System.Windows.Forms.Label
     $l.Text = 'User Name'
@@ -597,19 +606,39 @@ function Show-MainWindow {
         }
     })
 
+    # Stock checkbox: when ticked, disable the User/Department/Email/Phone
+    # /AV fields and submit StockOnly=true so the server keeps the asset
+    # unassigned with status=Available.
+    $cbStock.Add_CheckedChanged({
+        $userMode = -not $cbStock.Checked
+        $tbUser.Enabled = $userMode
+        $cbDept.Enabled = $userMode
+        $btnAddDept.Enabled = $userMode -and (Test-ConfigValid $script:Config) -and $script:Options
+        $btnRemDept.Enabled = $userMode -and (Test-ConfigValid $script:Config) -and $script:Options
+        $tbEmail.Enabled = $userMode
+        $tbPhone.Enabled = $userMode
+        $cbAV.Enabled = $userMode
+        $btnAddAV.Enabled = $userMode -and (Test-ConfigValid $script:Config) -and $script:Options
+        $btnRemAV.Enabled = $userMode -and (Test-ConfigValid $script:Config) -and $script:Options
+        $dtExpire.Enabled = $userMode
+    })
+
     $btnSubmit.Add_Click({
         if (-not (Test-ConfigValid $script:Config)) {
             [System.Windows.Forms.MessageBox]::Show('โปรแกรมไม่ได้ build ด้วย config ที่ถูกต้อง — โปรดติดต่อฝ่าย IT', 'Not configured', 'OK', 'Warning') | Out-Null
             return
         }
-        if ([string]::IsNullOrWhiteSpace($tbUser.Text)) {
-            [System.Windows.Forms.MessageBox]::Show('Please enter User Name.', 'Validation', 'OK', 'Warning') | Out-Null; return
-        }
-        if (-not $cbDept.SelectedItem) {
-            [System.Windows.Forms.MessageBox]::Show('Please select Department (or add a new one).', 'Validation', 'OK', 'Warning') | Out-Null; return
-        }
-        if (-not $cbAV.SelectedItem) {
-            [System.Windows.Forms.MessageBox]::Show('Please select Anti Virus (or add a new one).', 'Validation', 'OK', 'Warning') | Out-Null; return
+        $stockMode = $cbStock.Checked
+        if (-not $stockMode) {
+            if ([string]::IsNullOrWhiteSpace($tbUser.Text)) {
+                [System.Windows.Forms.MessageBox]::Show('Please enter User Name (หรือเลือก "เก็บเป็น Stock" ด้านบน)', 'Validation', 'OK', 'Warning') | Out-Null; return
+            }
+            if (-not $cbDept.SelectedItem) {
+                [System.Windows.Forms.MessageBox]::Show('Please select Department (or add a new one).', 'Validation', 'OK', 'Warning') | Out-Null; return
+            }
+            if (-not $cbAV.SelectedItem) {
+                [System.Windows.Forms.MessageBox]::Show('Please select Anti Virus (or add a new one).', 'Validation', 'OK', 'Warning') | Out-Null; return
+            }
         }
 
         $btnSubmit.Enabled = $false; $btnSubmit.Text = 'Sending...'
@@ -617,10 +646,6 @@ function Show-MainWindow {
             $payload = @{
                 SerialNumber      = $SysInfo.SerialNumber
                 PCName            = $SysInfo.PCName
-                User              = $tbUser.Text.Trim()
-                Department        = [string]$cbDept.SelectedItem
-                Email             = $tbEmail.Text.Trim()
-                Phone             = $tbPhone.Text.Trim()
                 Mainboard         = $SysInfo.Mainboard
                 BIOSVersion       = $SysInfo.BIOSVersion
                 CPU               = $SysInfo.CPU
@@ -631,9 +656,16 @@ function Show-MainWindow {
                 OS                = $SysInfo.OS
                 OSBuild           = $SysInfo.OSBuild
                 WindowsActivation = $SysInfo.WindowsActivation
-                Antivirus         = [string]$cbAV.SelectedItem
-                AVExpireDate      = $dtExpire.Value.ToString('yyyy-MM-dd')
                 LastSync          = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+                StockOnly         = $stockMode
+            }
+            if (-not $stockMode) {
+                $payload['User']         = $tbUser.Text.Trim()
+                $payload['Department']   = [string]$cbDept.SelectedItem
+                $payload['Email']        = $tbEmail.Text.Trim()
+                $payload['Phone']        = $tbPhone.Text.Trim()
+                $payload['Antivirus']    = [string]$cbAV.SelectedItem
+                $payload['AVExpireDate'] = $dtExpire.Value.ToString('yyyy-MM-dd')
             }
             $r = Invoke-WebApp -Method POST -Action 'submit' -Body @{ data = $payload }
             if ($r.ok) {

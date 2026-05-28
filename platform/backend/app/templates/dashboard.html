@@ -22,13 +22,13 @@
   {% if av_expired_count %}
   <a class="chip warn" href="/assets?av=expired">
     <i class="bi bi-shield-x text-warning"></i>
-    <span>AV หมดอายุ <strong>{{ av_expired_count }}</strong></span>
+    <span>Antivirus หมดอายุ <strong>{{ av_expired_count }}</strong></span>
   </a>
   {% endif %}
   {% if av_warn_count %}
   <a class="chip warn" href="/assets?av=warn">
     <i class="bi bi-shield-exclamation text-warning"></i>
-    <span>AV ใกล้หมด (30 วัน) <strong>{{ av_warn_count }}</strong></span>
+    <span>Antivirus ใกล้หมด (30 วัน) <strong>{{ av_warn_count }}</strong></span>
   </a>
   {% endif %}
   {% if stale_sync_count %}
@@ -81,15 +81,16 @@
   <div id="chartCarousel" class="carousel slide" data-bs-ride="carousel"
        data-bs-interval="8000" data-bs-pause="hover">
 
-    {# Slide 1 — Ticket trend with range buttons #}
+    {# Slide 1 — ข้อมูลใบแจ้งซ่อม (trend + pending breakdown) #}
     <div class="carousel-inner">
       <div class="carousel-item active">
         <div class="chart-slide">
           <div class="chart-head">
             <div>
-              <h5><i class="bi bi-graph-up-arrow text-primary"></i> แนวโน้มใบงาน</h5>
+              <h5><i class="bi bi-ticket-detailed text-primary"></i> ข้อมูลใบแจ้งซ่อม</h5>
               <small class="text-muted">สร้างใหม่ <span class="dot dot-blue"></span> &nbsp;
-                ปิดงาน <span class="dot dot-green"></span></small>
+                ปิดงาน <span class="dot dot-green"></span> &nbsp;
+                <i class="bi bi-zoom-in"></i> ลากเลือกช่วงในกราฟเพื่อ zoom</small>
             </div>
             <div class="btn-group btn-group-sm" role="group" id="trendRangeBtns">
               <button type="button" data-range="30d" class="btn btn-outline-primary active">30 วัน</button>
@@ -98,6 +99,21 @@
             </div>
           </div>
           <div id="chart-trend"></div>
+          <div class="pending-pills mt-2">
+            <small class="text-muted me-2">งานค้าง:</small>
+            <a class="pending-pill pp-new" href="/tickets?status=new">
+              <span class="dot"></span> รอรับ <strong>{{ pending.new or 0 }}</strong>
+            </a>
+            <a class="pending-pill pp-assigned" href="/tickets?status=assigned">
+              <span class="dot"></span> ถูกมอบหมาย <strong>{{ pending.assigned or 0 }}</strong>
+            </a>
+            <a class="pending-pill pp-progress" href="/tickets?status=in_progress">
+              <span class="dot"></span> กำลังดำเนินการ <strong>{{ pending.in_progress or 0 }}</strong>
+            </a>
+            <a class="pending-pill pp-waiting" href="/tickets?status=waiting">
+              <span class="dot"></span> รอชิ้นส่วน/ผู้ใช้ <strong>{{ pending.waiting or 0 }}</strong>
+            </a>
+          </div>
         </div>
       </div>
 
@@ -122,6 +138,26 @@
           <div id="chart-asset-type"></div>
         </div>
       </div>
+
+      {# Slide 4 — Warranty + Antivirus expiry buckets #}
+      <div class="carousel-item">
+        <div class="chart-slide">
+          <div class="chart-head">
+            <h5><i class="bi bi-shield-check text-primary"></i> ประกัน &amp; Antivirus ใกล้/หมดอายุ</h5>
+            <small class="text-muted">รวม {{ total_assets }} อุปกรณ์</small>
+          </div>
+          <div class="row g-3 align-items-center">
+            <div class="col-md-6">
+              <div class="text-center"><strong>ประกัน (Warranty)</strong></div>
+              <div id="chart-warranty"></div>
+            </div>
+            <div class="col-md-6">
+              <div class="text-center"><strong>Antivirus</strong></div>
+              <div id="chart-antivirus"></div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <button class="carousel-control-prev" type="button" data-bs-target="#chartCarousel" data-bs-slide="prev">
@@ -134,6 +170,7 @@
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="0" class="active"></button>
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="1"></button>
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="2"></button>
+      <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="3"></button>
     </div>
   </div>
 </div>
@@ -236,14 +273,20 @@
 <script>
 const CHART = {{ chart_data | tojson }};
 
-// ---- Slide 1: Ticket trend (area chart, switchable range) ----
+// ---- Slide 1: Ticket trend (area chart, switchable range, zoom enabled) ----
 const trendOpts = (range) => {
   const d = CHART.trend[range];
   const isMonthly = range === '12m';
   return {
     chart: {
-      type: 'area', height: 320,
-      toolbar: { show: false },
+      type: 'area', height: 270,
+      toolbar: {
+        show: true,
+        autoSelected: 'zoom',
+        tools: { download: false, selection: true, zoom: true, zoomin: true, zoomout: true,
+                 pan: true, reset: true },
+      },
+      zoom: { enabled: true, type: 'x', autoScaleYaxis: true },
       animations: { enabled: true, speed: 600 },
       fontFamily: 'Sarabun, system-ui, sans-serif',
     },
@@ -343,6 +386,23 @@ new ApexCharts(document.getElementById('chart-asset-type'), {
   grid: { borderColor: '#eef2f7', strokeDashArray: 4 },
   tooltip: { y: { formatter: (v) => v + ' เครื่อง' } },
 }).render();
+
+// ---- Slide 4: Warranty + Antivirus expiry buckets ----
+const expiryOpts = (series) => ({
+  chart: { type: 'donut', height: 280, fontFamily: 'Sarabun, system-ui, sans-serif' },
+  series: series.map(s => s.value),
+  labels: series.map(s => s.name),
+  colors: series.map(s => s.color),
+  legend: { position: 'bottom', fontSize: '12px' },
+  dataLabels: { enabled: true, style: { fontSize: '12px' } },
+  plotOptions: { pie: { donut: { size: '60%',
+    labels: { show: true, total: { show: true, label: 'รวม',
+      formatter: (w) => w.globals.seriesTotals.reduce((a, b) => a + b, 0) } } } } },
+});
+new ApexCharts(document.getElementById('chart-warranty'),
+               expiryOpts(CHART.warranty.filter(d => d.value > 0))).render();
+new ApexCharts(document.getElementById('chart-antivirus'),
+               expiryOpts(CHART.antivirus.filter(d => d.value > 0))).render();
 
 // ApexCharts that render inside an initially-hidden Bootstrap carousel
 // slide compute their width as 0 the first time around. Firing a resize

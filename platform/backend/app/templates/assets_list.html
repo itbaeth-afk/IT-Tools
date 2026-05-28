@@ -45,9 +45,9 @@
 {% if filters.av or filters.stale %}
 <div class="mb-2">
   {% if filters.av == 'warn' %}
-    <span class="badge bg-warning text-dark">AV ใกล้หมดอายุ (30 วัน)</span>
+    <span class="badge bg-warning text-dark">Antivirus ใกล้หมดอายุ (30 วัน)</span>
   {% elif filters.av == 'expired' %}
-    <span class="badge bg-danger">AV หมดอายุแล้ว</span>
+    <span class="badge bg-danger">Antivirus หมดอายุแล้ว</span>
   {% endif %}
   {% if filters.stale == '1' %}
     <span class="badge bg-info text-dark">ไม่ sync เกิน 60 วัน</span>

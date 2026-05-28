@@ -470,13 +470,46 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
     )
     total_assets = db.query(Asset).count()
 
-    # --- Data shipped to ApexCharts (carousel of three slides) ---
+    # --- Data shipped to ApexCharts (carousel of four slides) ---
+    w30 = today + timedelta(days=30)
+    w90 = today + timedelta(days=90)
+
+    def _bucket_dates(values) -> list[dict]:
+        b = {"expired": 0, "w30": 0, "w90": 0, "ok": 0, "unknown": 0}
+        for d in values:
+            if d is None:
+                b["unknown"] += 1
+            elif d < today:
+                b["expired"] += 1
+            elif d <= w30:
+                b["w30"] += 1
+            elif d <= w90:
+                b["w90"] += 1
+            else:
+                b["ok"] += 1
+        return [
+            {"name": "หมดอายุแล้ว",       "value": b["expired"], "color": "#ef4444"},
+            {"name": "หมดใน 30 วัน",      "value": b["w30"],     "color": "#f59e0b"},
+            {"name": "หมดใน 31-90 วัน",   "value": b["w90"],     "color": "#facc15"},
+            {"name": "ยังเหลือ > 90 วัน", "value": b["ok"],      "color": "#10b981"},
+            {"name": "ไม่มีข้อมูล",        "value": b["unknown"], "color": "#cbd5e1"},
+        ]
+
+    # One query, two columns — cheaper than two scans.
+    expiry_rows = db.query(Asset.warranty_expiry, Asset.antivirus_expiry).all()
+    warranty_buckets = _bucket_dates([r[0] for r in expiry_rows])
+    antivirus_buckets = _bucket_dates([r[1] for r in expiry_rows])
+
+    # Pending breakdown for slide 1
+    pending = {s: by_status.get(s, 0) for s in TicketStatus.OPEN_STATES}
+
     chart_data = {
         "trend": {
             "30d": _trend_daily(db, 30),
             "90d": _trend_daily(db, 90),
             "12m": _trend_monthly(db, 12),
         },
+        "pending": pending,
         "asset_status": [
             {"name": s or "Unknown", "value": int(n)}
             for s, n in db.query(Asset.status, func.count(Asset.id))
@@ -487,6 +520,8 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             for t, n in db.query(Asset.asset_type, func.count(Asset.id))
                          .group_by(Asset.asset_type).all()
         ],
+        "warranty": warranty_buckets,
+        "antivirus": antivirus_buckets,
     }
 
     return templates.TemplateResponse(
@@ -507,6 +542,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             recent_tickets=recent_tickets,
             recent_events=recent_events,
             total_assets=total_assets,
+            pending=pending,
             chart_data=chart_data,
         ),
     )
@@ -858,8 +894,6 @@ def _apply_asset_form(asset: Asset, form: dict) -> None:
         setattr(asset, k, v.strip() or None if isinstance(v, str) else v)
     for k in _ASSET_DATE_FIELDS:
         setattr(asset, k, parse_date(form.get(k)))
-    cnt = form.get("antivirus_count")
-    asset.antivirus_count = int(cnt) if cnt and str(cnt).isdigit() else None
     # Employee picker is an optional separate field
     eid = form.get("employee_id")
     asset.employee_id = int(eid) if eid and str(eid).isdigit() else None
@@ -982,7 +1016,7 @@ def assets_export(db: Session = Depends(get_db)):
             a.brand or "", a.model or "", a.serial_number or "",
             a.cpu or "", a.cpu_gen or "", a.ram or "",
             a.storage_type or "", a.storage_capacity or "", a.os or "",
-            _fmt_date(a.antivirus_expiry), a.antivirus_count or "",
+            _fmt_date(a.antivirus_expiry), a.antivirus_renewal_count or "",
             _fmt_date(a.purchase_date), _fmt_date(a.warranty_expiry),
             a.remote_id or "", a.supplier or "",
         ])
@@ -1025,6 +1059,7 @@ def settings_page(
     )
     departments = db.query(Department).order_by(Department.name).all()
     branches = db.query(Branch).order_by(Branch.name).all()
+    antiviruses = db.query(Antivirus).order_by(Antivirus.name).all()
     active_tab = tab if tab in ("mode", "staff", "employees", "options") else "mode"
     return templates.TemplateResponse(
         "settings.html",
@@ -1036,6 +1071,7 @@ def settings_page(
             employees=employees,
             departments=departments,
             branches=branches,
+            antiviruses=antiviruses,
             ROLES=UserRole.ALL,
             MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH,
             active_tab=active_tab,
@@ -1197,6 +1233,26 @@ def options_branch_delete(bid: int, db: Session = Depends(get_db)):
     if b:
         db.delete(b); db.commit()
     return flash(_OPTIONS_FLASH_URL, "ลบสาขาแล้ว")
+
+
+@router.post("/options/antivirus/new")
+def options_av_new(db: Session = Depends(get_db), name: str = Form(...)):
+    n = name.strip()
+    if not n:
+        return flash(_OPTIONS_FLASH_URL, "ใส่ชื่อ Antivirus ก่อน", "danger")
+    if db.query(Antivirus).filter(func.lower(Antivirus.name) == n.lower()).first():
+        return flash(_OPTIONS_FLASH_URL, f"มี '{n}' อยู่แล้ว", "danger")
+    db.add(Antivirus(name=n))
+    db.commit()
+    return flash(_OPTIONS_FLASH_URL, f"เพิ่ม Antivirus '{n}' แล้ว")
+
+
+@router.post("/options/antivirus/{aid}/delete")
+def options_av_delete(aid: int, db: Session = Depends(get_db)):
+    a = db.get(Antivirus, aid)
+    if a:
+        db.delete(a); db.commit()
+    return flash(_OPTIONS_FLASH_URL, "ลบ Antivirus แล้ว")
 
 
 # === Consumables (mice, keyboards, ...) ====================================

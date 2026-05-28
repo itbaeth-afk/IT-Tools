@@ -137,7 +137,12 @@ def import_fix_2025(db, path: Path) -> int:
         _set_if(asset, "storage_capacity", col(row, "Storage Capacity"))
         _set_if(asset, "os", col(row, "OS"))
         _set_if(asset, "antivirus_expiry", parse_date(col(row, "Antivirus Expiry")))
-        _set_if(asset, "antivirus_count", to_int(col(row, "Antivirus Count")))
+        # Antivirus Count column in the FIX-2025 sheet is treated as the
+        # initial renewal counter (so importing a sheet that already says
+        # "3" lands as antivirus_renewal_count=3).
+        n = to_int(col(row, "Antivirus Count"))
+        if n is not None:
+            _set_if(asset, "antivirus_renewal_count", n)
         _set_if(asset, "purchase_date", parse_date(col(row, "Purchase Date")))
         _set_if(asset, "warranty_expiry", parse_date(col(row, "Warranty Expiry")))
         _set_if(asset, "remote_id", col(row, "Remote ID"))

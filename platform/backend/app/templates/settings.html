@@ -335,8 +335,8 @@
     </p>
 
     <div class="row g-3">
-      <div class="col-md-6">
-        <div class="card">
+      <div class="col-md-4">
+        <div class="card h-100">
           <div class="card-body">
             <h5 class="card-title">แผนก (Department)</h5>
             <form method="post" action="/options/department/new" class="d-flex gap-2 mb-3">
@@ -359,8 +359,8 @@
           </div>
         </div>
       </div>
-      <div class="col-md-6">
-        <div class="card">
+      <div class="col-md-4">
+        <div class="card h-100">
           <div class="card-body">
             <h5 class="card-title">สาขา (Branch)</h5>
             <form method="post" action="/options/branch/new" class="d-flex gap-2 mb-3">
@@ -380,6 +380,31 @@
               {% endfor %}
             </ul>
             {% else %}<p class="text-muted small">ยังไม่มีสาขา</p>{% endif %}
+          </div>
+        </div>
+      </div>
+      <div class="col-md-4">
+        <div class="card h-100">
+          <div class="card-body">
+            <h5 class="card-title">Antivirus</h5>
+            <p class="text-muted small mb-2">ใช้ทั้งใน Asset form และบอท Telegram</p>
+            <form method="post" action="/options/antivirus/new" class="d-flex gap-2 mb-3">
+              <input class="form-control" name="name" placeholder="เช่น ESET NOD32" required>
+              <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
+            </form>
+            {% if antiviruses %}
+            <ul class="list-group">
+              {% for av in antiviruses %}
+              <li class="list-group-item d-flex justify-content-between align-items-center">
+                {{ av.name }}
+                <form method="post" action="/options/antivirus/{{ av.id }}/delete" class="d-inline"
+                      onsubmit="return confirm('ลบ {{ av.name }}?')">
+                  <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
+                </form>
+              </li>
+              {% endfor %}
+            </ul>
+            {% else %}<p class="text-muted small">ยังไม่มี (เพิ่มได้ที่นี่ หรือ collector .exe + Add)</p>{% endif %}
           </div>
         </div>
       </div>
