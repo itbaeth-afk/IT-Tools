@@ -17,15 +17,20 @@ from starlette.responses import RedirectResponse
 from .auth import hash_password
 from .config import get_settings
 from .database import Base, SessionLocal, engine
-from .models import Antivirus, AssignmentMode, Setting, User, UserRole
+from .models import Antivirus, AssignmentMode, Department, Setting, User, UserRole
 from .routers import legacy, web
 
-# Antivirus brands seeded into the DB on first boot, so every freshly deployed
-# instance shows a usable dropdown immediately. The user can add/delete from
-# the client; we never re-seed once the flag below is set (so deletions stick).
+# Defaults seeded on first boot. Each list has its own Setting flag
+# (`*_seeded`) so a user's later deletions stick -- we never re-seed.
 _DEFAULT_ANTIVIRUSES = (
     "ESET NOD32", "Kaspersky", "Windows Defender", "Bitdefender",
     "McAfee", "Trend Micro", "Norton 360", "Avast", "AVG", "Sophos",
+)
+
+# Pulled from docs/FIX บัญชีรายชื่ออุปกรณ 2025.xlsx -- the org's existing
+# inventory sheet. Admins can add/edit/delete from Settings → ตัวเลือก.
+_DEFAULT_DEPARTMENTS = (
+    "AC", "ENG", "HR1", "IT", "MK", "MT1", "PD2", "PL1", "PL2", "QC2", "QMS",
 )
 
 settings = get_settings()
@@ -49,6 +54,12 @@ def _create_schema_and_seed() -> None:
                 if name.lower() not in existing:
                     db.add(Antivirus(name=name))
             db.add(Setting(key="antiviruses_seeded", value="1"))
+        if not db.get(Setting, "departments_seeded"):
+            existing = {d.name.lower() for d in db.query(Department).all()}
+            for name in _DEFAULT_DEPARTMENTS:
+                if name.lower() not in existing:
+                    db.add(Department(name=name))
+            db.add(Setting(key="departments_seeded", value="1"))
         # Bootstrap the first admin so a fresh database has someone to log in
         # as. Uses ADMIN_USERNAME / ADMIN_PASSWORD from .env (defaults
         # admin/admin) but marks must_change_password=true so the first login

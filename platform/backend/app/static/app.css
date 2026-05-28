@@ -262,6 +262,62 @@ html, body {
 .pending-pill.pp-waiting  .dot { background: #a78bfa; }
 .pending-pill strong { color: #0f172a; }
 
+/* --- Carousel pause/play button (top-right of the chart card) --- */
+.carousel-pause-btn {
+  position: absolute; top: 14px; right: 14px;
+  z-index: 5;
+  width: 32px; height: 32px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  border-radius: 50%;
+  color: #475569;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer;
+  transition: all .15s;
+}
+.carousel-pause-btn:hover { background: #f1f5f9; color: #0f172a; }
+.carousel-pause-btn.is-paused { background: #fef3c7; color: #d97706; border-color: #fcd34d; }
+
+/* --- Slide 4: expiring asset list --- */
+.expiring-col-head {
+  font-weight: 600; color: #0f172a; margin-bottom: 8px;
+  padding-bottom: 6px; border-bottom: 2px solid #e2e8f0;
+}
+.expiring-list {
+  list-style: none; padding: 0; margin: 0;
+  max-height: 320px; overflow-y: auto;
+}
+.expiring-list li + li { border-top: 1px solid #f1f5f9; }
+.expiring-row {
+  display: grid;
+  grid-template-columns: 88px 1fr auto;
+  align-items: center; gap: 12px;
+  padding: 8px 6px;
+  text-decoration: none; color: #0f172a;
+}
+.expiring-row:hover { background: #f8fafc; border-radius: 6px; }
+.expiring-body .expiring-line1 { font-weight: 600; font-size: .92rem; }
+.expiring-body .expiring-line2 { color: #64748b; font-size: .8rem; }
+.expiring-date { color: #64748b; font-size: .8rem; white-space: nowrap; }
+
+.days-badge {
+  font-size: .72rem; font-weight: 600;
+  padding: 3px 8px; border-radius: 12px;
+  text-align: center; white-space: nowrap;
+}
+.days-badge.expired { background: #fee2e2; color: #dc2626; }
+.days-badge.soon    { background: #fef3c7; color: #d97706; }
+.days-badge.warn    { background: #fef9c3; color: #ca8a04; }
+.days-badge.ok      { background: #d1fae5; color: #059669; }
+
+/* --- Make readonly form fields visibly grey so users can tell at a
+   glance which inputs are auto-detected by the collector --- */
+.form-control[readonly] {
+  background-color: #f1f5f9 !important;
+  color: #64748b !important;
+  cursor: not-allowed;
+}
+
 .dashboard-carousel .carousel-control-prev,
 .dashboard-carousel .carousel-control-next {
   width: 44px; opacity: 0.35; transition: opacity .15s;

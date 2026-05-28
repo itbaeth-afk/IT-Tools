@@ -330,17 +330,13 @@
 
   {# ===== 4. ตัวเลือก (Department + Branch lookup lists) ===== #}
   <div class="tab-pane fade {% if active_tab=='options' %}show active{% endif %}" id="tab-options" role="tabpanel">
-    <p class="text-muted small">
-      จัดการรายการที่ใช้เป็น dropdown ในระบบ — เพิ่ม/ลบที่นี่ที่เดียว ลดข้อผิดพลาดจากการพิมพ์เอง
-    </p>
-
     <div class="row g-3">
       <div class="col-md-4">
         <div class="card h-100">
           <div class="card-body">
             <h5 class="card-title">แผนก (Department)</h5>
             <form method="post" action="/options/department/new" class="d-flex gap-2 mb-3">
-              <input class="form-control" name="name" placeholder="ชื่อแผนกใหม่" required>
+              <input class="form-control" name="name" required>
               <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
             </form>
             {% if departments %}
@@ -355,7 +351,7 @@
               </li>
               {% endfor %}
             </ul>
-            {% else %}<p class="text-muted small">ยังไม่มีแผนก</p>{% endif %}
+            {% endif %}
           </div>
         </div>
       </div>
@@ -364,7 +360,7 @@
           <div class="card-body">
             <h5 class="card-title">สาขา (Branch)</h5>
             <form method="post" action="/options/branch/new" class="d-flex gap-2 mb-3">
-              <input class="form-control" name="name" placeholder="เช่น Fac.1, Fac.2" required>
+              <input class="form-control" name="name" required>
               <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
             </form>
             {% if branches %}
@@ -379,7 +375,7 @@
               </li>
               {% endfor %}
             </ul>
-            {% else %}<p class="text-muted small">ยังไม่มีสาขา</p>{% endif %}
+            {% endif %}
           </div>
         </div>
       </div>
@@ -387,9 +383,8 @@
         <div class="card h-100">
           <div class="card-body">
             <h5 class="card-title">Antivirus</h5>
-            <p class="text-muted small mb-2">ใช้ทั้งใน Asset form และบอท Telegram</p>
             <form method="post" action="/options/antivirus/new" class="d-flex gap-2 mb-3">
-              <input class="form-control" name="name" placeholder="เช่น ESET NOD32" required>
+              <input class="form-control" name="name" required>
               <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
             </form>
             {% if antiviruses %}
@@ -404,16 +399,10 @@
               </li>
               {% endfor %}
             </ul>
-            {% else %}<p class="text-muted small">ยังไม่มี (เพิ่มได้ที่นี่ หรือ collector .exe + Add)</p>{% endif %}
+            {% endif %}
           </div>
         </div>
       </div>
-    </div>
-
-    <div class="alert alert-light border mt-3 small">
-      <i class="bi bi-info-circle text-primary"></i>
-      <strong>หมวด/ประเภท/สถานะ อื่นๆ</strong> (เช่น Asset Type, Asset Status, ticket Category, Consumable Category)
-      ผูกกับ logic ของระบบ — จะเพิ่ม/แก้ ใน code โดยตรง ไม่ได้ทำ UI ให้ (ไม่ค่อยเปลี่ยน)
     </div>
   </div>
 </div>

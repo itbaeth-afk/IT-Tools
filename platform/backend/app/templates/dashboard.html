@@ -139,21 +139,77 @@
         </div>
       </div>
 
-      {# Slide 4 — Warranty + Antivirus expiry buckets #}
+      {# Slide 4 — Expiring assets list (warranty + antivirus side-by-side) #}
       <div class="carousel-item">
         <div class="chart-slide">
           <div class="chart-head">
             <h5><i class="bi bi-shield-check text-primary"></i> ประกัน &amp; Antivirus ใกล้/หมดอายุ</h5>
-            <small class="text-muted">รวม {{ total_assets }} อุปกรณ์</small>
+            <small class="text-muted">คลิกรายการเพื่อดูข้อมูลเครื่อง</small>
           </div>
-          <div class="row g-3 align-items-center">
+          <div class="row g-3">
             <div class="col-md-6">
-              <div class="text-center"><strong>ประกัน (Warranty)</strong></div>
-              <div id="chart-warranty"></div>
+              <div class="expiring-col-head">ประกัน (Warranty)</div>
+              {% if warranty_expiring %}
+              <ul class="expiring-list">
+                {% for a in warranty_expiring %}
+                {% set days = (a.warranty_expiry - today).days %}
+                <li>
+                  <a href="/assets/{{ a.id }}" class="expiring-row">
+                    <span class="days-badge {% if days < 0 %}expired{% elif days <= 30 %}soon{% elif days <= 90 %}warn{% else %}ok{% endif %}">
+                      {% if days < 0 %}หมด {{ -days }} วัน
+                      {% elif days == 0 %}วันนี้
+                      {% else %}เหลือ {{ days }} วัน
+                      {% endif %}
+                    </span>
+                    <div class="expiring-body">
+                      <div class="expiring-line1">
+                        {{ a.pc_name or a.device_code or a.serial_number or ('#%d' % a.id) }}
+                      </div>
+                      <div class="expiring-line2">
+                        {% if a.employee %}{{ a.employee.name }}{% if a.employee.department %} · {{ a.employee.department }}{% endif %}
+                        {% else %}<em>ในสต็อก</em>{% endif %}
+                      </div>
+                    </div>
+                    <div class="expiring-date">{{ a.warranty_expiry }}</div>
+                  </a>
+                </li>
+                {% endfor %}
+              </ul>
+              {% else %}
+                <p class="text-muted small">ไม่มีประกันที่ใกล้หมด/หมดอายุ 90 วันถัดไป</p>
+              {% endif %}
             </div>
             <div class="col-md-6">
-              <div class="text-center"><strong>Antivirus</strong></div>
-              <div id="chart-antivirus"></div>
+              <div class="expiring-col-head">Antivirus</div>
+              {% if antivirus_expiring %}
+              <ul class="expiring-list">
+                {% for a in antivirus_expiring %}
+                {% set days = (a.antivirus_expiry - today).days %}
+                <li>
+                  <a href="/assets/{{ a.id }}" class="expiring-row">
+                    <span class="days-badge {% if days < 0 %}expired{% elif days <= 30 %}soon{% elif days <= 90 %}warn{% else %}ok{% endif %}">
+                      {% if days < 0 %}หมด {{ -days }} วัน
+                      {% elif days == 0 %}วันนี้
+                      {% else %}เหลือ {{ days }} วัน
+                      {% endif %}
+                    </span>
+                    <div class="expiring-body">
+                      <div class="expiring-line1">
+                        {{ a.pc_name or a.device_code or a.serial_number or ('#%d' % a.id) }}
+                      </div>
+                      <div class="expiring-line2">
+                        {% if a.employee %}{{ a.employee.name }}{% if a.employee.department %} · {{ a.employee.department }}{% endif %}
+                        {% else %}<em>ในสต็อก</em>{% endif %}
+                      </div>
+                    </div>
+                    <div class="expiring-date">{{ a.antivirus_expiry }}</div>
+                  </a>
+                </li>
+                {% endfor %}
+              </ul>
+              {% else %}
+                <p class="text-muted small">ไม่มี Antivirus ที่ใกล้หมด/หมดอายุ 90 วันถัดไป</p>
+              {% endif %}
             </div>
           </div>
         </div>
@@ -165,6 +221,9 @@
     </button>
     <button class="carousel-control-next" type="button" data-bs-target="#chartCarousel" data-bs-slide="next">
       <span class="carousel-control-next-icon" aria-hidden="true"></span>
+    </button>
+    <button type="button" class="carousel-pause-btn" id="chartPauseBtn" title="หยุด/เล่นการเลื่อนอัตโนมัติ">
+      <i class="bi bi-pause-fill"></i>
     </button>
     <div class="carousel-indicators">
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="0" class="active"></button>
@@ -387,28 +446,37 @@ new ApexCharts(document.getElementById('chart-asset-type'), {
   tooltip: { y: { formatter: (v) => v + ' เครื่อง' } },
 }).render();
 
-// ---- Slide 4: Warranty + Antivirus expiry buckets ----
-const expiryOpts = (series) => ({
-  chart: { type: 'donut', height: 280, fontFamily: 'Sarabun, system-ui, sans-serif' },
-  series: series.map(s => s.value),
-  labels: series.map(s => s.name),
-  colors: series.map(s => s.color),
-  legend: { position: 'bottom', fontSize: '12px' },
-  dataLabels: { enabled: true, style: { fontSize: '12px' } },
-  plotOptions: { pie: { donut: { size: '60%',
-    labels: { show: true, total: { show: true, label: 'รวม',
-      formatter: (w) => w.globals.seriesTotals.reduce((a, b) => a + b, 0) } } } } },
-});
-new ApexCharts(document.getElementById('chart-warranty'),
-               expiryOpts(CHART.warranty.filter(d => d.value > 0))).render();
-new ApexCharts(document.getElementById('chart-antivirus'),
-               expiryOpts(CHART.antivirus.filter(d => d.value > 0))).render();
-
 // ApexCharts that render inside an initially-hidden Bootstrap carousel
 // slide compute their width as 0 the first time around. Firing a resize
 // event when each slide finishes sliding lets them recalculate properly.
-document.getElementById('chartCarousel').addEventListener('slid.bs.carousel', () => {
+const carouselEl = document.getElementById('chartCarousel');
+carouselEl.addEventListener('slid.bs.carousel', () => {
   window.dispatchEvent(new Event('resize'));
+});
+
+// ---- Pause / play toggle (state persisted in sessionStorage so it survives
+// dashboard refreshes within the same tab) ----
+const pauseBtn = document.getElementById('chartPauseBtn');
+const carousel = bootstrap.Carousel.getOrCreateInstance(carouselEl);
+const PAUSE_KEY = 'dashboardCarouselPaused';
+function applyPaused(paused) {
+  if (paused) {
+    carousel.pause();
+    pauseBtn.innerHTML = '<i class="bi bi-play-fill"></i>';
+    pauseBtn.classList.add('is-paused');
+    pauseBtn.title = 'เลื่อนอัตโนมัติถูกหยุด — กดเพื่อเล่นต่อ';
+  } else {
+    carousel.cycle();
+    pauseBtn.innerHTML = '<i class="bi bi-pause-fill"></i>';
+    pauseBtn.classList.remove('is-paused');
+    pauseBtn.title = 'หยุดเลื่อนอัตโนมัติ';
+  }
+}
+applyPaused(sessionStorage.getItem(PAUSE_KEY) === '1');
+pauseBtn.addEventListener('click', () => {
+  const nowPaused = !(sessionStorage.getItem(PAUSE_KEY) === '1');
+  sessionStorage.setItem(PAUSE_KEY, nowPaused ? '1' : '0');
+  applyPaused(nowPaused);
 });
 </script>
 {% endblock %}

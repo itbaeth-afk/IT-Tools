@@ -1,7 +1,11 @@
 {% extends "base.html" %}
 {% block content %}
 {% set a = asset %}
-{% set collector_touched = a and a.last_sync %}
+{# Hardware fields are *always* read-only on the web -- the collector is the
+   single source of truth (run the .exe on the physical machine and it'll
+   refresh the row). Same rule in both new and edit modes so admins don't
+   accidentally drift the inventory by typing free-form. #}
+{% set collector_touched = true %}
 <div class="page-header">
   <h1>
     <i class="bi bi-pencil"></i>
@@ -164,9 +168,9 @@
       </div>
       <div class="col-md-3"><label class="form-label">Antivirus หมดอายุ</label>
         <input type="date" class="form-control" name="antivirus_expiry" value="{{ a.antivirus_expiry or '' if a else '' }}"></div>
-      <div class="col-md-2"><label class="form-label">ต่ออายุแล้ว</label>
-        <input class="form-control" value="{{ a.antivirus_renewal_count or 0 if a else 0 }} ครั้ง" readonly>
-        <small class="text-muted">นับอัตโนมัติ</small>
+      <div class="col-md-2"><label class="form-label">ต่ออายุแล้ว (ครั้ง)</label>
+        <input class="form-control" type="number" min="0" name="antivirus_renewal_count"
+               value="{{ a.antivirus_renewal_count or 0 if a else 0 }}">
       </div>
       <div class="col-md-3"><label class="form-label">Remote ID</label>
         <input class="form-control" name="remote_id" value="{{ a.remote_id or '' if a else '' }}"></div>

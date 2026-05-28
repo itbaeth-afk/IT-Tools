@@ -470,35 +470,25 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
     )
     total_assets = db.query(Asset).count()
 
-    # --- Data shipped to ApexCharts (carousel of four slides) ---
-    w30 = today + timedelta(days=30)
-    w90 = today + timedelta(days=90)
-
-    def _bucket_dates(values) -> list[dict]:
-        b = {"expired": 0, "w30": 0, "w90": 0, "ok": 0, "unknown": 0}
-        for d in values:
-            if d is None:
-                b["unknown"] += 1
-            elif d < today:
-                b["expired"] += 1
-            elif d <= w30:
-                b["w30"] += 1
-            elif d <= w90:
-                b["w90"] += 1
-            else:
-                b["ok"] += 1
-        return [
-            {"name": "หมดอายุแล้ว",       "value": b["expired"], "color": "#ef4444"},
-            {"name": "หมดใน 30 วัน",      "value": b["w30"],     "color": "#f59e0b"},
-            {"name": "หมดใน 31-90 วัน",   "value": b["w90"],     "color": "#facc15"},
-            {"name": "ยังเหลือ > 90 วัน", "value": b["ok"],      "color": "#10b981"},
-            {"name": "ไม่มีข้อมูล",        "value": b["unknown"], "color": "#cbd5e1"},
-        ]
-
-    # One query, two columns — cheaper than two scans.
-    expiry_rows = db.query(Asset.warranty_expiry, Asset.antivirus_expiry).all()
-    warranty_buckets = _bucket_dates([r[0] for r in expiry_rows])
-    antivirus_buckets = _bucket_dates([r[1] for r in expiry_rows])
+    # --- Expiring-asset lists for the warranty / Antivirus slide ---
+    # The user renews antivirus per-department, so they want a sortable list
+    # of "what's about to die" with employee + department visible, not a
+    # bucketed chart. Limit to 12 nearest per side; expired-first via asc().
+    cutoff = today + timedelta(days=90)
+    warranty_expiring = (
+        db.query(Asset)
+        .filter(Asset.warranty_expiry.isnot(None),
+                Asset.warranty_expiry <= cutoff)
+        .order_by(Asset.warranty_expiry.asc())
+        .limit(12).all()
+    )
+    antivirus_expiring = (
+        db.query(Asset)
+        .filter(Asset.antivirus_expiry.isnot(None),
+                Asset.antivirus_expiry <= cutoff)
+        .order_by(Asset.antivirus_expiry.asc())
+        .limit(12).all()
+    )
 
     # Pending breakdown for slide 1
     pending = {s: by_status.get(s, 0) for s in TicketStatus.OPEN_STATES}
@@ -520,8 +510,6 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             for t, n in db.query(Asset.asset_type, func.count(Asset.id))
                          .group_by(Asset.asset_type).all()
         ],
-        "warranty": warranty_buckets,
-        "antivirus": antivirus_buckets,
     }
 
     return templates.TemplateResponse(
@@ -543,6 +531,9 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             recent_events=recent_events,
             total_assets=total_assets,
             pending=pending,
+            warranty_expiring=warranty_expiring,
+            antivirus_expiring=antivirus_expiring,
+            today=today,
             chart_data=chart_data,
         ),
     )
@@ -899,6 +890,20 @@ def _apply_asset_form(asset: Asset, form: dict) -> None:
     asset.employee_id = int(eid) if eid and str(eid).isdigit() else None
 
 
+def _override_renewal_count(asset: Asset, form: dict) -> None:
+    """Apply manual antivirus_renewal_count from the form. Called *after*
+    log_asset_changes so any auto-bump from a forward expiry change happens
+    first; the explicit number from the form then wins."""
+    raw = form.get("antivirus_renewal_count")
+    if raw is not None and str(raw).strip() != "":
+        try:
+            n = int(raw)
+            if n >= 0:
+                asset.antivirus_renewal_count = n
+        except (TypeError, ValueError):
+            pass
+
+
 @router.post("/assets/new")
 async def asset_new_submit(request: Request, db: Session = Depends(get_db)):
     form = dict(await request.form())
@@ -912,6 +917,7 @@ async def asset_new_submit(request: Request, db: Session = Depends(get_db)):
     db.flush()  # so AssetHistory rows can reference asset.id
     log_asset_changes(db, asset, before=None,
                       actor=request.session.get("user", "web"))
+    _override_renewal_count(asset, form)
     db.commit()
     return RedirectResponse(f"/assets/{asset.id}?msg=บันทึกแล้ว&kind=success",
                             status_code=303)
@@ -928,6 +934,7 @@ async def asset_edit_submit(asset_id: int, request: Request,
     _apply_asset_form(asset, form)
     log_asset_changes(db, asset, before,
                       actor=request.session.get("user", "web"))
+    _override_renewal_count(asset, form)
     db.commit()
     return RedirectResponse(f"/assets/{asset_id}?msg=บันทึกแล้ว&kind=success",
                             status_code=303)

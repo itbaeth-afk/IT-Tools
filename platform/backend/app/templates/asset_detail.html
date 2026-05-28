@@ -148,17 +148,40 @@
     </div>
     {% endif %}
 
-    {# === ประวัติการใช้งาน === #}
+    {# === ประวัติต่ออายุ Antivirus (เฉพาะ av_renewal events) === #}
+    {% set av_events = history | selectattr('type', 'equalto', 'av_renewal') | list %}
+    <div class="card mb-3">
+      <div class="card-body">
+        <h6 class="card-title">
+          <i class="bi bi-shield-check text-success"></i>
+          ประวัติต่ออายุ Antivirus
+          <span class="badge bg-success-subtle text-success ms-1">
+            {{ asset.antivirus_renewal_count or 0 }} ครั้ง
+          </span>
+        </h6>
+        {% if av_events %}
+        <ul class="event-list">
+          {% for h in av_events %}
+          <li>
+            <div>{{ h.summary }}</div>
+            <small>{{ h.actor or 'system' }} ·
+              {{ h.created_at.strftime('%Y-%m-%d %H:%M') if h.created_at else '' }}</small>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="text-muted small mb-0">ยังไม่มีการต่ออายุ</p>
+        {% endif %}
+      </div>
+    </div>
+
+    {# === ประวัติการใช้งาน (ทั้งหมด ยกเว้น av_renewal — แสดงด้านบนแล้ว) === #}
     <div class="card mb-3">
       <div class="card-body">
         <h5 class="card-title"><i class="bi bi-clock-history"></i> ประวัติการใช้งาน</h5>
-        {% if asset.antivirus_renewal_count %}
-        <p class="small text-muted mb-2">
-          <i class="bi bi-shield-check text-success"></i>
-          ต่ออายุ Antivirus แล้ว <strong>{{ asset.antivirus_renewal_count }}</strong> ครั้ง
-        </p>
-        {% endif %}
-        {% if history %}
+        {% set other_events = history | rejectattr('type', 'equalto', 'av_renewal') | list %}
+        {% if other_events %}
+        {% set history = other_events %}
         <ul class="event-list">
           {% for h in history %}
           <li>
