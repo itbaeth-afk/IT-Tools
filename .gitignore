@@ -24,6 +24,9 @@ platform/data/
 *.swp
 *~
 
+# --- Claude Code local permissions (per-user, never share) -------------------
+.claude/
+
 # --- OS ----------------------------------------------------------------------
 .DS_Store
 Thumbs.db
