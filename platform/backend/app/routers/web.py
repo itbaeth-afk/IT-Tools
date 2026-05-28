@@ -1,0 +1,572 @@
+"""Web dashboard (Jinja2 + Bootstrap). Session-protected by AuthGuard."""
+from __future__ import annotations
+
+import io
+from datetime import date, datetime
+from pathlib import Path
+from typing import Iterable
+
+import openpyxl
+from fastapi import APIRouter, Depends, Form, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import func, or_
+from sqlalchemy.orm import Session
+
+from .. import assignment
+from ..auth import check_credentials
+from ..config import get_settings
+from ..database import get_db
+from ..models import (
+    AssignmentMode,
+    Asset,
+    AssetStatus,
+    AssetType,
+    EventType,
+    Priority,
+    Reporter,
+    Role,
+    Setting,
+    Staff,
+    Ticket,
+    TicketCategory,
+    TicketResult,
+    TicketStatus,
+)
+from ..util import gen_ticket_code, parse_date
+
+router = APIRouter()
+settings = get_settings()
+
+TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+# --- helpers ---------------------------------------------------------------
+def ctx(request: Request, **extra) -> dict:
+    """Common template context."""
+    base = {
+        "request": request,
+        "app_name": settings.app_name,
+        "user": request.session.get("user"),
+        "now": datetime.now(),
+        "ASSET_TYPES": AssetType.ALL,
+        "ASSET_STATUSES": AssetStatus.ALL,
+        "TICKET_STATUSES": TicketStatus.ALL,
+        "TICKET_OPEN_STATES": TicketStatus.OPEN_STATES,
+        "TICKET_CATEGORIES": TicketCategory.ALL,
+        "PRIORITIES": Priority.ALL,
+        "ROLES": Role.ALL,
+    }
+    base.update(extra)
+    return base
+
+
+def flash(url: str, msg: str, kind: str = "success") -> RedirectResponse:
+    sep = "&" if "?" in url else "?"
+    return RedirectResponse(f"{url}{sep}msg={msg}&kind={kind}", status_code=303)
+
+
+# --- login -----------------------------------------------------------------
+@router.get("/login", response_class=HTMLResponse)
+def login_form(request: Request):
+    if request.session.get("user"):
+        return RedirectResponse("/", status_code=303)
+    return templates.TemplateResponse("login.html", ctx(request))
+
+
+@router.post("/login")
+def login_submit(request: Request, username: str = Form(...), password: str = Form(...)):
+    if check_credentials(username, password):
+        request.session["user"] = username
+        return RedirectResponse("/", status_code=303)
+    return templates.TemplateResponse(
+        "login.html", ctx(request, error="ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง"),
+        status_code=401,
+    )
+
+
+@router.get("/logout")
+def logout(request: Request):
+    request.session.clear()
+    return RedirectResponse("/login", status_code=303)
+
+
+# --- home / dashboard ------------------------------------------------------
+@router.get("/", response_class=HTMLResponse)
+def dashboard(request: Request, db: Session = Depends(get_db)):
+    # ticket counters by status
+    rows = db.query(Ticket.status, func.count(Ticket.id)).group_by(Ticket.status).all()
+    by_status = {s: 0 for s in TicketStatus.ALL}
+    by_status.update({s: n for s, n in rows})
+    open_count = sum(by_status[s] for s in TicketStatus.OPEN_STATES)
+
+    # workload per admin (open tickets only)
+    workload = (
+        db.query(Staff, func.count(Ticket.id))
+        .outerjoin(
+            Ticket,
+            (Ticket.assigned_staff_id == Staff.id)
+            & (Ticket.status.in_(TicketStatus.OPEN_STATES)),
+        )
+        .filter(Staff.is_active.is_(True))
+        .group_by(Staff.id)
+        .order_by(Staff.name)
+        .all()
+    )
+
+    recent = (
+        db.query(Ticket).order_by(Ticket.created_at.desc()).limit(10).all()
+    )
+    total_assets = db.query(Asset).count()
+    assets_by_type = dict(
+        db.query(Asset.asset_type, func.count(Asset.id))
+        .group_by(Asset.asset_type)
+        .all()
+    )
+    mode = assignment.get_assignment_mode(db)
+
+    return templates.TemplateResponse(
+        "dashboard.html",
+        ctx(
+            request,
+            by_status=by_status,
+            open_count=open_count,
+            workload=workload,
+            recent=recent,
+            total_assets=total_assets,
+            assets_by_type=assets_by_type,
+            assignment_mode=mode,
+        ),
+    )
+
+
+# --- tickets ---------------------------------------------------------------
+@router.get("/tickets", response_class=HTMLResponse)
+def tickets_list(
+    request: Request,
+    db: Session = Depends(get_db),
+    status: str | None = None,
+    category: str | None = None,
+    priority: str | None = None,
+    branch: str | None = None,
+    assignee: int | None = None,
+    q: str | None = None,
+):
+    query = db.query(Ticket)
+    if status:
+        if status == "open":
+            query = query.filter(Ticket.status.in_(TicketStatus.OPEN_STATES))
+        else:
+            query = query.filter(Ticket.status == status)
+    if category:
+        query = query.filter(Ticket.category == category)
+    if priority:
+        query = query.filter(Ticket.priority == priority)
+    if branch:
+        query = query.filter(Ticket.branch == branch)
+    if assignee:
+        query = query.filter(Ticket.assigned_staff_id == assignee)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(
+            or_(
+                Ticket.code.ilike(like),
+                Ticket.title.ilike(like),
+                Ticket.description.ilike(like),
+                Ticket.reporter_name.ilike(like),
+            )
+        )
+    tickets = query.order_by(Ticket.created_at.desc()).limit(500).all()
+    staff = db.query(Staff).filter(Staff.is_active.is_(True)).order_by(Staff.name).all()
+    return templates.TemplateResponse(
+        "tickets_list.html",
+        ctx(
+            request,
+            tickets=tickets,
+            staff=staff,
+            filters={
+                "status": status, "category": category, "priority": priority,
+                "branch": branch, "assignee": assignee, "q": q,
+            },
+        ),
+    )
+
+
+@router.get("/tickets/new", response_class=HTMLResponse)
+def ticket_new_form(request: Request, db: Session = Depends(get_db)):
+    assets = db.query(Asset).order_by(Asset.device_code, Asset.pc_name).all()
+    return templates.TemplateResponse("ticket_new.html", ctx(request, assets=assets))
+
+
+@router.post("/tickets/new")
+def ticket_new_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    asset_id: int | None = Form(None),
+    title: str = Form(...),
+    description: str = Form(""),
+    category: str = Form(TicketCategory.OTHER),
+    priority: str = Form(Priority.NORMAL),
+    branch: str = Form(""),
+    due_date: str = Form(""),
+    reporter_name: str = Form(""),
+    reporter_contact: str = Form(""),
+    department: str = Form(""),
+):
+    ticket = Ticket(
+        code=gen_ticket_code(db, settings.ticket_prefix),
+        asset_id=asset_id or None,
+        title=title.strip(),
+        description=description.strip() or None,
+        category=category,
+        priority=priority,
+        branch=branch.strip() or None,
+        due_date=parse_date(due_date),
+        reporter_name=reporter_name.strip() or None,
+        reporter_contact=reporter_contact.strip() or None,
+        department=department.strip() or None,
+        status=TicketStatus.NEW,
+    )
+    db.add(ticket)
+    db.flush()
+    assignment.add_event(db, ticket, EventType.CREATED,
+                         actor=request.session.get("user", "web"),
+                         note=f"Ticket created via dashboard ({ticket.code})")
+    assignment.assign_new_ticket(db, ticket)   # apply intake policy
+    db.commit()
+    return RedirectResponse(f"/tickets/{ticket.id}?msg=สร้างใบงานเรียบร้อย&kind=success",
+                            status_code=303)
+
+
+@router.get("/tickets/{ticket_id}", response_class=HTMLResponse)
+def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db)):
+    ticket = db.get(Ticket, ticket_id)
+    if not ticket:
+        return RedirectResponse("/tickets?msg=ไม่พบใบงาน&kind=danger", status_code=303)
+    staff = db.query(Staff).filter(Staff.is_active.is_(True)).order_by(Staff.name).all()
+    return templates.TemplateResponse(
+        "ticket_detail.html",
+        ctx(request, ticket=ticket, staff=staff,
+            TICKET_RESULTS=TicketResult.ALL),
+    )
+
+
+@router.post("/tickets/{ticket_id}/assign")
+def ticket_assign(
+    ticket_id: int, request: Request, db: Session = Depends(get_db),
+    staff_id: int = Form(...),
+):
+    ticket = db.get(Ticket, ticket_id)
+    target = db.get(Staff, staff_id)
+    if not ticket or not target:
+        return flash(f"/tickets/{ticket_id}", "ไม่พบใบงานหรือผู้รับผิดชอบ", "danger")
+    assignment.reassign_ticket(db, ticket, target,
+                               by=request.session.get("user", "web"))
+    db.commit()
+    return flash(f"/tickets/{ticket_id}", f"มอบหมายให้ {target.name} แล้ว")
+
+
+@router.post("/tickets/{ticket_id}/status")
+def ticket_status(
+    ticket_id: int, request: Request, db: Session = Depends(get_db),
+    status: str = Form(...), note: str = Form(""),
+):
+    ticket = db.get(Ticket, ticket_id)
+    if not ticket or status not in TicketStatus.ALL:
+        return flash(f"/tickets/{ticket_id}", "สถานะไม่ถูกต้อง", "danger")
+    assignment.change_status(db, ticket, status,
+                             by=request.session.get("user", "web"),
+                             note=note.strip() or None)
+    db.commit()
+    return flash(f"/tickets/{ticket_id}", "อัปเดตสถานะแล้ว")
+
+
+@router.post("/tickets/{ticket_id}/note")
+def ticket_note(
+    ticket_id: int, request: Request, db: Session = Depends(get_db),
+    note: str = Form(...),
+):
+    ticket = db.get(Ticket, ticket_id)
+    if not ticket or not note.strip():
+        return flash(f"/tickets/{ticket_id}", "ไม่มีข้อความ", "danger")
+    assignment.add_event(db, ticket, EventType.COMMENT,
+                         actor=request.session.get("user", "web"),
+                         note=note.strip())
+    db.commit()
+    return flash(f"/tickets/{ticket_id}", "บันทึกความเห็นแล้ว")
+
+
+@router.post("/tickets/{ticket_id}/resolve")
+def ticket_resolve(
+    ticket_id: int, request: Request, db: Session = Depends(get_db),
+    resolution: str = Form(""), result: str = Form(""),
+    verified_by: str = Form(""),
+):
+    ticket = db.get(Ticket, ticket_id)
+    if not ticket:
+        return flash(f"/tickets/{ticket_id}", "ไม่พบใบงาน", "danger")
+    ticket.resolution = resolution.strip() or None
+    ticket.result = result if result in TicketResult.ALL else None
+    ticket.verified_by = verified_by.strip() or None
+    new_status = (
+        TicketStatus.CLOSED if result == TicketResult.BREAKDOWN
+        else TicketStatus.RESOLVED
+    )
+    assignment.change_status(db, ticket, new_status,
+                             by=request.session.get("user", "web"),
+                             note=resolution.strip() or None)
+    db.commit()
+    return flash(f"/tickets/{ticket_id}", "บันทึกผลการแก้ไขแล้ว")
+
+
+# --- assets ----------------------------------------------------------------
+@router.get("/assets", response_class=HTMLResponse)
+def assets_list(
+    request: Request, db: Session = Depends(get_db),
+    type: str | None = None, status: str | None = None,
+    department: str | None = None, branch: str | None = None,
+    q: str | None = None,
+):
+    query = db.query(Asset)
+    if type:
+        query = query.filter(Asset.asset_type == type)
+    if status:
+        query = query.filter(Asset.status == status)
+    if department:
+        query = query.filter(Asset.department == department)
+    if branch:
+        query = query.filter(Asset.branch == branch)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(
+            or_(
+                Asset.device_code.ilike(like),
+                Asset.serial_number.ilike(like),
+                Asset.assigned_user.ilike(like),
+                Asset.pc_name.ilike(like),
+                Asset.brand.ilike(like),
+                Asset.model.ilike(like),
+            )
+        )
+    assets = query.order_by(Asset.asset_type, Asset.device_code, Asset.id).all()
+    departments = [r[0] for r in db.query(Asset.department).distinct().all() if r[0]]
+    branches = [r[0] for r in db.query(Asset.branch).distinct().all() if r[0]]
+    return templates.TemplateResponse(
+        "assets_list.html",
+        ctx(request, assets=assets, departments=departments, branches=branches,
+            filters={"type": type, "status": status, "department": department,
+                     "branch": branch, "q": q}),
+    )
+
+
+@router.get("/assets/new", response_class=HTMLResponse)
+def asset_new_form(request: Request):
+    return templates.TemplateResponse("asset_form.html",
+                                      ctx(request, asset=None, mode="new"))
+
+
+@router.get("/assets/{asset_id}", response_class=HTMLResponse)
+def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db)):
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
+    return templates.TemplateResponse("asset_detail.html",
+                                      ctx(request, asset=asset))
+
+
+@router.get("/assets/{asset_id}/edit", response_class=HTMLResponse)
+def asset_edit_form(asset_id: int, request: Request, db: Session = Depends(get_db)):
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
+    return templates.TemplateResponse("asset_form.html",
+                                      ctx(request, asset=asset, mode="edit"))
+
+
+# Field names accepted from the asset form; bool conversion handled inline.
+_ASSET_TEXT_FIELDS = (
+    "status", "asset_type", "device_code", "assigned_user", "department",
+    "branch", "email", "phone", "brand", "model", "serial_number", "cpu",
+    "cpu_gen", "ram", "storage_type", "storage_capacity", "os", "antivirus",
+    "remote_id", "supplier", "pc_name",
+)
+_ASSET_DATE_FIELDS = ("antivirus_expiry", "purchase_date", "warranty_expiry")
+
+
+def _apply_asset_form(asset: Asset, form: dict) -> None:
+    for k in _ASSET_TEXT_FIELDS:
+        v = form.get(k)
+        setattr(asset, k, v.strip() or None if isinstance(v, str) else v)
+    for k in _ASSET_DATE_FIELDS:
+        setattr(asset, k, parse_date(form.get(k)))
+    cnt = form.get("antivirus_count")
+    asset.antivirus_count = int(cnt) if cnt and str(cnt).isdigit() else None
+
+
+@router.post("/assets/new")
+async def asset_new_submit(request: Request, db: Session = Depends(get_db)):
+    form = dict(await request.form())
+    asset = Asset()
+    _apply_asset_form(asset, form)
+    if not asset.status:
+        asset.status = AssetStatus.ACTIVE
+    if not asset.asset_type:
+        asset.asset_type = AssetType.OTHER
+    db.add(asset)
+    db.commit()
+    return RedirectResponse(f"/assets/{asset.id}?msg=บันทึกแล้ว&kind=success",
+                            status_code=303)
+
+
+@router.post("/assets/{asset_id}/edit")
+async def asset_edit_submit(asset_id: int, request: Request,
+                            db: Session = Depends(get_db)):
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
+    form = dict(await request.form())
+    _apply_asset_form(asset, form)
+    db.commit()
+    return RedirectResponse(f"/assets/{asset_id}?msg=บันทึกแล้ว&kind=success",
+                            status_code=303)
+
+
+@router.post("/assets/{asset_id}/delete")
+def asset_delete(asset_id: int, db: Session = Depends(get_db)):
+    asset = db.get(Asset, asset_id)
+    if asset:
+        db.delete(asset)
+        db.commit()
+    return RedirectResponse("/assets?msg=ลบเรียบร้อย&kind=success", status_code=303)
+
+
+# --- Excel export ----------------------------------------------------------
+EXPORT_HEADERS = [
+    "Status", "Asset Type", "Device Code", "Assigned User", "Department",
+    "Email", "Phone Number", "Brand", "Model", "Serial Number", "CPU", "Gen",
+    "RAM", "Storage Type", "Storage Capacity", "OS", "Antivirus Expiry",
+    "Antivirus Count", "Purchase Date", "Warranty Expiry", "Remote ID",
+    "Supplier",
+]
+
+
+def _fmt_date(d) -> str:
+    if isinstance(d, datetime):
+        return d.strftime("%Y-%m-%d")
+    if isinstance(d, date):
+        return d.strftime("%Y-%m-%d")
+    return ""
+
+
+@router.get("/assets/export.xlsx")
+def assets_export(db: Session = Depends(get_db)):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "IT Assets"
+    ws.append(EXPORT_HEADERS)
+    for a in db.query(Asset).order_by(Asset.asset_type, Asset.device_code, Asset.id).all():
+        ws.append([
+            a.status or "", a.asset_type or "", a.device_code or "",
+            a.assigned_user or "", a.department or "", a.email or "",
+            a.phone or "", a.brand or "", a.model or "", a.serial_number or "",
+            a.cpu or "", a.cpu_gen or "", a.ram or "",
+            a.storage_type or "", a.storage_capacity or "", a.os or "",
+            _fmt_date(a.antivirus_expiry), a.antivirus_count or "",
+            _fmt_date(a.purchase_date), _fmt_date(a.warranty_expiry),
+            a.remote_id or "", a.supplier or "",
+        ])
+    # widen + freeze header
+    widths = [10, 12, 18, 22, 14, 26, 16, 14, 22, 22, 24, 8, 8, 12, 14,
+              22, 16, 8, 14, 16, 14, 36]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+    ws.freeze_panes = "A2"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="it-assets.xlsx"'},
+    )
+
+
+# --- staff -----------------------------------------------------------------
+@router.get("/staff", response_class=HTMLResponse)
+def staff_list(request: Request, db: Session = Depends(get_db)):
+    staff = db.query(Staff).order_by(Staff.is_active.desc(), Staff.name).all()
+    return templates.TemplateResponse("staff.html", ctx(request, staff=staff))
+
+
+@router.post("/staff/new")
+def staff_new(
+    request: Request, db: Session = Depends(get_db),
+    name: str = Form(...), role: str = Form(Role.ADMIN),
+    telegram_chat_id: str = Form(""),
+):
+    if role not in Role.ALL:
+        role = Role.ADMIN
+    db.add(Staff(name=name.strip(), role=role,
+                 telegram_chat_id=telegram_chat_id.strip() or None))
+    db.commit()
+    return flash("/staff", "เพิ่มเจ้าหน้าที่แล้ว")
+
+
+@router.post("/staff/{staff_id}/toggle-available")
+def staff_toggle_available(staff_id: int, db: Session = Depends(get_db)):
+    s = db.get(Staff, staff_id)
+    if s:
+        s.is_available = not s.is_available
+        db.commit()
+    return flash("/staff", "อัปเดตสถานะแล้ว")
+
+
+@router.post("/staff/{staff_id}/toggle-active")
+def staff_toggle_active(staff_id: int, db: Session = Depends(get_db)):
+    s = db.get(Staff, staff_id)
+    if s:
+        s.is_active = not s.is_active
+        db.commit()
+    return flash("/staff", "อัปเดตสถานะแล้ว")
+
+
+@router.post("/staff/{staff_id}/delete")
+def staff_delete(staff_id: int, db: Session = Depends(get_db)):
+    s = db.get(Staff, staff_id)
+    if s:
+        # don't hard-delete if tickets reference them; soft-deactivate instead.
+        if s.tickets:
+            s.is_active = False
+        else:
+            db.delete(s)
+        db.commit()
+    return flash("/staff", "ลบ/ปิดการใช้งานแล้ว")
+
+
+# --- reporters (Telegram registrations) -----------------------------------
+@router.get("/reporters", response_class=HTMLResponse)
+def reporters_list(request: Request, db: Session = Depends(get_db)):
+    rows = db.query(Reporter).order_by(Reporter.registered_at.desc()).all()
+    return templates.TemplateResponse("reporters.html", ctx(request, reporters=rows))
+
+
+# --- settings --------------------------------------------------------------
+@router.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request, db: Session = Depends(get_db)):
+    mode = assignment.get_assignment_mode(db)
+    return templates.TemplateResponse(
+        "settings.html",
+        ctx(request, assignment_mode=mode, ASSIGNMENT_MODES=AssignmentMode.ALL),
+    )
+
+
+@router.post("/settings")
+def settings_save(
+    db: Session = Depends(get_db),
+    assignment_mode: str = Form(...),
+):
+    if assignment_mode in AssignmentMode.ALL:
+        assignment.set_setting(db, "assignment_mode", assignment_mode)
+        db.commit()
+    return flash("/settings", "บันทึกการตั้งค่าแล้ว")

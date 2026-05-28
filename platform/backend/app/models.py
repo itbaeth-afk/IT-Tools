@@ -1,0 +1,276 @@
+"""Database models + the small string-constant "enums" they use.
+
+Enums are plain strings (not SQLAlchemy Enum types) so the schema stays
+portable between sqlite and postgres without migration headaches.
+
+The Asset model follows the user's "IT Assets" spreadsheet layout (the FIX-2025
+sheet) as a superset, plus the extra hardware fields the PowerShell collector
+auto-detects. The Ticket model follows the F-IT-01 paper repair form.
+"""
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    func,
+)
+from sqlalchemy.orm import relationship
+
+from .database import Base
+
+
+# --- string "enums" ---------------------------------------------------------
+class Role:
+    SUPERVISOR = "supervisor"   # หัวหน้า — can (re)assign work to anyone
+    ADMIN = "admin"             # ช่าง/แอดมิน — handles tickets
+    ALL = (SUPERVISOR, ADMIN)
+
+
+class AssetStatus:
+    ACTIVE = "Active"
+    REPAIR = "Repair"
+    SPARE = "Spare"
+    INACTIVE = "Inactive"
+    RETIRED = "Retired"
+    ALL = (ACTIVE, REPAIR, SPARE, INACTIVE, RETIRED)
+
+
+class AssetType:
+    PC = "PC"
+    NOTEBOOK = "Notebook"
+    MONITOR = "Monitor"
+    PRINTER = "Printer"
+    UPS = "UPS"
+    NETWORK = "Network"     # switches / APs (the sheet calls these "Tools")
+    SERVER = "Server"
+    OTHER = "Other"
+    ALL = (PC, NOTEBOOK, MONITOR, PRINTER, UPS, NETWORK, SERVER, OTHER)
+
+
+class TicketStatus:
+    NEW = "new"                 # in the pool, not yet picked up
+    ASSIGNED = "assigned"       # has an owner, not started
+    IN_PROGRESS = "in_progress"
+    WAITING = "waiting"         # waiting for parts / user
+    RESOLVED = "resolved"
+    CLOSED = "closed"
+    CANCELLED = "cancelled"
+    OPEN_STATES = (NEW, ASSIGNED, IN_PROGRESS, WAITING)
+    ALL = (NEW, ASSIGNED, IN_PROGRESS, WAITING, RESOLVED, CLOSED, CANCELLED)
+
+
+class TicketCategory:
+    NETWORK = "network"     # Internet หรือ Network down
+    HARDWARE = "hardware"   # คอมพิวเตอร์และอุปกรณ์ต่อพ่วง
+    SOFTWARE = "software"   # โปรแกรมต่างๆ
+    OTHER = "other"         # อื่น ๆ
+    ALL = (NETWORK, HARDWARE, SOFTWARE, OTHER)
+
+
+class TicketResult:
+    RESOLVED = "resolved"     # ระบบสามารถกลับมาใช้งานได้
+    BREAKDOWN = "breakdown"   # Break Down (เสีย/ต้องเปลี่ยน)
+    ALL = (RESOLVED, BREAKDOWN)
+
+
+class Priority:
+    LOW = "low"
+    NORMAL = "normal"       # ปกติ
+    HIGH = "high"
+    URGENT = "urgent"       # ด่วน
+    ALL = (LOW, NORMAL, HIGH, URGENT)
+
+
+class AssignmentMode:
+    ROUND_ROBIN = "round_robin"  # auto-assign to next admin in rotation
+    SELF_PULL = "self_pull"      # tickets sit in a pool; admins claim them
+    ALL = (ROUND_ROBIN, SELF_PULL)
+
+
+class EventType:
+    CREATED = "created"
+    ASSIGNED = "assigned"
+    CLAIMED = "claimed"
+    REASSIGNED = "reassigned"
+    STATUS_CHANGED = "status_changed"
+    COMMENT = "comment"
+
+
+# --- lookup tables ----------------------------------------------------------
+class Department(Base):
+    __tablename__ = "departments"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(200), unique=True, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
+
+
+class Antivirus(Base):
+    __tablename__ = "antiviruses"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(200), unique=True, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
+
+
+# --- core entities ----------------------------------------------------------
+class Asset(Base):
+    """One row per IT asset (PC, notebook, monitor, printer, UPS, network gear).
+
+    PCs are auto-populated by the PowerShell collector (keyed on serial_number);
+    other equipment is added/edited in the dashboard (keyed on device_code).
+    Column set mirrors the FIX-2025 "IT Assets" sheet.
+    """
+    __tablename__ = "assets"
+    id = Column(Integer, primary_key=True)
+
+    # --- inventory / management fields (from the sheet) ---
+    status = Column(String(20), default=AssetStatus.ACTIVE)
+    asset_type = Column(String(30), default=AssetType.PC)
+    device_code = Column(String(100), unique=True)      # asset tag e.g. AC1_001
+    assigned_user = Column(String(200))
+    department = Column(String(200))
+    branch = Column(String(50))                          # Fac.1 / Fac.2
+    email = Column(String(200))
+    phone = Column(String(100))
+    brand = Column(String(200))
+    model = Column(String(200))
+    serial_number = Column(String(200), index=True)      # collector upsert key
+    cpu = Column(String(300))
+    cpu_gen = Column(String(50))                         # "GEN 11"
+    ram = Column(String(100))
+    storage_type = Column(String(50))                    # SSD / HDD / NVMe
+    storage_capacity = Column(String(100))               # "512 GB"
+    os = Column(String(200))
+    antivirus = Column(String(200))
+    antivirus_expiry = Column(Date)
+    antivirus_count = Column(Integer)
+    purchase_date = Column(Date)
+    warranty_expiry = Column(Date)
+    remote_id = Column(String(100))                      # AnyDesk / RustDesk id
+    supplier = Column(String(400))
+
+    # --- extra fields the collector detects (kept, shown in detail view) ---
+    pc_name = Column(String(200))                        # Windows COMPUTERNAME
+    mainboard = Column(String(300))
+    bios_version = Column(String(200))
+    gpu = Column(String(400))
+    ram_slots = Column(String(50))
+    storage = Column(String(200))                        # raw "SSD 512 GB"
+    os_build = Column(String(100))
+    windows_activation = Column(String(100))
+
+    last_sync = Column(DateTime)
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    tickets = relationship("Ticket", back_populates="asset")
+    reporters = relationship("Reporter", back_populates="asset")
+
+    @property
+    def label(self) -> str:
+        return self.device_code or self.pc_name or self.serial_number or f"#{self.id}"
+
+
+class Staff(Base):
+    """IT staff who handle tickets (admins + supervisors)."""
+    __tablename__ = "staff"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(200), nullable=False)
+    telegram_chat_id = Column(String(50), unique=True)
+    role = Column(String(20), default=Role.ADMIN, nullable=False)
+    is_active = Column(Boolean, default=True)        # excluded entirely if False
+    is_available = Column(Boolean, default=True)     # skipped by round-robin if False
+    created_at = Column(DateTime, server_default=func.now())
+
+    tickets = relationship("Ticket", back_populates="assignee")
+
+
+class Reporter(Base):
+    """An employee registered through the Telegram bot.
+
+    Registration is mandatory before submitting a repair ticket: it links a
+    Telegram chat to a known asset so the bot can auto-fill the device's
+    Brand/Model/Serial on the ticket.
+    """
+    __tablename__ = "reporters"
+    id = Column(Integer, primary_key=True)
+    telegram_chat_id = Column(String(50), unique=True, nullable=False)
+    name = Column(String(200))
+    department = Column(String(200))
+    branch = Column(String(50))
+    email = Column(String(200))
+    phone = Column(String(100))
+    asset_id = Column(Integer, ForeignKey("assets.id"))  # registered device
+    is_active = Column(Boolean, default=True)
+    registered_at = Column(DateTime, server_default=func.now())
+
+    asset = relationship("Asset", back_populates="reporters")
+
+
+class Ticket(Base):
+    """A repair ticket, modelled on the F-IT-01 form."""
+    __tablename__ = "tickets"
+    id = Column(Integer, primary_key=True)
+    code = Column(String(30), unique=True, nullable=False)
+    asset_id = Column(Integer, ForeignKey("assets.id"))
+
+    # reporter side of the form
+    reporter_name = Column(String(200))
+    reporter_contact = Column(String(200))
+    reporter_telegram_id = Column(String(50))
+    department = Column(String(200))
+    branch = Column(String(50))
+    category = Column(String(20), default=TicketCategory.OTHER)
+    title = Column(String(300), nullable=False)
+    description = Column(Text)
+    priority = Column(String(20), default=Priority.NORMAL)
+    due_date = Column(Date)                              # "ด่วน ภายในวันที่"
+
+    # workflow
+    status = Column(String(20), default=TicketStatus.NEW, nullable=False)
+    assigned_staff_id = Column(Integer, ForeignKey("staff.id"))
+
+    # IT side of the form
+    resolution = Column(Text)                            # ได้ดำเนินการแก้ไข
+    result = Column(String(20))                          # resolved / breakdown
+    verified_by = Column(String(200))                    # ผู้ตรวจสอบ
+
+    created_at = Column(DateTime, server_default=func.now())
+    assigned_at = Column(DateTime)
+    started_at = Column(DateTime)
+    resolved_at = Column(DateTime)
+    closed_at = Column(DateTime)
+
+    asset = relationship("Asset", back_populates="tickets")
+    assignee = relationship("Staff", back_populates="tickets")
+    events = relationship(
+        "TicketEvent",
+        back_populates="ticket",
+        order_by="TicketEvent.created_at",
+        cascade="all, delete-orphan",
+    )
+
+
+class TicketEvent(Base):
+    """Audit trail: every status change, claim, reassign, and comment."""
+    __tablename__ = "ticket_events"
+    id = Column(Integer, primary_key=True)
+    ticket_id = Column(Integer, ForeignKey("tickets.id"), nullable=False)
+    actor = Column(String(200))     # staff name, "system", or reporter
+    type = Column(String(30))
+    from_status = Column(String(20))
+    to_status = Column(String(20))
+    note = Column(Text)
+    created_at = Column(DateTime, server_default=func.now())
+
+    ticket = relationship("Ticket", back_populates="events")
+
+
+class Setting(Base):
+    """Simple key/value store (assignment_mode, round_robin_last_id, ...)."""
+    __tablename__ = "settings"
+    key = Column(String(50), primary_key=True)
+    value = Column(String(200))

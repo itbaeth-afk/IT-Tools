@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1><i class="bi bi-people"></i> เจ้าหน้าที่ IT</h1>
+</div>
+
+<div class="row g-3">
+  <div class="col-12 col-lg-8">
+    <div class="table-wrap">
+      <table class="table align-middle mb-0">
+        <thead>
+          <tr><th>ชื่อ</th><th>บทบาท</th><th>Telegram</th><th class="text-center">ว่าง</th><th class="text-center">ใช้งาน</th><th></th></tr>
+        </thead>
+        <tbody>
+          {% for s in staff %}
+          <tr>
+            <td class="fw-semibold">{{ s.name }}</td>
+            <td>
+              {% if s.role == 'supervisor' %}
+                <span class="badge bg-primary">หัวหน้า</span>
+              {% else %}
+                <span class="badge bg-secondary">แอดมิน</span>
+              {% endif %}
+            </td>
+            <td><code class="small">{{ s.telegram_chat_id or '—' }}</code></td>
+            <td class="text-center">
+              <form method="post" action="/staff/{{ s.id }}/toggle-available" class="d-inline">
+                <button class="btn btn-sm {% if s.is_available %}btn-success{% else %}btn-outline-warning{% endif %}">
+                  {{ 'ว่าง' if s.is_available else 'ไม่ว่าง' }}
+                </button>
+              </form>
+            </td>
+            <td class="text-center">
+              <form method="post" action="/staff/{{ s.id }}/toggle-active" class="d-inline">
+                <button class="btn btn-sm {% if s.is_active %}btn-outline-primary{% else %}btn-outline-secondary{% endif %}">
+                  {{ 'ใช้งานอยู่' if s.is_active else 'ปิดอยู่' }}
+                </button>
+              </form>
+            </td>
+            <td class="text-end">
+              <form method="post" action="/staff/{{ s.id }}/delete" class="d-inline"
+                    onsubmit="return confirm('ลบ/ปิดเจ้าหน้าที่นี้?')">
+                <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
+              </form>
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6" class="text-center text-muted py-4">ยังไม่มีเจ้าหน้าที่</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="col-12 col-lg-4">
+    <div class="card">
+      <div class="card-body">
+        <h5 class="card-title">เพิ่มเจ้าหน้าที่</h5>
+        <form method="post" action="/staff/new" class="row g-2">
+          <div class="col-12">
+            <label class="form-label">ชื่อ *</label>
+            <input class="form-control" name="name" required>
+          </div>
+          <div class="col-12">
+            <label class="form-label">บทบาท</label>
+            <select class="form-select" name="role">
+              <option value="admin">แอดมิน</option>
+              <option value="supervisor">หัวหน้า</option>
+            </select>
+          </div>
+          <div class="col-12">
+            <label class="form-label">Telegram Chat ID</label>
+            <input class="form-control" name="telegram_chat_id" placeholder="ใส่ภายหลังก็ได้">
+            <small class="text-muted">ผูกตอน Phase 3 (Telegram bot)</small>
+          </div>
+          <div class="col-12 d-grid">
+            <button class="btn btn-primary"><i class="bi bi-plus-lg"></i> เพิ่ม</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

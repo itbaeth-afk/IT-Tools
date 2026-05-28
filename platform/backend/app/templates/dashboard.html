@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1><i class="bi bi-speedometer2"></i> Dashboard</h1>
+  <div class="actions">
+    <a href="/tickets/new" class="btn btn-primary"><i class="bi bi-plus-lg"></i> สร้างใบงาน</a>
+    <a href="/assets/new" class="btn btn-outline-secondary"><i class="bi bi-plus-lg"></i> เพิ่มอุปกรณ์</a>
+  </div>
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-6 col-md-3">
+    <div class="kpi">
+      <div class="label">ใบงานเปิดอยู่</div>
+      <div class="value">{{ open_count }}</div>
+      <div class="delta">รวมทุกสถานะที่ยังไม่ปิด</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="kpi">
+      <div class="label">รอรับงาน (New)</div>
+      <div class="value">{{ by_status['new'] }}</div>
+      <div class="delta">อยู่ใน pool รอแอดมินรับ</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="kpi">
+      <div class="label">กำลังดำเนินการ</div>
+      <div class="value">{{ by_status['in_progress'] }}</div>
+      <div class="delta">In progress</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="kpi">
+      <div class="label">อุปกรณ์ทั้งหมด</div>
+      <div class="value">{{ total_assets }}</div>
+      <div class="delta">
+        {% for t, n in assets_by_type.items() %}{{ t }} {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-12 col-lg-7">
+    <div class="card">
+      <div class="card-body">
+        <h5 class="card-title mb-3"><i class="bi bi-clock-history"></i> ใบงานล่าสุด</h5>
+        {% if recent %}
+        <div class="table-responsive">
+          <table class="table table-sm align-middle">
+            <thead>
+              <tr><th>รหัส</th><th>เรื่อง</th><th>หมวด</th><th>ความสำคัญ</th><th>สถานะ</th><th>ผู้รับผิดชอบ</th></tr>
+            </thead>
+            <tbody>
+              {% for t in recent %}
+              <tr>
+                <td><a href="/tickets/{{ t.id }}" class="text-decoration-none fw-semibold">{{ t.code }}</a></td>
+                <td class="text-truncate" style="max-width:280px">{{ t.title }}</td>
+                <td><span class="badge bg-secondary">{{ t.category or '-' }}</span></td>
+                <td><span class="badge bg-prio-{{ t.priority }}">{{ t.priority }}</span></td>
+                <td><span class="badge bg-status-{{ t.status }}">{{ t.status }}</span></td>
+                <td>{% if t.assignee %}{{ t.assignee.name }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% else %}
+          <p class="text-muted mb-0">ยังไม่มีใบงาน</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-lg-5">
+    <div class="card mb-3">
+      <div class="card-body">
+        <h5 class="card-title mb-3"><i class="bi bi-people"></i> งานในมือแอดมิน</h5>
+        {% if workload %}
+        <table class="table table-sm align-middle mb-0">
+          <thead><tr><th>เจ้าหน้าที่</th><th>บทบาท</th><th class="text-end">งานเปิด</th></tr></thead>
+          <tbody>
+            {% for s, n in workload %}
+            <tr>
+              <td>
+                {{ s.name }}
+                {% if not s.is_available %}<span class="badge bg-warning text-dark ms-1">ไม่ว่าง</span>{% endif %}
+              </td>
+              <td><small class="text-muted">{{ s.role }}</small></td>
+              <td class="text-end fw-semibold">{{ n }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+          <p class="text-muted mb-0">ยังไม่มีเจ้าหน้าที่ <a href="/staff">เพิ่มที่นี่</a></p>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-body">
+        <h5 class="card-title mb-3"><i class="bi bi-gear"></i> โหมดรับงาน</h5>
+        <p class="mb-2">
+          {% if assignment_mode == 'round_robin' %}
+            <i class="bi bi-arrow-repeat text-primary"></i> <strong>ตามลำดับ</strong> — จ่ายงานให้แอดมินถัดไปอัตโนมัติ
+          {% else %}
+            <i class="bi bi-hand-index text-primary"></i> <strong>ดึงเอง</strong> — งานเข้า pool แอดมินกดรับเอง
+          {% endif %}
+        </p>
+        <a href="/settings" class="btn btn-sm btn-outline-primary">เปลี่ยนโหมด</a>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

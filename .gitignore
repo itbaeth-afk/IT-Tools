@@ -1,0 +1,37 @@
+# --- Python -----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.Python
+.venv/
+venv/
+env/
+
+# --- Local DB / data ---------------------------------------------------------
+platform/backend/itasset.db
+*.sqlite
+*.sqlite3
+platform/data/
+
+# --- Env / secrets -----------------------------------------------------------
+.env
+.env.local
+*.local.env
+
+# --- Editor / IDE ------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*~
+
+# --- OS ----------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- PS2EXE / PowerShell build artifacts ------------------------------------
+client/ITAssetSync.exe
+client/build/
+
+# --- Temp diagnostic dumps ---------------------------------------------------
+docs/_*.txt

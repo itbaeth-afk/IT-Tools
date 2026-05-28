@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>
+    <i class="bi bi-ticket-detailed"></i> {{ ticket.code }}
+    <span class="badge bg-status-{{ ticket.status }} ms-2">{{ ticket.status }}</span>
+    <span class="badge bg-prio-{{ ticket.priority }}">{{ ticket.priority }}</span>
+  </h1>
+  <div class="actions"><a href="/tickets" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a></div>
+</div>
+
+<div class="row g-3">
+  <div class="col-12 col-lg-7">
+    <div class="card mb-3">
+      <div class="card-body">
+        <h5 class="card-title">{{ ticket.title }}</h5>
+        {% if ticket.description %}
+        <p class="mb-3" style="white-space:pre-wrap">{{ ticket.description }}</p>
+        {% endif %}
+        <div class="kv">
+          <div class="k">หมวด</div><div class="v">{{ ticket.category or '-' }}</div>
+          <div class="k">สาขา</div><div class="v">{{ ticket.branch or '-' }}</div>
+          <div class="k">ด่วนภายใน</div><div class="v">{{ ticket.due_date or '-' }}</div>
+          <div class="k">ผู้แจ้ง</div>
+          <div class="v">
+            {{ ticket.reporter_name or '-' }}
+            {% if ticket.reporter_contact %}<small class="text-muted">· {{ ticket.reporter_contact }}</small>{% endif %}
+          </div>
+          <div class="k">แผนก</div><div class="v">{{ ticket.department or '-' }}</div>
+          <div class="k">อุปกรณ์</div>
+          <div class="v">
+            {% if ticket.asset %}
+              <a href="/assets/{{ ticket.asset.id }}">
+                {{ ticket.asset.device_code or ticket.asset.pc_name or ticket.asset.serial_number }}
+              </a>
+              {% if ticket.asset.brand or ticket.asset.model %}
+                <small class="text-muted">· {{ ticket.asset.brand }} {{ ticket.asset.model }}</small>
+              {% endif %}
+            {% else %}—{% endif %}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {% if ticket.resolution or ticket.result %}
+    <div class="card mb-3 border-success">
+      <div class="card-body">
+        <h6 class="card-title text-success"><i class="bi bi-check2-circle"></i> ผลการแก้ไข</h6>
+        {% if ticket.resolution %}<p style="white-space:pre-wrap">{{ ticket.resolution }}</p>{% endif %}
+        {% if ticket.result %}<p class="mb-1"><strong>ผล:</strong>
+          {% if ticket.result == 'resolved' %}ระบบกลับมาใช้งานได้{% else %}Break Down{% endif %}
+        </p>{% endif %}
+        {% if ticket.verified_by %}<p class="mb-0"><strong>ผู้ตรวจสอบ:</strong> {{ ticket.verified_by }}</p>{% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="card">
+      <div class="card-body">
+        <h6 class="card-title"><i class="bi bi-clock-history"></i> ประวัติ</h6>
+        <ul class="event-list">
+          {% for e in ticket.events %}
+          <li>
+            <div><strong>{{ e.type }}</strong>
+              {% if e.from_status or e.to_status %}
+                <small class="text-muted">{{ e.from_status or '?' }} → {{ e.to_status or '?' }}</small>
+              {% endif %}
+            </div>
+            {% if e.note %}<div>{{ e.note }}</div>{% endif %}
+            <small>{{ e.actor or 'system' }} · {{ e.created_at.strftime('%Y-%m-%d %H:%M') if e.created_at else '' }}</small>
+          </li>
+          {% else %}
+          <li><small class="text-muted">ยังไม่มีประวัติ</small></li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-lg-5">
+    <div class="card mb-3">
+      <div class="card-body">
+        <h6 class="card-title">มอบหมาย / เปลี่ยนผู้รับผิดชอบ</h6>
+        <p class="mb-2">
+          ปัจจุบัน: <strong>{{ ticket.assignee.name if ticket.assignee else 'ยังไม่มอบหมาย' }}</strong>
+        </p>
+        <form method="post" action="/tickets/{{ ticket.id }}/assign" class="d-flex gap-2">
+          <select class="form-select" name="staff_id" required>
+            <option value="">-- เลือกแอดมิน --</option>
+            {% for s in staff %}
+            <option value="{{ s.id }}" {% if ticket.assigned_staff_id == s.id %}selected{% endif %}>
+              {{ s.name }} ({{ s.role }}){% if not s.is_available %} · ไม่ว่าง{% endif %}
+            </option>
+            {% endfor %}
+          </select>
+          <button class="btn btn-primary"><i class="bi bi-person-plus"></i></button>
+        </form>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-body">
+        <h6 class="card-title">เปลี่ยนสถานะ</h6>
+        <form method="post" action="/tickets/{{ ticket.id }}/status" class="row g-2">
+          <div class="col-sm-5">
+            <select class="form-select" name="status" required>
+              {% for s in TICKET_STATUSES %}
+              <option value="{{ s }}" {% if ticket.status==s %}selected{% endif %}>{{ s }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-sm-7"><input class="form-control" name="note" placeholder="หมายเหตุ (ไม่บังคับ)"></div>
+          <div class="col-12 d-grid"><button class="btn btn-outline-primary">บันทึก</button></div>
+        </form>
+      </div>
+    </div>
+
+    <div class="card mb-3 border-success">
+      <div class="card-body">
+        <h6 class="card-title text-success">ปิดงาน / บันทึกผลการแก้ไข</h6>
+        <form method="post" action="/tickets/{{ ticket.id }}/resolve">
+          <div class="mb-2">
+            <label class="form-label">ได้ดำเนินการแก้ไข</label>
+            <textarea class="form-control" name="resolution" rows="3">{{ ticket.resolution or '' }}</textarea>
+          </div>
+          <div class="row g-2 mb-2">
+            <div class="col-sm-6">
+              <label class="form-label">ผล</label>
+              <select class="form-select" name="result">
+                <option value="">-- เลือก --</option>
+                {% for r in TICKET_RESULTS %}
+                <option value="{{ r }}" {% if ticket.result==r %}selected{% endif %}>
+                  {% if r=='resolved' %}กลับมาใช้งานได้{% else %}Break Down{% endif %}
+                </option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="col-sm-6">
+              <label class="form-label">ผู้ตรวจสอบ</label>
+              <input class="form-control" name="verified_by" value="{{ ticket.verified_by or '' }}">
+            </div>
+          </div>
+          <button class="btn btn-success w-100"><i class="bi bi-check2-circle"></i> บันทึกผลและปิดงาน</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-body">
+        <h6 class="card-title">เพิ่มความเห็น</h6>
+        <form method="post" action="/tickets/{{ ticket.id }}/note">
+          <textarea class="form-control mb-2" name="note" rows="3" required></textarea>
+          <button class="btn btn-outline-primary w-100"><i class="bi bi-chat-left-text"></i> บันทึก</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

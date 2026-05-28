@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block guest %}
+<div class="login-shell">
+  <div class="login-card">
+    <div class="brand"><i class="bi bi-pc-display-horizontal"></i> {{ app_name }}</div>
+    <div class="subtitle">เข้าสู่ระบบเพื่อจัดการ Asset และใบแจ้งซ่อม</div>
+    {% if error %}
+      <div class="alert alert-danger py-2">{{ error }}</div>
+    {% endif %}
+    <form method="post" action="/login">
+      <div class="mb-3">
+        <label class="form-label">ชื่อผู้ใช้</label>
+        <input class="form-control" name="username" autofocus required>
+      </div>
+      <div class="mb-3">
+        <label class="form-label">รหัสผ่าน</label>
+        <input class="form-control" name="password" type="password" required>
+      </div>
+      <button class="btn btn-primary w-100" type="submit">
+        <i class="bi bi-box-arrow-in-right"></i> เข้าสู่ระบบ
+      </button>
+    </form>
+  </div>
+</div>
+{% endblock %}

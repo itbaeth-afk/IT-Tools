@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: itasset-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-itasset}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_DB: ${POSTGRES_DB:-itasset}
+    volumes:
+      - ./data/pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-itasset} -d ${POSTGRES_DB:-itasset}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: ./backend
+    container_name: itasset-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-itasset}:${POSTGRES_PASSWORD:-changeme}@db:5432/${POSTGRES_DB:-itasset}
+      API_TOKEN: ${API_TOKEN}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+      SESSION_SECRET: ${SESSION_SECRET}
+      TICKET_PREFIX: ${TICKET_PREFIX:-RT}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      APP_NAME: "IT Asset & Repair Platform"
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      # Mount docs/ read-only so `docker compose exec app python import_xlsx.py /docs`
+      # can read the user's existing spreadsheets for the initial import.
+      - ../docs:/docs:ro

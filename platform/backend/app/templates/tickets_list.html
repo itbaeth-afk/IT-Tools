@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1><i class="bi bi-ticket-detailed"></i> ใบแจ้งซ่อม</h1>
+  <div class="actions">
+    <a href="/tickets/new" class="btn btn-primary"><i class="bi bi-plus-lg"></i> สร้างใบงาน</a>
+  </div>
+</div>
+
+<form class="filter-row row g-2" method="get">
+  <div class="col-md-3">
+    <input class="form-control" name="q" value="{{ filters.q or '' }}" placeholder="ค้นรหัส / เรื่อง / ผู้แจ้ง">
+  </div>
+  <div class="col-md-2">
+    <select class="form-select" name="status">
+      <option value="">-- สถานะ --</option>
+      <option value="open" {% if filters.status=='open' %}selected{% endif %}>เปิดอยู่ (ทั้งหมด)</option>
+      {% for s in TICKET_STATUSES %}
+      <option value="{{ s }}" {% if filters.status==s %}selected{% endif %}>{{ s }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-2">
+    <select class="form-select" name="category">
+      <option value="">-- หมวด --</option>
+      {% for c in TICKET_CATEGORIES %}
+      <option value="{{ c }}" {% if filters.category==c %}selected{% endif %}>{{ c }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-2">
+    <select class="form-select" name="priority">
+      <option value="">-- ความสำคัญ --</option>
+      {% for p in PRIORITIES %}
+      <option value="{{ p }}" {% if filters.priority==p %}selected{% endif %}>{{ p }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-2">
+    <select class="form-select" name="assignee">
+      <option value="">-- ผู้รับผิดชอบ --</option>
+      {% for s in staff %}
+      <option value="{{ s.id }}" {% if filters.assignee==s.id %}selected{% endif %}>{{ s.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-1 d-grid">
+    <button class="btn btn-primary"><i class="bi bi-funnel"></i></button>
+  </div>
+</form>
+
+<div class="table-wrap">
+  <div class="table-responsive">
+    <table class="table align-middle mb-0">
+      <thead>
+        <tr>
+          <th>รหัส</th>
+          <th>เรื่อง</th>
+          <th>หมวด</th>
+          <th>ความสำคัญ</th>
+          <th>อุปกรณ์</th>
+          <th>ผู้แจ้ง</th>
+          <th>สถานะ</th>
+          <th>ผู้รับผิดชอบ</th>
+          <th>เปิดเมื่อ</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for t in tickets %}
+        <tr>
+          <td><a href="/tickets/{{ t.id }}" class="text-decoration-none fw-semibold">{{ t.code }}</a></td>
+          <td class="text-truncate" style="max-width: 280px">{{ t.title }}</td>
+          <td><span class="badge bg-secondary">{{ t.category or '-' }}</span></td>
+          <td><span class="badge bg-prio-{{ t.priority }}">{{ t.priority }}</span></td>
+          <td>
+            {% if t.asset %}
+              <a href="/assets/{{ t.asset.id }}" class="text-decoration-none">
+                {{ t.asset.device_code or t.asset.pc_name or t.asset.serial_number or ('#%d' % t.asset.id) }}
+              </a>
+            {% else %}<span class="text-muted">—</span>{% endif %}
+          </td>
+          <td>{{ t.reporter_name or '—' }}</td>
+          <td><span class="badge bg-status-{{ t.status }}">{{ t.status }}</span></td>
+          <td>{% if t.assignee %}{{ t.assignee.name }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+          <td><small class="text-muted">{{ t.created_at.strftime('%Y-%m-%d %H:%M') if t.created_at else '' }}</small></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="9" class="text-center text-muted py-4">ไม่มีใบงานตรงเงื่อนไข</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

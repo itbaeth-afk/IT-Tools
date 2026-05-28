@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>
+    <i class="bi bi-hdd"></i> {{ asset.device_code or asset.pc_name or asset.serial_number or ('#%d' % asset.id) }}
+    <span class="badge bg-type-{{ asset.asset_type or 'Other' }}">{{ asset.asset_type }}</span>
+    <span class="badge bg-asset-{{ asset.status or 'Active' }}">{{ asset.status }}</span>
+  </h1>
+  <div class="actions">
+    <a href="/assets" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a>
+    <a href="/assets/{{ asset.id }}/edit" class="btn btn-primary"><i class="bi bi-pencil"></i> แก้ไข</a>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-12 col-lg-7">
+    <div class="card mb-3">
+      <div class="card-body">
+        <h5 class="card-title">ข้อมูลหลัก</h5>
+        <div class="kv">
+          <div class="k">Device Code</div><div class="v">{{ asset.device_code or '—' }}</div>
+          <div class="k">Serial Number</div><div class="v"><code>{{ asset.serial_number or '—' }}</code></div>
+          <div class="k">PC Name</div><div class="v">{{ asset.pc_name or '—' }}</div>
+          <div class="k">ผู้ใช้</div><div class="v">{{ asset.assigned_user or '—' }}</div>
+          <div class="k">แผนก / สาขา</div><div class="v">{{ asset.department or '—' }} / {{ asset.branch or '—' }}</div>
+          <div class="k">อีเมล / โทร</div><div class="v">{{ asset.email or '—' }} {% if asset.phone %} · {{ asset.phone }}{% endif %}</div>
+          <div class="k">Brand / Model</div><div class="v">{{ asset.brand or '—' }} {{ asset.model or '' }}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-body">
+        <h5 class="card-title">สเปก</h5>
+        <div class="kv">
+          <div class="k">CPU</div><div class="v">{{ asset.cpu or '—' }} {% if asset.cpu_gen %}({{ asset.cpu_gen }}){% endif %}</div>
+          <div class="k">GPU</div><div class="v">{{ asset.gpu or '—' }}</div>
+          <div class="k">RAM</div><div class="v">{{ asset.ram or '—' }} {% if asset.ram_slots %}· slots {{ asset.ram_slots }}{% endif %}</div>
+          <div class="k">Storage</div>
+          <div class="v">
+            {% if asset.storage_type or asset.storage_capacity %}
+              {{ asset.storage_type or '' }} {{ asset.storage_capacity or '' }}
+              {% if asset.storage %}<small class="text-muted">· raw: {{ asset.storage }}</small>{% endif %}
+            {% else %}{{ asset.storage or '—' }}{% endif %}
+          </div>
+          <div class="k">Mainboard</div><div class="v">{{ asset.mainboard or '—' }}</div>
+          <div class="k">BIOS</div><div class="v">{{ asset.bios_version or '—' }}</div>
+          <div class="k">OS</div><div class="v">{{ asset.os or '—' }} {% if asset.os_build %}(build {{ asset.os_build }}){% endif %}</div>
+          <div class="k">Windows Activation</div><div class="v">{{ asset.windows_activation or '—' }}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-lg-5">
+    <div class="card mb-3">
+      <div class="card-body">
+        <h5 class="card-title">การดูแล</h5>
+        <div class="kv">
+          <div class="k">Antivirus</div><div class="v">{{ asset.antivirus or '—' }}</div>
+          <div class="k">AV หมดอายุ</div><div class="v">{{ asset.antivirus_expiry or '—' }}</div>
+          <div class="k">AV Count</div><div class="v">{{ asset.antivirus_count or '—' }}</div>
+          <div class="k">วันที่ซื้อ</div><div class="v">{{ asset.purchase_date or '—' }}</div>
+          <div class="k">หมดประกัน</div><div class="v">{{ asset.warranty_expiry or '—' }}</div>
+          <div class="k">Remote ID</div><div class="v">{{ asset.remote_id or '—' }}</div>
+          <div class="k">Supplier</div><div class="v">{{ asset.supplier or '—' }}</div>
+          <div class="k">Sync ล่าสุด</div><div class="v">{{ asset.last_sync or '—' }}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-body">
+        <h5 class="card-title">ใบงานที่เกี่ยวข้อง</h5>
+        {% if asset.tickets %}
+        <ul class="list-unstyled mb-0">
+          {% for t in asset.tickets|reverse %}
+          <li class="mb-2">
+            <a href="/tickets/{{ t.id }}" class="text-decoration-none fw-semibold">{{ t.code }}</a>
+            <span class="badge bg-status-{{ t.status }}">{{ t.status }}</span>
+            <div class="small text-muted">{{ t.title }}</div>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="text-muted mb-0">ยังไม่มีใบงาน</p>
+        {% endif %}
+      </div>
+    </div>
+
+    <form method="post" action="/assets/{{ asset.id }}/delete"
+          onsubmit="return confirm('ลบอุปกรณ์นี้?')">
+      <button class="btn btn-outline-danger w-100"><i class="bi bi-trash"></i> ลบอุปกรณ์</button>
+    </form>
+  </div>
+</div>
+{% endblock %}
