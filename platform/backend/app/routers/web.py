@@ -14,10 +14,11 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from .. import assignment
-from ..auth import check_credentials
+from ..auth import authenticate, hash_password, verify_password
 from ..config import get_settings
 from ..database import get_db
 from ..models import (
+    MIN_PASSWORD_LENGTH,
     AssignmentMode,
     Asset,
     AssetStatus,
@@ -32,6 +33,8 @@ from ..models import (
     TicketCategory,
     TicketResult,
     TicketStatus,
+    User,
+    UserRole,
 )
 from ..util import gen_ticket_code, parse_date
 
@@ -75,20 +78,196 @@ def login_form(request: Request):
 
 
 @router.post("/login")
-def login_submit(request: Request, username: str = Form(...), password: str = Form(...)):
-    if check_credentials(username, password):
-        request.session["user"] = username
-        return RedirectResponse("/", status_code=303)
-    return templates.TemplateResponse(
-        "login.html", ctx(request, error="ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง"),
-        status_code=401,
-    )
+def login_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    username: str = Form(...),
+    password: str = Form(...),
+):
+    result = authenticate(db, username, password)
+    if not result.user:
+        return templates.TemplateResponse(
+            "login.html", ctx(request, error=result.error),
+            status_code=401,
+        )
+    request.session["user"] = result.user.username
+    request.session["user_id"] = result.user.id
+    request.session["role"] = result.user.role
+    request.session["must_change_password"] = bool(result.must_change_password)
+    if result.must_change_password:
+        return RedirectResponse("/change-password", status_code=303)
+    return RedirectResponse("/", status_code=303)
 
 
 @router.get("/logout")
 def logout(request: Request):
     request.session.clear()
     return RedirectResponse("/login", status_code=303)
+
+
+# --- change password (self-service + post-reset forced flow) ---------------
+@router.get("/change-password", response_class=HTMLResponse)
+def change_password_form(request: Request):
+    forced = bool(request.session.get("must_change_password"))
+    return templates.TemplateResponse(
+        "change_password.html",
+        ctx(request, forced=forced, MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH),
+    )
+
+
+@router.post("/change-password")
+def change_password_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_password: str = Form(...),
+    new_password: str = Form(...),
+    confirm_password: str = Form(...),
+):
+    user_id = request.session.get("user_id")
+    user = db.get(User, user_id) if user_id else None
+    forced = bool(request.session.get("must_change_password"))
+
+    def render_error(msg: str):
+        return templates.TemplateResponse(
+            "change_password.html",
+            ctx(request, forced=forced, error=msg,
+                MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH),
+            status_code=400,
+        )
+
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    if not verify_password(current_password, user.password_hash):
+        return render_error("รหัสผ่านปัจจุบันไม่ถูกต้อง")
+    if new_password != confirm_password:
+        return render_error("รหัสผ่านใหม่กับยืนยันไม่ตรงกัน")
+    if len(new_password) < MIN_PASSWORD_LENGTH:
+        return render_error(f"รหัสผ่านใหม่ต้องยาวอย่างน้อย {MIN_PASSWORD_LENGTH} ตัว")
+    if new_password == current_password:
+        return render_error("รหัสผ่านใหม่ต้องไม่เหมือนของเดิม")
+
+    user.password_hash = hash_password(new_password)
+    user.must_change_password = False
+    db.commit()
+    request.session["must_change_password"] = False
+    return RedirectResponse("/?msg=เปลี่ยนรหัสผ่านเรียบร้อย&kind=success", status_code=303)
+
+
+# --- /users management -----------------------------------------------------
+@router.get("/users", response_class=HTMLResponse)
+def users_list(request: Request, db: Session = Depends(get_db)):
+    users = db.query(User).order_by(User.is_active.desc(), User.username).all()
+    return templates.TemplateResponse(
+        "users.html",
+        ctx(request, users=users, MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH),
+    )
+
+
+@router.post("/users/new")
+def users_new(
+    request: Request,
+    db: Session = Depends(get_db),
+    username: str = Form(...),
+    full_name: str = Form(""),
+    password: str = Form(...),
+    role: str = Form(UserRole.ADMIN),
+):
+    u = username.strip()
+    if not u or " " in u:
+        return flash("/users", "ชื่อผู้ใช้ต้องไม่ว่างและไม่มีช่องว่าง", "danger")
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return flash("/users", f"รหัสผ่านต้องยาวอย่างน้อย {MIN_PASSWORD_LENGTH} ตัว", "danger")
+    if db.query(User).filter(User.username == u).first():
+        return flash("/users", f"มีผู้ใช้ '{u}' อยู่แล้ว", "danger")
+    if role not in UserRole.ALL:
+        role = UserRole.ADMIN
+    db.add(User(
+        username=u,
+        password_hash=hash_password(password),
+        full_name=full_name.strip() or None,
+        role=role,
+        is_active=True,
+        is_locked=False,
+        must_change_password=True,   # force a real password on first login
+    ))
+    db.commit()
+    return flash("/users", f"เพิ่มผู้ใช้ '{u}' แล้ว (จะถูกบังคับเปลี่ยนรหัสผ่านครั้งแรก)")
+
+
+def _other_active_admin_exists(db: Session, exclude_user_id: int) -> bool:
+    """True if at least one OTHER active admin remains. Used to keep the last
+    admin from being deleted / locked out / demoted into oblivion."""
+    return (
+        db.query(User)
+        .filter(
+            User.id != exclude_user_id,
+            User.is_active.is_(True),
+            User.role == UserRole.ADMIN,
+        )
+        .first()
+        is not None
+    )
+
+
+@router.post("/users/{user_id}/reset-password")
+def users_reset_password(
+    user_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    new_password: str = Form(...),
+):
+    user = db.get(User, user_id)
+    if not user:
+        return flash("/users", "ไม่พบผู้ใช้", "danger")
+    if len(new_password) < MIN_PASSWORD_LENGTH:
+        return flash("/users", f"รหัสผ่านต้องยาวอย่างน้อย {MIN_PASSWORD_LENGTH} ตัว", "danger")
+    user.password_hash = hash_password(new_password)
+    user.must_change_password = True
+    user.is_locked = False
+    user.failed_attempts = 0
+    db.commit()
+    return flash(
+        "/users",
+        f"รีเซ็ตรหัสผ่านของ '{user.username}' แล้ว — เขาจะถูกบังคับเปลี่ยนตอน login ครั้งต่อไป",
+    )
+
+
+@router.post("/users/{user_id}/unlock")
+def users_unlock(user_id: int, db: Session = Depends(get_db)):
+    user = db.get(User, user_id)
+    if user:
+        user.is_locked = False
+        user.failed_attempts = 0
+        db.commit()
+    return flash("/users", "ปลดล็อกบัญชีแล้ว")
+
+
+@router.post("/users/{user_id}/toggle-active")
+def users_toggle_active(user_id: int, request: Request, db: Session = Depends(get_db)):
+    user = db.get(User, user_id)
+    if not user:
+        return flash("/users", "ไม่พบผู้ใช้", "danger")
+    if user.id == request.session.get("user_id"):
+        return flash("/users", "ปิดบัญชีของตัวเองไม่ได้", "danger")
+    if user.is_active and not _other_active_admin_exists(db, user.id):
+        return flash("/users", "ปิดบัญชีไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger")
+    user.is_active = not user.is_active
+    db.commit()
+    return flash("/users", "อัปเดตสถานะแล้ว")
+
+
+@router.post("/users/{user_id}/delete")
+def users_delete(user_id: int, request: Request, db: Session = Depends(get_db)):
+    user = db.get(User, user_id)
+    if not user:
+        return flash("/users", "ไม่พบผู้ใช้", "danger")
+    if user.id == request.session.get("user_id"):
+        return flash("/users", "ลบบัญชีของตัวเองไม่ได้", "danger")
+    if not _other_active_admin_exists(db, user.id):
+        return flash("/users", "ลบไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger")
+    db.delete(user)
+    db.commit()
+    return flash("/users", "ลบผู้ใช้แล้ว")
 
 
 # --- home / dashboard ------------------------------------------------------

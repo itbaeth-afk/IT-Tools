@@ -14,9 +14,10 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse
 
+from .auth import hash_password
 from .config import get_settings
 from .database import Base, SessionLocal, engine
-from .models import Antivirus, AssignmentMode, Setting
+from .models import Antivirus, AssignmentMode, Setting, User, UserRole
 from .routers import legacy, web
 
 # Antivirus brands seeded into the DB on first boot, so every freshly deployed
@@ -48,6 +49,21 @@ def _create_schema_and_seed() -> None:
                 if name.lower() not in existing:
                     db.add(Antivirus(name=name))
             db.add(Setting(key="antiviruses_seeded", value="1"))
+        # Bootstrap the first admin so a fresh database has someone to log in
+        # as. Uses ADMIN_USERNAME / ADMIN_PASSWORD from .env (defaults
+        # admin/admin) but marks must_change_password=true so the first login
+        # is forced to set a real password before doing anything else.
+        if db.query(User).count() == 0:
+            initial = User(
+                username=settings.admin_username,
+                password_hash=hash_password(settings.admin_password),
+                full_name="ผู้ดูแลระบบ (ตั้งต้น)",
+                role=UserRole.ADMIN,
+                is_active=True,
+                is_locked=False,
+                must_change_password=True,
+            )
+            db.add(initial)
         db.commit()
     finally:
         db.close()
@@ -62,7 +78,9 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
     """Redirects unauthenticated browser requests to /login.
 
     /exec and /api/* don't need a session — they authenticate via API token
-    (handled in the route / dependency itself).
+    (handled in the route / dependency itself). When a logged-in user has
+    must_change_password set in their session, they're routed to
+    /change-password until they set a new password.
     """
 
     PUBLIC_PREFIXES = ("/static", "/exec", "/api", "/healthz")
@@ -77,6 +95,11 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         if not request.session.get("user"):
             return RedirectResponse(url="/login", status_code=303)
+        if (
+            request.session.get("must_change_password")
+            and path != "/change-password"
+        ):
+            return RedirectResponse(url="/change-password", status_code=303)
         return await call_next(request)
 
 

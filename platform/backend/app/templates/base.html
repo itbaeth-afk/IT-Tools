@@ -33,12 +33,18 @@
       <a class="nav-link {% if request.url.path.startswith('/reporters') %}active{% endif %}" href="/reporters">
         <i class="bi bi-person-badge"></i> ผู้แจ้ง (Telegram)
       </a>
+      <a class="nav-link {% if request.url.path.startswith('/users') %}active{% endif %}" href="/users">
+        <i class="bi bi-person-gear"></i> ผู้ใช้ระบบ
+      </a>
       <a class="nav-link {% if request.url.path.startswith('/settings') %}active{% endif %}" href="/settings">
         <i class="bi bi-gear"></i> ตั้งค่า
       </a>
     </nav>
     <div class="sidebar-foot">
-      <small>{{ user }}</small>
+      <small><i class="bi bi-person-circle"></i> {{ user }}</small>
+      <a href="/change-password" class="btn btn-sm btn-outline-light w-100 mt-2">
+        <i class="bi bi-key"></i> เปลี่ยนรหัสผ่าน
+      </a>
       <a href="/logout" class="btn btn-sm btn-outline-light w-100 mt-2">
         <i class="bi bi-box-arrow-right"></i> ออกจากระบบ
       </a>

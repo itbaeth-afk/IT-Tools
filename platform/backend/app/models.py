@@ -274,3 +274,36 @@ class Setting(Base):
     __tablename__ = "settings"
     key = Column(String(50), primary_key=True)
     value = Column(String(200))
+
+
+# --- Web/portable-exe authentication ---------------------------------------
+class UserRole:
+    ADMIN = "admin"
+    ALL = (ADMIN,)
+
+
+# Tunables for the failed-login lockout policy.
+MAX_FAILED_ATTEMPTS = 5
+MIN_PASSWORD_LENGTH = 6
+
+
+class User(Base):
+    """Logins for the web dashboard and the portable .exe.
+
+    Both surfaces share this single identity store. On the web side it
+    underpins session cookies; the .exe (planned) exchanges username +
+    password for a server-issued session token.
+    """
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True)
+    username = Column(String(100), unique=True, nullable=False, index=True)
+    password_hash = Column(String(200), nullable=False)
+    full_name = Column(String(200))
+    role = Column(String(20), default=UserRole.ADMIN, nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    is_locked = Column(Boolean, default=False, nullable=False)
+    must_change_password = Column(Boolean, default=False, nullable=False)
+    failed_attempts = Column(Integer, default=0, nullable=False)
+    last_login_at = Column(DateTime)
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())

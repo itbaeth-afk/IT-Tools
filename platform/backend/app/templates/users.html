@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1><i class="bi bi-person-gear"></i> ผู้ใช้ระบบ (Users)</h1>
+  <div class="actions">
+    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newUserModal">
+      <i class="bi bi-person-plus"></i> เพิ่มผู้ใช้
+    </button>
+  </div>
+</div>
+
+<div class="table-wrap">
+  <table class="table align-middle mb-0">
+    <thead>
+      <tr>
+        <th>Username</th><th>ชื่อ-นามสกุล</th><th>บทบาท</th>
+        <th class="text-center">สถานะ</th>
+        <th class="text-center">ใช้งาน</th>
+        <th>ล็อกอินล่าสุด</th>
+        <th class="text-end" style="min-width: 240px">การกระทำ</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for u in users %}
+      <tr>
+        <td class="fw-semibold">{{ u.username }}</td>
+        <td>{{ u.full_name or '—' }}</td>
+        <td><span class="badge bg-primary">{{ u.role }}</span></td>
+        <td class="text-center">
+          {% if u.is_locked %}
+            <span class="badge bg-danger" title="ใส่รหัสผิดเกินกำหนด">
+              <i class="bi bi-lock-fill"></i> ถูกล็อก
+            </span>
+          {% elif u.must_change_password %}
+            <span class="badge bg-warning text-dark" title="ต้องเปลี่ยนรหัสผ่านครั้งแรก">
+              <i class="bi bi-key"></i> ต้องเปลี่ยนรหัส
+            </span>
+          {% else %}
+            <span class="badge bg-success">ปกติ</span>
+          {% endif %}
+          {% if u.failed_attempts and not u.is_locked %}
+            <small class="text-muted">({{ u.failed_attempts }}/5)</small>
+          {% endif %}
+        </td>
+        <td class="text-center">
+          {% if u.is_active %}
+            <span class="badge bg-success-subtle text-success">ใช้งานอยู่</span>
+          {% else %}
+            <span class="badge bg-secondary">ปิดอยู่</span>
+          {% endif %}
+        </td>
+        <td><small class="text-muted">{{ u.last_login_at.strftime('%Y-%m-%d %H:%M') if u.last_login_at else '—' }}</small></td>
+        <td class="text-end">
+          <div class="btn-group btn-group-sm">
+            <button class="btn btn-outline-warning" data-bs-toggle="modal"
+                    data-bs-target="#resetModal-{{ u.id }}" title="รีเซ็ตรหัสผ่าน">
+              <i class="bi bi-key"></i>
+            </button>
+            {% if u.is_locked %}
+            <form method="post" action="/users/{{ u.id }}/unlock" class="d-inline">
+              <button class="btn btn-outline-success" title="ปลดล็อก"><i class="bi bi-unlock"></i></button>
+            </form>
+            {% endif %}
+            <form method="post" action="/users/{{ u.id }}/toggle-active" class="d-inline">
+              <button class="btn btn-outline-secondary" title="{{ 'ปิดบัญชี' if u.is_active else 'เปิดบัญชี' }}">
+                <i class="bi {{ 'bi-toggle-on' if u.is_active else 'bi-toggle-off' }}"></i>
+              </button>
+            </form>
+            <form method="post" action="/users/{{ u.id }}/delete" class="d-inline"
+                  onsubmit="return confirm('ลบผู้ใช้ {{ u.username }}?')">
+              <button class="btn btn-outline-danger" title="ลบ"><i class="bi bi-trash"></i></button>
+            </form>
+          </div>
+        </td>
+      </tr>
+
+      <!-- Reset password modal per row -->
+      <div class="modal fade" id="resetModal-{{ u.id }}" tabindex="-1">
+        <div class="modal-dialog">
+          <div class="modal-content">
+            <form method="post" action="/users/{{ u.id }}/reset-password">
+              <div class="modal-header">
+                <h5 class="modal-title">รีเซ็ตรหัสผ่าน — {{ u.username }}</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+              </div>
+              <div class="modal-body">
+                <p class="text-muted small">
+                  ตั้งรหัสผ่านชั่วคราวให้ผู้ใช้ — เขาจะถูกบังคับให้เปลี่ยนตอน login ครั้งต่อไป
+                  และบัญชีจะถูก ปลดล็อก + รีเซ็ตตัวนับ failed attempts โดยอัตโนมัติ
+                </p>
+                <label class="form-label">รหัสผ่านใหม่ (อย่างน้อย {{ MIN_PASSWORD_LENGTH }} ตัว)</label>
+                <input class="form-control" type="text" name="new_password"
+                       minlength="{{ MIN_PASSWORD_LENGTH }}" required>
+                <small class="text-muted">แจ้งรหัสนี้กับผู้ใช้ปากเปล่า/ทาง Telegram ฯลฯ</small>
+              </div>
+              <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+                <button type="submit" class="btn btn-warning"><i class="bi bi-key"></i> รีเซ็ต</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<!-- New user modal -->
+<div class="modal fade" id="newUserModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <form method="post" action="/users/new">
+        <div class="modal-header">
+          <h5 class="modal-title">เพิ่มผู้ใช้ใหม่</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <label class="form-label">Username *</label>
+            <input class="form-control" name="username" required pattern="[A-Za-z0-9._-]+"
+                   title="A-Z a-z 0-9 . _ -">
+          </div>
+          <div class="mb-3">
+            <label class="form-label">ชื่อ-นามสกุล</label>
+            <input class="form-control" name="full_name">
+          </div>
+          <div class="mb-3">
+            <label class="form-label">บทบาท</label>
+            <select class="form-select" name="role">
+              <option value="admin">Admin (ผู้ดูแลระบบ)</option>
+            </select>
+            <small class="text-muted">บทบาทเพิ่มเติม (เช่น viewer) จะมีในเฟสถัดไป</small>
+          </div>
+          <div class="mb-3">
+            <label class="form-label">รหัสผ่านชั่วคราว (≥ {{ MIN_PASSWORD_LENGTH }} ตัว)</label>
+            <input class="form-control" type="text" name="password"
+                   minlength="{{ MIN_PASSWORD_LENGTH }}" required>
+            <small class="text-muted">ผู้ใช้จะถูกบังคับเปลี่ยนรหัสนี้ตอน login ครั้งแรก</small>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-primary"><i class="bi bi-person-plus"></i> เพิ่มผู้ใช้</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}
