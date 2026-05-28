@@ -78,7 +78,9 @@ function Test-ConfigValid {
     if (-not $Cfg.webAppUrl -or [string]::IsNullOrWhiteSpace($Cfg.webAppUrl)) { return $false }
     if ($Cfg.webAppUrl -match 'PASTE_YOUR') { return $false }
     if (-not $Cfg.token -or [string]::IsNullOrWhiteSpace($Cfg.token)) { return $false }
-    if ($Cfg.token -match '^CHANGE_ME') { return $false }
+    # Server validates the token itself (returns Unauthorized if wrong),
+    # so we no longer second-guess it client-side — any non-empty token
+    # is considered "configured".
     return $true
 }
 
@@ -224,7 +226,13 @@ function Show-SettingsDialog {
     $form.MinimizeBox = $false
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
-    $bgLocked = [System.Drawing.Color]::FromArgb(245, 245, 245)
+    # Locked-state styling. The default ReadOnly TextBox on Win11 keeps a
+    # white-ish background and full-strength text — visually indistinguishable
+    # from an editable field. We force a darker grey + dimmer text so the
+    # "not editable until you press Edit" state is obvious at a glance.
+    $bgLocked = [System.Drawing.Color]::FromArgb(220, 220, 220)
+    $fgLocked = [System.Drawing.Color]::FromArgb(100, 100, 100)
+    $fgEditable = [System.Drawing.SystemColors]::WindowText
 
     # --- API URL (TrueNAS backend) ---
     $lblUrl = New-Object System.Windows.Forms.Label
@@ -239,6 +247,7 @@ function Show-SettingsDialog {
     $tbUrl.Size = New-Object System.Drawing.Size(595, 22)
     $tbUrl.ReadOnly = $true
     $tbUrl.BackColor = $bgLocked
+    $tbUrl.ForeColor = $fgLocked
     $form.Controls.Add($tbUrl)
 
     # --- Token ---
@@ -255,6 +264,7 @@ function Show-SettingsDialog {
     $tbToken.Size = New-Object System.Drawing.Size(525, 22)
     $tbToken.ReadOnly = $true
     $tbToken.BackColor = $bgLocked
+    $tbToken.ForeColor = $fgLocked
     $form.Controls.Add($tbToken)
 
     $cbShow = New-Object System.Windows.Forms.CheckBox
@@ -281,6 +291,7 @@ function Show-SettingsDialog {
     $tbDomain.Size = New-Object System.Drawing.Size(595, 22)
     $tbDomain.ReadOnly = $true
     $tbDomain.BackColor = $bgLocked
+    $tbDomain.ForeColor = $fgLocked
     $form.Controls.Add($tbDomain)
 
     # --- Edit / Save / Test / Close ---
@@ -313,9 +324,12 @@ function Show-SettingsDialog {
         $tbUrl.ReadOnly = $false
         $tbToken.ReadOnly = $false
         $tbDomain.ReadOnly = $false
-        $tbUrl.BackColor = [System.Drawing.Color]::White
-        $tbToken.BackColor = [System.Drawing.Color]::White
+        $tbUrl.BackColor    = [System.Drawing.Color]::White
+        $tbToken.BackColor  = [System.Drawing.Color]::White
         $tbDomain.BackColor = [System.Drawing.Color]::White
+        $tbUrl.ForeColor    = $fgEditable
+        $tbToken.ForeColor  = $fgEditable
+        $tbDomain.ForeColor = $fgEditable
         $btnEdit.Enabled = $false
         $btnSave.Enabled = $true
         $tbUrl.Focus()
@@ -343,9 +357,12 @@ function Show-SettingsDialog {
         $tbUrl.ReadOnly = $true
         $tbToken.ReadOnly = $true
         $tbDomain.ReadOnly = $true
-        $tbUrl.BackColor = $bgLocked
-        $tbToken.BackColor = $bgLocked
+        $tbUrl.BackColor    = $bgLocked
+        $tbToken.BackColor  = $bgLocked
         $tbDomain.BackColor = $bgLocked
+        $tbUrl.ForeColor    = $fgLocked
+        $tbToken.ForeColor  = $fgLocked
+        $tbDomain.ForeColor = $fgLocked
         $btnEdit.Enabled = $true
         $btnSave.Enabled = $false
         $script:settingsChanged = $true
