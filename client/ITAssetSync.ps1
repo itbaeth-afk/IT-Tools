@@ -217,7 +217,7 @@ function Invoke-WebApp {
 function Show-SettingsDialog {
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'Settings'
-    $form.Size = New-Object System.Drawing.Size(640, 730)
+    $form.Size = New-Object System.Drawing.Size(640, 280)
     $form.StartPosition = 'CenterParent'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
@@ -226,9 +226,9 @@ function Show-SettingsDialog {
 
     $bgLocked = [System.Drawing.Color]::FromArgb(245, 245, 245)
 
-    # --- Web App URL ---
+    # --- API URL (TrueNAS backend) ---
     $lblUrl = New-Object System.Windows.Forms.Label
-    $lblUrl.Text = 'Web App URL  (https://script.google.com/macros/s/.../exec)'
+    $lblUrl.Text = 'API URL  (e.g. http://truenas-ip:8000/exec)'
     $lblUrl.Location = New-Object System.Drawing.Point(15, 15)
     $lblUrl.Size = New-Object System.Drawing.Size(580, 18)
     $form.Controls.Add($lblUrl)
@@ -243,7 +243,7 @@ function Show-SettingsDialog {
 
     # --- Token ---
     $lblTok = New-Object System.Windows.Forms.Label
-    $lblTok.Text = 'Secret Token  (must match SECRET_TOKEN in the Apps Script)'
+    $lblTok.Text = 'API Token  (ต้องตรงกับ API_TOKEN ใน .env ของ backend)'
     $lblTok.Location = New-Object System.Drawing.Point(15, 68)
     $lblTok.Size = New-Object System.Drawing.Size(450, 18)
     $form.Controls.Add($lblTok)
@@ -266,7 +266,7 @@ function Show-SettingsDialog {
 
     # --- Default Email Domain ---
     $lblDom = New-Object System.Windows.Forms.Label
-    $lblDom.Text = 'Default Email Domain  (e.g. baethai.com — auto-completes after typing @)'
+    $lblDom.Text = 'Default Email Domain  (e.g. baethai.com — เติมโดเมนอัตโนมัติเมื่อพิมพ์ @)'
     $lblDom.Location = New-Object System.Drawing.Point(15, 121)
     $lblDom.Size = New-Object System.Drawing.Size(580, 18)
     $form.Controls.Add($lblDom)
@@ -283,58 +283,29 @@ function Show-SettingsDialog {
     $tbDomain.BackColor = $bgLocked
     $form.Controls.Add($tbDomain)
 
-    # --- Apps Script code (read-only, copy to clipboard) ---
-    $lblCode = New-Object System.Windows.Forms.Label
-    $lblCode.Text = 'Google Apps Script code  (copy this into Extensions > Apps Script in your Google Sheet, then Deploy as Web App)'
-    $lblCode.Location = New-Object System.Drawing.Point(15, 178)
-    $lblCode.Size = New-Object System.Drawing.Size(595, 32)
-    $form.Controls.Add($lblCode)
-
-    $tbCode = New-Object System.Windows.Forms.TextBox
-    $tbCode.Multiline = $true
-    $tbCode.ScrollBars = 'Both'
-    $tbCode.WordWrap = $false
-    $tbCode.Font = New-Object System.Drawing.Font('Consolas', 8)
-    $tbCode.Text = $script:AppsScriptCode
-    $tbCode.Location = New-Object System.Drawing.Point(15, 215)
-    $tbCode.Size = New-Object System.Drawing.Size(595, 340)
-    $tbCode.ReadOnly = $true
-    $tbCode.BackColor = $bgLocked
-    $form.Controls.Add($tbCode)
-
-    $btnCopyCode = New-Object System.Windows.Forms.Button
-    $btnCopyCode.Text = 'Copy Apps Script'
-    $btnCopyCode.Location = New-Object System.Drawing.Point(15, 562)
-    $btnCopyCode.Size = New-Object System.Drawing.Size(130, 28)
-    $btnCopyCode.Add_Click({
-        [System.Windows.Forms.Clipboard]::SetText($script:AppsScriptCode)
-        $btnCopyCode.Text = 'Copied!'
-    })
-    $form.Controls.Add($btnCopyCode)
-
     # --- Edit / Save / Test / Close ---
     $btnEdit = New-Object System.Windows.Forms.Button
     $btnEdit.Text = 'Edit'
-    $btnEdit.Location = New-Object System.Drawing.Point(15, 640)
+    $btnEdit.Location = New-Object System.Drawing.Point(15, 190)
     $btnEdit.Size = New-Object System.Drawing.Size(90, 32)
     $form.Controls.Add($btnEdit)
 
     $btnSave = New-Object System.Windows.Forms.Button
     $btnSave.Text = 'Save'
-    $btnSave.Location = New-Object System.Drawing.Point(110, 640)
+    $btnSave.Location = New-Object System.Drawing.Point(110, 190)
     $btnSave.Size = New-Object System.Drawing.Size(90, 32)
     $btnSave.Enabled = $false
     $form.Controls.Add($btnSave)
 
     $btnTest = New-Object System.Windows.Forms.Button
     $btnTest.Text = 'Test Connection'
-    $btnTest.Location = New-Object System.Drawing.Point(210, 640)
+    $btnTest.Location = New-Object System.Drawing.Point(210, 190)
     $btnTest.Size = New-Object System.Drawing.Size(130, 32)
     $form.Controls.Add($btnTest)
 
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text = 'Close'
-    $btnClose.Location = New-Object System.Drawing.Point(520, 640)
+    $btnClose.Location = New-Object System.Drawing.Point(520, 190)
     $btnClose.Size = New-Object System.Drawing.Size(90, 32)
     $form.Controls.Add($btnClose)
 
@@ -355,15 +326,15 @@ function Show-SettingsDialog {
         $newTok = $tbToken.Text.Trim()
         $newDom = $tbDomain.Text.Trim().TrimStart('@')
         if ([string]::IsNullOrWhiteSpace($newUrl)) {
-            [System.Windows.Forms.MessageBox]::Show('Web App URL is required.', 'Validation', 'OK', 'Warning') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show('API URL is required.', 'Validation', 'OK', 'Warning') | Out-Null
             return
         }
         if ($newUrl -notmatch '^https?://') {
-            [System.Windows.Forms.MessageBox]::Show('URL must start with https://', 'Validation', 'OK', 'Warning') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show('URL ต้องขึ้นต้นด้วย http:// หรือ https://', 'Validation', 'OK', 'Warning') | Out-Null
             return
         }
         if ([string]::IsNullOrWhiteSpace($newTok)) {
-            [System.Windows.Forms.MessageBox]::Show('Secret Token is required.', 'Validation', 'OK', 'Warning') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show('API Token is required.', 'Validation', 'OK', 'Warning') | Out-Null
             return
         }
         $script:Config = [pscustomobject]@{ webAppUrl = $newUrl; token = $newTok; defaultEmailDomain = $newDom }
@@ -648,7 +619,7 @@ function Show-MainWindow {
     $btnSysSet.Add_Click({ Show-SystemSettingsDialog })
 
     $btnSubmit = New-Object System.Windows.Forms.Button
-    $btnSubmit.Text = 'Send to Google Sheet'
+    $btnSubmit.Text = 'Submit'
     $btnSubmit.Location = New-Object System.Drawing.Point(280, $script:y)
     $btnSubmit.Size = New-Object System.Drawing.Size(160, 38)
     $btnSubmit.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
@@ -799,7 +770,7 @@ function Show-MainWindow {
         } catch {
             [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
         }
-        $btnSubmit.Enabled = $true; $btnSubmit.Text = 'Send to Google Sheet'
+        $btnSubmit.Enabled = $true; $btnSubmit.Text = 'Submit'
     })
 
     $btnClose.Add_Click({ $form.Close() })
