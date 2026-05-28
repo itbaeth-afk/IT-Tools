@@ -14,21 +14,75 @@
 
 <div class="row g-3">
   <div class="col-12 col-lg-7">
+    {# === ผู้ใช้ปัจจุบัน === #}
     <div class="card mb-3">
       <div class="card-body">
-        <h5 class="card-title">ข้อมูลหลัก</h5>
+        <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
+          <h5 class="card-title mb-0"><i class="bi bi-person-circle"></i> ผู้ใช้ปัจจุบัน</h5>
+          {% if asset.employee %}
+          <a href="/settings?tab=employees" class="small text-decoration-none">
+            <i class="bi bi-pencil-square"></i> แก้ที่ tab พนักงาน
+          </a>
+          {% endif %}
+        </div>
+        {% if asset.employee %}
+          <div class="kv">
+            <div class="k">ชื่อ</div><div class="v fw-semibold">{{ asset.employee.name }}</div>
+            <div class="k">แผนก / สาขา</div><div class="v">
+              {{ asset.employee.department or '—' }}
+              {% if asset.employee.branch %} / {{ asset.employee.branch }}{% endif %}
+            </div>
+            <div class="k">อีเมล / โทร</div><div class="v">
+              {{ asset.employee.email or '—' }}
+              {% if asset.employee.phone %} · {{ asset.employee.phone }}{% endif %}
+            </div>
+            <div class="k">Telegram</div><div class="v">
+              {% if asset.employee.telegram_chat_id %}
+                <i class="bi bi-check-circle-fill text-success"></i> ผูกแล้ว
+                <code class="small text-muted">{{ asset.employee.telegram_chat_id }}</code>
+              {% else %}
+                <span class="text-muted">ยังไม่ได้ผูก</span>
+              {% endif %}
+            </div>
+          </div>
+          <div class="mt-3 d-flex gap-2 flex-wrap">
+            <button class="btn btn-outline-warning" data-bs-toggle="modal" data-bs-target="#releaseModal">
+              <i class="bi bi-unlock"></i> ปลดออกจากผู้ใช้
+            </button>
+            <button class="btn btn-outline-primary" data-bs-toggle="modal" data-bs-target="#transferModal">
+              <i class="bi bi-arrow-left-right"></i> ย้ายเครื่อง
+            </button>
+          </div>
+        {% else %}
+          <div class="text-center py-4">
+            <i class="bi bi-inbox" style="font-size: 2.5rem; color: #94a3b8"></i>
+            <p class="mb-1 mt-2 text-muted">อุปกรณ์อยู่ในสต็อก ยังไม่ได้มอบหมาย</p>
+            <small class="text-muted">รันโปรแกรมดึงข้อมูลที่เครื่องของ user ใหม่ <br>
+              หรือกด "มอบหมาย" ด้านล่างเพื่อผูกกับพนักงานที่มีอยู่</small>
+            <div class="mt-3">
+              <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#transferModal">
+                <i class="bi bi-person-plus"></i> มอบหมายให้พนักงาน
+              </button>
+            </div>
+          </div>
+        {% endif %}
+      </div>
+    </div>
+
+    {# === ข้อมูลอุปกรณ์ === #}
+    <div class="card mb-3">
+      <div class="card-body">
+        <h5 class="card-title">ข้อมูลอุปกรณ์</h5>
         <div class="kv">
           <div class="k">Device Code</div><div class="v">{{ asset.device_code or '—' }}</div>
           <div class="k">Serial Number</div><div class="v"><code>{{ asset.serial_number or '—' }}</code></div>
           <div class="k">PC Name</div><div class="v">{{ asset.pc_name or '—' }}</div>
-          <div class="k">ผู้ใช้</div><div class="v">{{ asset.assigned_user or '—' }}</div>
-          <div class="k">แผนก / สาขา</div><div class="v">{{ asset.department or '—' }} / {{ asset.branch or '—' }}</div>
-          <div class="k">อีเมล / โทร</div><div class="v">{{ asset.email or '—' }} {% if asset.phone %} · {{ asset.phone }}{% endif %}</div>
           <div class="k">Brand / Model</div><div class="v">{{ asset.brand or '—' }} {{ asset.model or '' }}</div>
         </div>
       </div>
     </div>
 
+    {# === สเปก === #}
     <div class="card mb-3">
       <div class="card-body">
         <h5 class="card-title">สเปก</h5>
@@ -52,6 +106,7 @@
   </div>
 
   <div class="col-12 col-lg-5">
+    {# === การดูแล === #}
     <div class="card mb-3">
       <div class="card-body">
         <h5 class="card-title">การดูแล</h5>
@@ -68,6 +123,7 @@
       </div>
     </div>
 
+    {# === ประวัติการใช้งาน === #}
     <div class="card mb-3">
       <div class="card-body">
         <h5 class="card-title"><i class="bi bi-clock-history"></i> ประวัติการใช้งาน</h5>
@@ -85,6 +141,7 @@
               <span class="badge bg-secondary">{{ h.type }}</span>
               <span>{{ h.summary }}</span>
             </div>
+            {% if h.note %}<div class="small text-muted fst-italic">หมายเหตุ: {{ h.note }}</div>{% endif %}
             <small>
               {{ h.actor or 'system' }} ·
               {{ h.created_at.strftime('%Y-%m-%d %H:%M') if h.created_at else '' }}
@@ -98,6 +155,7 @@
       </div>
     </div>
 
+    {# === ใบงาน === #}
     <div class="card mb-3">
       <div class="card-body">
         <h5 class="card-title">ใบงานที่เกี่ยวข้อง</h5>
@@ -121,6 +179,79 @@
           onsubmit="return confirm('ลบอุปกรณ์นี้?')">
       <button class="btn btn-outline-danger w-100"><i class="bi bi-trash"></i> ลบอุปกรณ์</button>
     </form>
+  </div>
+</div>
+
+{# === Release modal === #}
+<div class="modal fade" id="releaseModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <form method="post" action="/assets/{{ asset.id }}/release">
+        <div class="modal-header">
+          <h5 class="modal-title">ปลดออกจากผู้ใช้</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <p class="small text-muted">
+            จะตั้งสถานะอุปกรณ์เป็น <strong>Available</strong> (ว่าง) และเอาออกจาก
+            {% if asset.employee %}<strong>{{ asset.employee.name }}</strong>{% endif %} —
+            จากนั้นรันโปรแกรมดึงข้อมูลกับ user คนใหม่ก็จะผูกอัตโนมัติ
+          </p>
+          <label class="form-label">หมายเหตุ (เหตุผลที่ปลด)</label>
+          <textarea class="form-control" name="note" rows="3"
+                    placeholder="เช่น พนักงานลาออก, ย้ายแผนก, เปลี่ยนเครื่องให้ใหม่"></textarea>
+          <small class="text-muted">หมายเหตุนี้จะถูกบันทึกใน "ประวัติการใช้งาน" ของอุปกรณ์</small>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-warning"><i class="bi bi-unlock"></i> ปลดออก</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+{# === Transfer modal === #}
+<div class="modal fade" id="transferModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <form method="post" action="/assets/{{ asset.id }}/transfer">
+        <div class="modal-header">
+          <h5 class="modal-title">
+            {% if asset.employee %}ย้ายเครื่อง{% else %}มอบหมายอุปกรณ์{% endif %}
+          </h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          {% if asset.employee %}
+          <p class="small text-muted">
+            ปัจจุบัน: <strong>{{ asset.employee.name }}</strong> ({{ asset.employee.department or '—' }})
+          </p>
+          {% endif %}
+          <label class="form-label">เลือกพนักงานปลายทาง *</label>
+          <select class="form-select" name="employee_id" required>
+            <option value="">-- เลือกพนักงาน --</option>
+            {% for e in employees %}
+              {% if not asset.employee or e.id != asset.employee.id %}
+              <option value="{{ e.id }}">
+                {{ e.name }}{% if e.department %} · {{ e.department }}{% endif %}
+              </option>
+              {% endif %}
+            {% endfor %}
+          </select>
+          <small class="text-muted">
+            ถ้าไม่มีในรายการ → ไปที่ <a href="/settings?tab=employees">Settings → พนักงาน</a> เพิ่มก่อน
+          </small>
+          <label class="form-label mt-3">หมายเหตุ (ไม่บังคับ)</label>
+          <textarea class="form-control" name="note" rows="2"
+                    placeholder="เช่น เปลี่ยนแผนก, เครื่องเก่าพัง"></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-primary"><i class="bi bi-arrow-left-right"></i> ย้าย</button>
+        </div>
+      </form>
+    </div>
   </div>
 </div>
 {% endblock %}

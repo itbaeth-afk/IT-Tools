@@ -103,42 +103,63 @@ def gen_ticket_code(db: Session, prefix: str = "RT") -> str:
 
 
 # --- Asset audit log helpers -----------------------------------------------
-# Fields whose changes are worth recording in AssetHistory.
-_AUDITED_FIELDS = ("assigned_user", "department", "status", "antivirus_expiry", "antivirus")
+# Fields whose changes are worth recording in AssetHistory. Person info
+# (name / department / email / phone) is no longer on Asset itself; it lives
+# on the linked Employee row. We only need to track when employee_id flips
+# (i.e. who currently holds the device).
+_AUDITED_FIELDS = ("employee_id", "status", "antivirus_expiry", "antivirus")
 
 
 def asset_snapshot(asset) -> dict:
-    """Capture the fields we audit on an Asset, *before* changes are applied,
-    so log_asset_changes() can diff them afterwards."""
+    """Capture the audited fields *before* changes are applied so that
+    log_asset_changes() can diff them afterwards."""
     return {f: getattr(asset, f) for f in _AUDITED_FIELDS}
 
 
-def log_asset_changes(db: Session, asset, before: dict | None, actor: str) -> None:
+def _employee_name(db: Session, employee_id) -> str | None:
+    if not employee_id:
+        return None
+    from .models import Employee   # local import to avoid cycle
+    e = db.get(Employee, employee_id)
+    return (e.name if e else None)
+
+
+def log_asset_changes(
+    db: Session,
+    asset,
+    before: dict | None,
+    actor: str,
+    *,
+    extra_note: str | None = None,
+) -> None:
     """Append AssetHistory rows for noteworthy changes. Caller commits.
 
-    `before=None` means this is a fresh asset; we log one CREATED row
-    plus an initial ASSIGNMENT if assigned_user is already set.
-    Otherwise we diff each audited field and emit one row per real
-    change.
+    `before=None` means this is a fresh asset; we log one CREATED row plus
+    an initial ASSIGNMENT if employee_id is already set. Otherwise we diff
+    each audited field and emit one row per real change.
 
-    AV renewals are special: we only count it as a renewal when the
-    expiry moves *forward* (or is set for the first time), and we bump
+    AV renewals are special: we only count it as a renewal when expiry
+    moves *forward* (or is set for the first time), and we bump
     `asset.antivirus_renewal_count` so the asset detail page can show
-    "ต่ออายุไปแล้ว N ครั้ง" without re-counting AssetHistory each
-    request.
+    "ต่ออายุไปแล้ว N ครั้ง" without re-counting AssetHistory each request.
+
+    `extra_note` (optional) gets attached to the assignment event when
+    set -- used by the "Release" button so IT can record the reason for
+    handing the device back.
     """
     from .models import AssetEventType, AssetHistory  # local import
 
-    def add(type_, summary):
+    def add(type_, summary, note=None):
         db.add(AssetHistory(asset_id=asset.id, type=type_,
-                            summary=summary, actor=actor))
+                            summary=summary, note=note, actor=actor))
 
     if before is None:
         label = asset.pc_name or asset.serial_number or asset.device_code or f"#{asset.id}"
         add(AssetEventType.CREATED, f"สร้างอุปกรณ์: {label}")
-        if asset.assigned_user:
-            add(AssetEventType.ASSIGNMENT,
-                f"มอบหมาย: (ว่าง) → {asset.assigned_user}")
+        if asset.employee_id:
+            name = _employee_name(db, asset.employee_id) or f"#{asset.employee_id}"
+            add(AssetEventType.ASSIGNMENT, f"มอบหมาย: (ว่าง) → {name}",
+                note=extra_note)
         if asset.antivirus_expiry:
             asset.antivirus_renewal_count = (asset.antivirus_renewal_count or 0) + 1
             add(AssetEventType.AV_RENEWAL,
@@ -146,19 +167,20 @@ def log_asset_changes(db: Session, asset, before: dict | None, actor: str) -> No
                 f"(ครั้งที่ {asset.antivirus_renewal_count})")
         return
 
-    # assigned_user
-    old_u = before.get("assigned_user") or ""
-    new_u = asset.assigned_user or ""
-    if old_u != new_u:
-        add(AssetEventType.ASSIGNMENT,
-            f"มอบหมาย: {old_u or '(ว่าง)'} → {new_u or '(ว่าง)'}")
+    # employee_id -- assignment / release / transfer
+    old_eid = before.get("employee_id")
+    new_eid = asset.employee_id
+    if old_eid != new_eid:
+        old_name = _employee_name(db, old_eid) or "(ว่าง)"
+        new_name = _employee_name(db, new_eid) or "(ว่าง)"
+        add(AssetEventType.ASSIGNMENT, f"มอบหมาย: {old_name} → {new_name}",
+            note=extra_note)
 
     # status
     old_s = before.get("status") or ""
     new_s = asset.status or ""
     if old_s != new_s:
-        add(AssetEventType.STATUS_CHANGE,
-            f"สถานะ: {old_s or '?'} → {new_s or '?'}")
+        add(AssetEventType.STATUS_CHANGE, f"สถานะ: {old_s or '?'} → {new_s or '?'}")
 
     # antivirus_expiry — count as renewal only when expiry moves forward
     old_av = before.get("antivirus_expiry")

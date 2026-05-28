@@ -40,7 +40,7 @@
           {% for a in assets %}
           <option value="{{ a.id }}">
             {{ a.device_code or a.pc_name or a.serial_number or ('#%d' % a.id) }}
-            {% if a.assigned_user %} · {{ a.assigned_user }}{% endif %}
+            {% if a.employee %} · {{ a.employee.name }}{% endif %}
           </option>
           {% endfor %}
         </select>

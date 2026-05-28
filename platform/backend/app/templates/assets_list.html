@@ -91,8 +91,12 @@
             <span class="badge bg-type-{{ asset.asset_type or 'Other' }}">{{ asset.asset_type or '-' }}</span>
           </td>
           <td>
-            <div>{{ asset.assigned_user or '—' }}</div>
-            <small class="text-muted">{{ asset.department or '' }}</small>
+            {% if asset.employee %}
+              <div>{{ asset.employee.name }}</div>
+              <small class="text-muted">{{ asset.employee.department or '' }}</small>
+            {% else %}
+              <span class="text-muted">— ว่าง —</span>
+            {% endif %}
           </td>
           <td class="d-none d-lg-table-cell">
             <small>{{ asset.cpu or '—' }}</small>

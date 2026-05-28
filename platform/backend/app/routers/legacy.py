@@ -14,21 +14,18 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..database import get_db
-from ..models import Antivirus, Asset, AssetStatus, AssetType, Department
+from ..models import Antivirus, Asset, AssetStatus, AssetType, Department, Employee
 from ..util import asset_snapshot, log_asset_changes, parse_date, parse_dt, parse_storage
 
 router = APIRouter()
 settings = get_settings()
 
-# Map the collector's JSON keys to Asset attributes. (Some collector fields
-# fan out into multiple model columns -- handled below.)
+# Asset-level fields the collector sends. Person-level fields (User /
+# Department / Email / Phone) are *not* in this map -- they go through
+# _resolve_employee() and become Asset.employee_id instead.
 FIELD_MAP = {
     "SerialNumber": "serial_number",
     "PCName": "pc_name",
-    "User": "assigned_user",
-    "Department": "department",
-    "Email": "email",
-    "Phone": "phone",
     "Mainboard": "mainboard",
     "BIOSVersion": "bios_version",
     "CPU": "cpu",
@@ -46,6 +43,45 @@ FIELD_MAP = {
 }
 
 
+def _resolve_employee(db: Session, data: dict) -> Employee | None:
+    """Find an existing Employee that matches the collector's user info,
+    or create a fresh row. Match order:
+
+      1. by email (case-insensitive) — most reliable identifier
+      2. by name + department (case-insensitive)
+      3. otherwise insert a new row with whatever was supplied
+
+    Returns None when the collector didn't supply a user name (manual
+    PCs in a stockroom, for example -- the Asset will be left
+    unassigned).
+    """
+    name = (data.get("User") or "").strip()
+    if not name:
+        return None
+    email = (data.get("Email") or "").strip() or None
+    department = (data.get("Department") or "").strip() or None
+    phone = (data.get("Phone") or "").strip() or None
+
+    if email:
+        e = (db.query(Employee)
+             .filter(func.lower(Employee.email) == email.lower())
+             .first())
+        if e:
+            return e
+
+    q = db.query(Employee).filter(func.lower(Employee.name) == name.lower())
+    if department:
+        q = q.filter(func.lower(Employee.department) == department.lower())
+    e = q.first()
+    if e:
+        return e
+
+    e = Employee(name=name, email=email, department=department, phone=phone)
+    db.add(e)
+    db.flush()  # populate e.id
+    return e
+
+
 def _fmt(v):
     if isinstance(v, datetime):
         return v.strftime("%Y-%m-%d %H:%M:%S")
@@ -55,14 +91,20 @@ def _fmt(v):
 
 
 def _asset_to_legacy_dict(a: Asset) -> dict:
-    """Render an Asset back in the JSON shape the collector expects."""
+    """Render an Asset back in the JSON shape the collector expects.
+
+    User-side fields are pulled from the linked Employee row when present,
+    so the collector still sees the same User/Email/Phone/Department keys
+    it always has.
+    """
+    emp = a.employee
     return {
         "SerialNumber": _fmt(a.serial_number),
         "PCName": _fmt(a.pc_name),
-        "User": _fmt(a.assigned_user),
-        "Department": _fmt(a.department),
-        "Email": _fmt(a.email),
-        "Phone": _fmt(a.phone),
+        "User":     _fmt(emp.name if emp else ""),
+        "Department": _fmt(emp.department if emp else ""),
+        "Email":    _fmt(emp.email if emp else ""),
+        "Phone":    _fmt(emp.phone if emp else ""),
         "Mainboard": _fmt(a.mainboard),
         "BIOSVersion": _fmt(a.bios_version),
         "CPU": _fmt(a.cpu),
@@ -91,10 +133,12 @@ async def _read_params(request: Request) -> dict:
 def _get_options(db: Session) -> dict:
     depts = [d.name for d in db.query(Department).order_by(Department.name).all()]
     avs = [a.name for a in db.query(Antivirus).order_by(Antivirus.name).all()]
+    # The collector autocompletes Email from values we've seen before; pull
+    # from Employee.email now that asset rows no longer carry user info.
     emails = [
         row[0] for row in
-        db.query(Asset.email)
-        .filter(Asset.email.isnot(None), Asset.email != "")
+        db.query(Employee.email)
+        .filter(Employee.email.isnot(None), Employee.email != "")
         .distinct()
         .all()
     ]
@@ -129,6 +173,7 @@ def _submit(db: Session, data) -> dict:
     else:
         before = asset_snapshot(a)
 
+    # Asset-level hardware/OS/AV fields come from FIELD_MAP.
     for jkey, attr in FIELD_MAP.items():
         if jkey not in data:
             continue
@@ -140,6 +185,12 @@ def _submit(db: Session, data) -> dict:
         elif attr == "last_sync":
             val = parse_dt(val)
         setattr(a, attr, val)
+
+    # Resolve / create the Employee that owns this device, then point the
+    # asset at them. Person-level columns no longer live on Asset.
+    employee = _resolve_employee(db, data)
+    if employee is not None:
+        a.employee_id = employee.id
 
     # Derive storage_type / storage_capacity from the raw "Storage" string
     # when the inventory fields are empty (so the FIX-2025 view stays tidy).

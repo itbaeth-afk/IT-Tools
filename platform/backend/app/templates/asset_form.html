@@ -39,37 +39,32 @@
         <label class="form-label">Device Code</label>
         <input class="form-control" name="device_code" value="{{ a.device_code or '' if a else '' }}">
       </div>
-      <div class="col-md-3">
-        <label class="form-label">Branch</label>
-        <input class="form-control" name="branch" value="{{ a.branch or '' if a else '' }}" placeholder="Fac.1 / Fac.2">
-      </div>
     </div>
   </div>
 </div>
 
 <div class="card mb-3">
   <div class="card-body">
-    <h6 class="card-title">ผู้ใช้</h6>
+    <h6 class="card-title">ผู้ใช้ปัจจุบัน</h6>
+    <p class="small text-muted">
+      ข้อมูลชื่อ/แผนก/อีเมล/โทร อยู่ที่ตาราง <strong>พนักงาน</strong>
+      (Settings → tab พนักงาน) — ที่นี่เลือกแค่ว่าจะผูกอุปกรณ์กับใคร
+    </p>
     <div class="row g-3">
-      <div class="col-md-4">
-        <label class="form-label">Assigned User</label>
-        <input class="form-control" name="assigned_user" value="{{ a.assigned_user or '' if a else '' }}">
-      </div>
-      <div class="col-md-4">
-        <label class="form-label">Department</label>
-        <input class="form-control" name="department" value="{{ a.department or '' if a else '' }}">
+      <div class="col-md-8">
+        <label class="form-label">พนักงาน</label>
+        <select class="form-select" name="employee_id">
+          <option value="">-- ว่าง / ไม่ผูกกับใคร --</option>
+          {% for e in employees %}
+          <option value="{{ e.id }}" {% if a and a.employee_id == e.id %}selected{% endif %}>
+            {{ e.name }}{% if e.department %} · {{ e.department }}{% endif %}
+          </option>
+          {% endfor %}
+        </select>
       </div>
       <div class="col-md-4">
         <label class="form-label">PC Name</label>
         <input class="form-control" name="pc_name" value="{{ a.pc_name or '' if a else '' }}">
-      </div>
-      <div class="col-md-6">
-        <label class="form-label">Email</label>
-        <input class="form-control" name="email" value="{{ a.email or '' if a else '' }}">
-      </div>
-      <div class="col-md-6">
-        <label class="form-label">Phone</label>
-        <input class="form-control" name="phone" value="{{ a.phone or '' if a else '' }}">
       </div>
     </div>
   </div>

@@ -146,20 +146,19 @@ class Asset(Base):
 
     PCs are auto-populated by the PowerShell collector (keyed on serial_number);
     other equipment is added/edited in the dashboard (keyed on device_code).
-    Column set mirrors the FIX-2025 "IT Assets" sheet.
+
+    Person-level data (name / email / phone / department / branch) used to
+    live as denormalised strings on each row. They now live on the linked
+    `Employee` row -- one person, many devices, one place to edit.
     """
     __tablename__ = "assets"
     id = Column(Integer, primary_key=True)
 
-    # --- inventory / management fields (from the sheet) ---
+    # --- inventory / management fields ---
     status = Column(String(20), default=AssetStatus.ACTIVE)
     asset_type = Column(String(30), default=AssetType.PC)
     device_code = Column(String(100), unique=True)      # asset tag e.g. AC1_001
-    assigned_user = Column(String(200))
-    department = Column(String(200))
-    branch = Column(String(50))                          # Fac.1 / Fac.2
-    email = Column(String(200))
-    phone = Column(String(100))
+    employee_id = Column(Integer, ForeignKey("employees.id"))  # NULL = unassigned/Available
     brand = Column(String(200))
     model = Column(String(200))
     serial_number = Column(String(200), index=True)      # collector upsert key
@@ -195,7 +194,7 @@ class Asset(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
     tickets = relationship("Ticket", back_populates="asset")
-    reporters = relationship("Reporter", back_populates="asset")
+    employee = relationship("Employee", back_populates="assets")
     history = relationship(
         "AssetHistory",
         back_populates="asset",
@@ -275,26 +274,37 @@ class ConsumableIssue(Base):
 # now live on User; assignments reference users.id directly.
 
 
-class Reporter(Base):
-    """An employee registered through the Telegram bot.
+class Employee(Base):
+    """End-user of an IT asset and submitter of repair tickets.
 
-    Registration is mandatory before submitting a repair ticket: it links a
-    Telegram chat to a known asset so the bot can auto-fill the device's
-    Brand/Model/Serial on the ticket.
+    Single source of truth for person-level data. The PowerShell collector
+    creates/matches rows here when it submits, and the Telegram bot
+    (Phase 3) sets telegram_chat_id on /start. One Employee can own many
+    Assets; one Asset is owned by zero or one Employee.
     """
-    __tablename__ = "reporters"
+    __tablename__ = "employees"
     id = Column(Integer, primary_key=True)
-    telegram_chat_id = Column(String(50), unique=True, nullable=False)
-    name = Column(String(200))
-    department = Column(String(200))
-    branch = Column(String(50))
-    email = Column(String(200))
+    name = Column(String(200), nullable=False, index=True)
+    department = Column(String(200), index=True)
+    branch = Column(String(50))                          # Fac.1 / Fac.2 / ...
+    email = Column(String(200), unique=True, index=True) # primary lookup key
     phone = Column(String(100))
-    asset_id = Column(Integer, ForeignKey("assets.id"))  # registered device
-    is_active = Column(Boolean, default=True)
-    registered_at = Column(DateTime, server_default=func.now())
+    telegram_chat_id = Column(String(50), unique=True)   # set by bot /start
+    is_active = Column(Boolean, default=True, nullable=False)
+    note = Column(Text)
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
-    asset = relationship("Asset", back_populates="reporters")
+    assets = relationship("Asset", back_populates="employee")
+
+
+class Branch(Base):
+    """Office branches / sites (e.g., Fac.1, Fac.2). Admins manage the
+    list from Settings → ตัวเลือก."""
+    __tablename__ = "branches"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(50), unique=True, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
 
 
 class Ticket(Base):
@@ -303,11 +313,13 @@ class Ticket(Base):
     id = Column(Integer, primary_key=True)
     code = Column(String(30), unique=True, nullable=False)
     asset_id = Column(Integer, ForeignKey("assets.id"))
+    employee_id = Column(Integer, ForeignKey("employees.id"))  # who reported it
 
-    # reporter side of the form
+    # snapshot of reporter info at the time the ticket was filed (denormalised
+    # so the ticket still reads naturally even if the employee row later
+    # changes name / department)
     reporter_name = Column(String(200))
     reporter_contact = Column(String(200))
-    reporter_telegram_id = Column(String(50))
     department = Column(String(200))
     branch = Column(String(50))
     category = Column(String(20), default=TicketCategory.OTHER)

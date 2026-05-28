@@ -20,17 +20,20 @@ from ..config import get_settings
 from ..database import get_db
 from ..models import (
     MIN_PASSWORD_LENGTH,
+    Antivirus,
     AssignmentMode,
     Asset,
     AssetHistory,
     AssetStatus,
     AssetType,
+    Branch,
     Consumable,
     ConsumableCategory,
     ConsumableIssue,
+    Department,
+    Employee,
     EventType,
     Priority,
-    Reporter,
     Role,
     Setting,
     Ticket,
@@ -745,10 +748,13 @@ def assets_list(
         query = query.filter(Asset.asset_type == type)
     if status:
         query = query.filter(Asset.status == status)
-    if department:
-        query = query.filter(Asset.department == department)
-    if branch:
-        query = query.filter(Asset.branch == branch)
+    if department or branch:
+        # Department / branch live on Employee now, so we need a join.
+        query = query.join(Employee, Asset.employee_id == Employee.id)
+        if department:
+            query = query.filter(Employee.department == department)
+        if branch:
+            query = query.filter(Employee.branch == branch)
     if av == "warn":
         query = query.filter(
             Asset.antivirus_expiry.isnot(None),
@@ -767,11 +773,12 @@ def assets_list(
         )
     if q:
         like = f"%{q}%"
-        query = query.filter(
+        # outer-join Employee for the name search
+        query = query.outerjoin(Employee, Asset.employee_id == Employee.id).filter(
             or_(
                 Asset.device_code.ilike(like),
                 Asset.serial_number.ilike(like),
-                Asset.assigned_user.ilike(like),
+                Employee.name.ilike(like),
                 Asset.pc_name.ilike(like),
                 Asset.brand.ilike(like),
                 Asset.model.ilike(like),
@@ -779,8 +786,8 @@ def assets_list(
         )
 
     rows = query.order_by(Asset.asset_type, Asset.device_code, Asset.id).all()
-    departments = [r[0] for r in db.query(Asset.department).distinct().all() if r[0]]
-    branches = [r[0] for r in db.query(Asset.branch).distinct().all() if r[0]]
+    departments = [d.name for d in db.query(Department).order_by(Department.name).all()]
+    branches = [b.name for b in db.query(Branch).order_by(Branch.name).all()]
     return templates.TemplateResponse(
         "assets_list.html",
         ctx(request, rows=rows, departments=departments, branches=branches,
@@ -789,10 +796,19 @@ def assets_list(
     )
 
 
+def _employees_for_picker(db: Session):
+    return (db.query(Employee)
+            .filter(Employee.is_active.is_(True))
+            .order_by(Employee.name).all())
+
+
 @router.get("/assets/new", response_class=HTMLResponse)
-def asset_new_form(request: Request):
-    return templates.TemplateResponse("asset_form.html",
-                                      ctx(request, asset=None, mode="new"))
+def asset_new_form(request: Request, db: Session = Depends(get_db)):
+    return templates.TemplateResponse(
+        "asset_form.html",
+        ctx(request, asset=None, mode="new",
+            employees=_employees_for_picker(db)),
+    )
 
 
 @router.get("/assets/{asset_id}", response_class=HTMLResponse)
@@ -806,8 +822,11 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
         .order_by(AssetHistory.created_at.desc())
         .all()
     )
-    return templates.TemplateResponse("asset_detail.html",
-                                      ctx(request, asset=asset, history=history))
+    return templates.TemplateResponse(
+        "asset_detail.html",
+        ctx(request, asset=asset, history=history,
+            employees=_employees_for_picker(db)),
+    )
 
 
 @router.get("/assets/{asset_id}/edit", response_class=HTMLResponse)
@@ -815,16 +834,20 @@ def asset_edit_form(asset_id: int, request: Request, db: Session = Depends(get_d
     asset = db.get(Asset, asset_id)
     if not asset:
         return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
-    return templates.TemplateResponse("asset_form.html",
-                                      ctx(request, asset=asset, mode="edit"))
+    return templates.TemplateResponse(
+        "asset_form.html",
+        ctx(request, asset=asset, mode="edit",
+            employees=_employees_for_picker(db)),
+    )
 
 
-# Field names accepted from the asset form; bool conversion handled inline.
+# Field names accepted from the asset form. Person-level fields are now on
+# Employee and handled via /assets/{id}/release|/transfer instead of edited
+# inline on the asset row.
 _ASSET_TEXT_FIELDS = (
-    "status", "asset_type", "device_code", "assigned_user", "department",
-    "branch", "email", "phone", "brand", "model", "serial_number", "cpu",
-    "cpu_gen", "ram", "storage_type", "storage_capacity", "os", "antivirus",
-    "remote_id", "supplier", "pc_name",
+    "status", "asset_type", "device_code", "brand", "model", "serial_number",
+    "cpu", "cpu_gen", "ram", "storage_type", "storage_capacity", "os",
+    "antivirus", "remote_id", "supplier", "pc_name",
 )
 _ASSET_DATE_FIELDS = ("antivirus_expiry", "purchase_date", "warranty_expiry")
 
@@ -837,6 +860,9 @@ def _apply_asset_form(asset: Asset, form: dict) -> None:
         setattr(asset, k, parse_date(form.get(k)))
     cnt = form.get("antivirus_count")
     asset.antivirus_count = int(cnt) if cnt and str(cnt).isdigit() else None
+    # Employee picker is an optional separate field
+    eid = form.get("employee_id")
+    asset.employee_id = int(eid) if eid and str(eid).isdigit() else None
 
 
 @router.post("/assets/new")
@@ -845,7 +871,7 @@ async def asset_new_submit(request: Request, db: Session = Depends(get_db)):
     asset = Asset()
     _apply_asset_form(asset, form)
     if not asset.status:
-        asset.status = AssetStatus.ACTIVE if asset.assigned_user else AssetStatus.AVAILABLE
+        asset.status = AssetStatus.ACTIVE if asset.employee_id else AssetStatus.AVAILABLE
     if not asset.asset_type:
         asset.asset_type = AssetType.OTHER
     db.add(asset)
@@ -871,6 +897,47 @@ async def asset_edit_submit(asset_id: int, request: Request,
     db.commit()
     return RedirectResponse(f"/assets/{asset_id}?msg=บันทึกแล้ว&kind=success",
                             status_code=303)
+
+
+@router.post("/assets/{asset_id}/release")
+def asset_release(asset_id: int, request: Request, db: Session = Depends(get_db),
+                  note: str = Form("")):
+    """Hand the device back to stock. Clears the employee link, flips status
+    to Available, logs the reason into AssetHistory."""
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        return flash("/assets", "ไม่พบอุปกรณ์", "danger")
+    if not asset.employee_id:
+        return flash(f"/assets/{asset_id}", "อุปกรณ์นี้ยังไม่ได้ผูกกับใครอยู่แล้ว", "warning")
+    before = asset_snapshot(asset)
+    asset.employee_id = None
+    asset.status = AssetStatus.AVAILABLE
+    log_asset_changes(db, asset, before,
+                      actor=request.session.get("user", "web"),
+                      extra_note=note.strip() or None)
+    db.commit()
+    return flash(f"/assets/{asset_id}", "ปลดอุปกรณ์ออกจากผู้ใช้แล้ว — สถานะเป็น Available")
+
+
+@router.post("/assets/{asset_id}/transfer")
+def asset_transfer(asset_id: int, request: Request, db: Session = Depends(get_db),
+                   employee_id: int = Form(...), note: str = Form("")):
+    """Hand the device to a different (existing) employee."""
+    asset = db.get(Asset, asset_id)
+    target = db.get(Employee, employee_id)
+    if not asset or not target:
+        return flash("/assets", "ไม่พบอุปกรณ์หรือพนักงาน", "danger")
+    if asset.employee_id == target.id:
+        return flash(f"/assets/{asset_id}", "อุปกรณ์ผูกกับคนนี้อยู่แล้ว", "warning")
+    before = asset_snapshot(asset)
+    asset.employee_id = target.id
+    if asset.status == AssetStatus.AVAILABLE:
+        asset.status = AssetStatus.ACTIVE
+    log_asset_changes(db, asset, before,
+                      actor=request.session.get("user", "web"),
+                      extra_note=note.strip() or None)
+    db.commit()
+    return flash(f"/assets/{asset_id}", f"ย้ายอุปกรณ์ให้ {target.name} แล้ว")
 
 
 @router.post("/assets/{asset_id}/delete")
@@ -907,10 +974,12 @@ def assets_export(db: Session = Depends(get_db)):
     ws.title = "IT Assets"
     ws.append(EXPORT_HEADERS)
     for a in db.query(Asset).order_by(Asset.asset_type, Asset.device_code, Asset.id).all():
+        emp = a.employee
         ws.append([
             a.status or "", a.asset_type or "", a.device_code or "",
-            a.assigned_user or "", a.department or "", a.email or "",
-            a.phone or "", a.brand or "", a.model or "", a.serial_number or "",
+            (emp.name if emp else ""), (emp.department if emp else ""),
+            (emp.email if emp else ""), (emp.phone if emp else ""),
+            a.brand or "", a.model or "", a.serial_number or "",
             a.cpu or "", a.cpu_gen or "", a.ram or "",
             a.storage_type or "", a.storage_capacity or "", a.os or "",
             _fmt_date(a.antivirus_expiry), a.antivirus_count or "",
@@ -934,10 +1003,10 @@ def assets_export(db: Session = Depends(get_db)):
     )
 
 
-# Old /reporters standalone page has been folded into /settings?tab=reporters
+# Old /reporters URL folded into /settings?tab=employees
 @router.get("/reporters")
 def reporters_redirect():
-    return RedirectResponse("/settings?tab=reporters", status_code=303)
+    return RedirectResponse("/settings?tab=employees", status_code=303)
 
 
 # --- settings (hub page with tabs) ----------------------------------------
@@ -949,17 +1018,14 @@ def settings_page(
 ):
     mode = assignment.get_assignment_mode(db)
     users = db.query(User).order_by(User.is_active.desc(), User.username).all()
-    reporters = (
-        db.query(Reporter)
-        .order_by(Reporter.is_active.desc(), Reporter.registered_at.desc())
+    employees = (
+        db.query(Employee)
+        .order_by(Employee.is_active.desc(), Employee.name)
         .all()
     )
-    assets_for_picker = (
-        db.query(Asset)
-        .order_by(Asset.asset_type, Asset.device_code, Asset.pc_name)
-        .all()
-    )
-    active_tab = tab if tab in ("mode", "staff", "reporters") else "mode"
+    departments = db.query(Department).order_by(Department.name).all()
+    branches = db.query(Branch).order_by(Branch.name).all()
+    active_tab = tab if tab in ("mode", "staff", "employees", "options") else "mode"
     return templates.TemplateResponse(
         "settings.html",
         ctx(
@@ -967,8 +1033,9 @@ def settings_page(
             assignment_mode=mode,
             ASSIGNMENT_MODES=AssignmentMode.ALL,
             users=users,
-            reporters=reporters,
-            assets_for_picker=assets_for_picker,
+            employees=employees,
+            departments=departments,
+            branches=branches,
             ROLES=UserRole.ALL,
             MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH,
             active_tab=active_tab,
@@ -988,80 +1055,148 @@ def settings_save(
     return flash("/settings?tab=mode", "บันทึกการตั้งค่าแล้ว")
 
 
-# === Reporters (Telegram-registered employees) =============================
-_REPORTERS_FLASH_URL = "/settings?tab=reporters"
+# === Employees (single source of truth for person-level data) ==============
+# A row here is one human in the company. They own zero or more Assets and,
+# once /start through the Telegram bot, get a telegram_chat_id so the bot
+# can route ticket notifications. The PowerShell collector also resolves to
+# rows in this table -- see legacy._resolve_employee().
+_EMP_FLASH_URL = "/settings?tab=employees"
 
 
-@router.post("/reporters/new")
-def reporters_new(
+@router.post("/employees/new")
+def employees_new(
     request: Request, db: Session = Depends(get_db),
-    telegram_chat_id: str = Form(...),
     name: str = Form(...),
     department: str = Form(""),
     branch: str = Form(""),
     email: str = Form(""),
     phone: str = Form(""),
-    asset_id: int | None = Form(None),
+    telegram_chat_id: str = Form(""),
 ):
-    tg = telegram_chat_id.strip()
     n = name.strip()
-    if not tg or not n:
-        return flash(_REPORTERS_FLASH_URL, "ต้องใส่ Telegram chat ID และชื่อ", "danger")
-    if db.query(Reporter).filter(Reporter.telegram_chat_id == tg).first():
-        return flash(_REPORTERS_FLASH_URL, f"chat ID '{tg}' ถูกใช้แล้ว", "danger")
-    db.add(Reporter(
-        telegram_chat_id=tg,
+    if not n:
+        return flash(_EMP_FLASH_URL, "ต้องใส่ชื่อ", "danger")
+    e = email.strip() or None
+    tg = telegram_chat_id.strip() or None
+    if e and db.query(Employee).filter(func.lower(Employee.email) == e.lower()).first():
+        return flash(_EMP_FLASH_URL, f"อีเมล '{e}' ถูกใช้แล้ว", "danger")
+    if tg and db.query(Employee).filter(Employee.telegram_chat_id == tg).first():
+        return flash(_EMP_FLASH_URL, f"Telegram chat ID '{tg}' ถูกใช้แล้ว", "danger")
+    db.add(Employee(
         name=n,
         department=department.strip() or None,
         branch=branch.strip() or None,
-        email=email.strip() or None,
-        phone=phone.strip() or None,
-        asset_id=asset_id or None,
-        is_active=True,
+        email=e, phone=phone.strip() or None,
+        telegram_chat_id=tg, is_active=True,
     ))
     db.commit()
-    return flash(_REPORTERS_FLASH_URL, f"เพิ่ม '{n}' เข้ารายชื่อพนักงานผู้แจ้งแล้ว")
+    return flash(_EMP_FLASH_URL, f"เพิ่มพนักงาน '{n}' แล้ว")
 
 
-@router.post("/reporters/{reporter_id}/edit")
-def reporters_edit(
-    reporter_id: int, db: Session = Depends(get_db),
+@router.post("/employees/{eid}/edit")
+def employees_edit(
+    eid: int, db: Session = Depends(get_db),
     name: str = Form(...),
     department: str = Form(""),
     branch: str = Form(""),
     email: str = Form(""),
     phone: str = Form(""),
-    asset_id: int | None = Form(None),
+    telegram_chat_id: str = Form(""),
 ):
-    r = db.get(Reporter, reporter_id)
-    if not r:
-        return flash(_REPORTERS_FLASH_URL, "ไม่พบรายชื่อ", "danger")
-    r.name = name.strip() or r.name
-    r.department = department.strip() or None
-    r.branch = branch.strip() or None
-    r.email = email.strip() or None
-    r.phone = phone.strip() or None
-    r.asset_id = asset_id or None
+    emp = db.get(Employee, eid)
+    if not emp:
+        return flash(_EMP_FLASH_URL, "ไม่พบพนักงาน", "danger")
+    new_email = email.strip() or None
+    new_tg = telegram_chat_id.strip() or None
+    if new_email:
+        clash = (db.query(Employee)
+                 .filter(func.lower(Employee.email) == new_email.lower(),
+                         Employee.id != emp.id).first())
+        if clash:
+            return flash(_EMP_FLASH_URL, f"อีเมล '{new_email}' ถูกใช้แล้ว", "danger")
+    if new_tg:
+        clash = (db.query(Employee)
+                 .filter(Employee.telegram_chat_id == new_tg,
+                         Employee.id != emp.id).first())
+        if clash:
+            return flash(_EMP_FLASH_URL, f"Telegram chat ID '{new_tg}' ถูกใช้แล้ว", "danger")
+    emp.name = name.strip() or emp.name
+    emp.department = department.strip() or None
+    emp.branch = branch.strip() or None
+    emp.email = new_email
+    emp.phone = phone.strip() or None
+    emp.telegram_chat_id = new_tg
     db.commit()
-    return flash(_REPORTERS_FLASH_URL, "บันทึกแล้ว")
+    return flash(_EMP_FLASH_URL, f"บันทึกข้อมูล '{emp.name}' แล้ว")
 
 
-@router.post("/reporters/{reporter_id}/toggle-active")
-def reporters_toggle_active(reporter_id: int, db: Session = Depends(get_db)):
-    r = db.get(Reporter, reporter_id)
-    if r:
-        r.is_active = not r.is_active
+@router.post("/employees/{eid}/toggle-active")
+def employees_toggle_active(eid: int, db: Session = Depends(get_db)):
+    emp = db.get(Employee, eid)
+    if emp:
+        emp.is_active = not emp.is_active
         db.commit()
-    return flash(_REPORTERS_FLASH_URL, "อัปเดตสถานะแล้ว")
+    return flash(_EMP_FLASH_URL, "อัปเดตสถานะแล้ว")
 
 
-@router.post("/reporters/{reporter_id}/delete")
-def reporters_delete(reporter_id: int, db: Session = Depends(get_db)):
-    r = db.get(Reporter, reporter_id)
-    if r:
-        db.delete(r)
-        db.commit()
-    return flash(_REPORTERS_FLASH_URL, "ลบเรียบร้อย")
+@router.post("/employees/{eid}/delete")
+def employees_delete(eid: int, db: Session = Depends(get_db)):
+    emp = db.get(Employee, eid)
+    if not emp:
+        return flash(_EMP_FLASH_URL, "ไม่พบพนักงาน", "danger")
+    # Soft delete when the employee still owns devices -- keep history intact.
+    if emp.assets:
+        emp.is_active = False
+        msg = f"ปิดบัญชี '{emp.name}' (ยังครอบครอง {len(emp.assets)} เครื่อง — ปลดออกก่อนถึงจะลบจริง)"
+    else:
+        db.delete(emp)
+        msg = f"ลบ '{emp.name}' แล้ว"
+    db.commit()
+    return flash(_EMP_FLASH_URL, msg)
+
+
+# === Department + Branch admin (Settings → ตัวเลือก) =======================
+_OPTIONS_FLASH_URL = "/settings?tab=options"
+
+
+@router.post("/options/department/new")
+def options_dept_new(db: Session = Depends(get_db), name: str = Form(...)):
+    n = name.strip()
+    if not n:
+        return flash(_OPTIONS_FLASH_URL, "ใส่ชื่อแผนกก่อน", "danger")
+    if db.query(Department).filter(func.lower(Department.name) == n.lower()).first():
+        return flash(_OPTIONS_FLASH_URL, f"มี '{n}' อยู่แล้ว", "danger")
+    db.add(Department(name=n))
+    db.commit()
+    return flash(_OPTIONS_FLASH_URL, f"เพิ่มแผนก '{n}' แล้ว")
+
+
+@router.post("/options/department/{did}/delete")
+def options_dept_delete(did: int, db: Session = Depends(get_db)):
+    d = db.get(Department, did)
+    if d:
+        db.delete(d); db.commit()
+    return flash(_OPTIONS_FLASH_URL, "ลบแผนกแล้ว")
+
+
+@router.post("/options/branch/new")
+def options_branch_new(db: Session = Depends(get_db), name: str = Form(...)):
+    n = name.strip()
+    if not n:
+        return flash(_OPTIONS_FLASH_URL, "ใส่ชื่อสาขาก่อน", "danger")
+    if db.query(Branch).filter(func.lower(Branch.name) == n.lower()).first():
+        return flash(_OPTIONS_FLASH_URL, f"มี '{n}' อยู่แล้ว", "danger")
+    db.add(Branch(name=n))
+    db.commit()
+    return flash(_OPTIONS_FLASH_URL, f"เพิ่มสาขา '{n}' แล้ว")
+
+
+@router.post("/options/branch/{bid}/delete")
+def options_branch_delete(bid: int, db: Session = Depends(get_db)):
+    b = db.get(Branch, bid)
+    if b:
+        db.delete(b); db.commit()
+    return flash(_OPTIONS_FLASH_URL, "ลบสาขาแล้ว")
 
 
 # === Consumables (mice, keyboards, ...) ====================================
