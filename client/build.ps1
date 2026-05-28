@@ -67,7 +67,7 @@ try {
         -OutputFile $outExe `
         -NoConsole `
         -Title       'IT Asset Sync' `
-        -Description 'Collects PC hardware info and syncs to Google Sheet' `
+        -Description 'Collects PC hardware info and syncs to the IT backend' `
         -Company     'IT Department' `
         -Product     'IT Asset Sync' `
         -Version     $Version `

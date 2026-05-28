@@ -30,33 +30,24 @@ if ($script:AppsScriptCode.Trim() -eq '##APPSSCRIPT##' -or [string]::IsNullOrWhi
 }
 
 # === Config management ======================================================
-function Get-ConfigPath {
-    $dir = Join-Path $env:APPDATA 'ITAssetSync'
-    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    return (Join-Path $dir 'config.json')
-}
-
 function Read-Config {
-    # 1. User override at %APPDATA%\ITAssetSync\config.json (set via Settings UI)
-    $appPath = Get-ConfigPath
-    if (Test-Path $appPath) {
-        try { return Get-Content $appPath -Raw | ConvertFrom-Json } catch {}
-    }
-    # 2. Embedded at build time
+    # 1. Embedded at build time (build.ps1 replaces ##CONFIG## with the JSON
+    #    body of client/config.json). This is the canonical source for a
+    #    distributed .exe -- everything else is for dev convenience.
     if ($embeddedConfig -and $embeddedConfig -ne '##CONFIG##') {
         try { return $embeddedConfig | ConvertFrom-Json } catch {}
     }
-    # 3. Sibling config.json (dev mode)
+    # 2. Sibling config.json -- used when the script is run directly (dev mode
+    #    via launch.cmd) and the marker hasn't been replaced yet.
     $sd = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
     $sibling = Join-Path $sd 'config.json'
     if (Test-Path $sibling) {
         try {
             $c = Get-Content $sibling -Raw | ConvertFrom-Json
-            # Skip if it's the placeholder template
             if ($c.webAppUrl -notmatch 'PASTE_YOUR') { return $c }
         } catch {}
     }
-    # 4. Empty default
+    # 3. Empty default -- triggers the "not built with config" status line.
     return [pscustomobject]@{ webAppUrl = ''; token = ''; defaultEmailDomain = '' }
 }
 
@@ -67,10 +58,6 @@ function Get-ConfigDomain {
     return ([string]$d).TrimStart('@').Trim()
 }
 
-function Write-Config {
-    param($Cfg)
-    $Cfg | ConvertTo-Json | Set-Content -Path (Get-ConfigPath) -Encoding UTF8
-}
 
 function Test-ConfigValid {
     param($Cfg)
@@ -216,185 +203,6 @@ function Invoke-WebApp {
 }
 
 # === Settings dialog ========================================================
-function Show-SettingsDialog {
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'Settings'
-    $form.Size = New-Object System.Drawing.Size(640, 280)
-    $form.StartPosition = 'CenterParent'
-    $form.FormBorderStyle = 'FixedDialog'
-    $form.MaximizeBox = $false
-    $form.MinimizeBox = $false
-    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
-
-    # Locked-state styling. The default ReadOnly TextBox on Win11 keeps a
-    # white-ish background and full-strength text — visually indistinguishable
-    # from an editable field. We force a darker grey + dimmer text so the
-    # "not editable until you press Edit" state is obvious at a glance.
-    $bgLocked = [System.Drawing.Color]::FromArgb(220, 220, 220)
-    $fgLocked = [System.Drawing.Color]::FromArgb(100, 100, 100)
-    $fgEditable = [System.Drawing.SystemColors]::WindowText
-
-    # --- API URL (TrueNAS backend) ---
-    $lblUrl = New-Object System.Windows.Forms.Label
-    $lblUrl.Text = 'API URL  (e.g. http://truenas-ip:8000/exec)'
-    $lblUrl.Location = New-Object System.Drawing.Point(15, 15)
-    $lblUrl.Size = New-Object System.Drawing.Size(580, 18)
-    $form.Controls.Add($lblUrl)
-
-    $tbUrl = New-Object System.Windows.Forms.TextBox
-    $tbUrl.Text = [string]$script:Config.webAppUrl
-    $tbUrl.Location = New-Object System.Drawing.Point(15, 36)
-    $tbUrl.Size = New-Object System.Drawing.Size(595, 22)
-    $tbUrl.ReadOnly = $true
-    $tbUrl.BackColor = $bgLocked
-    $tbUrl.ForeColor = $fgLocked
-    $form.Controls.Add($tbUrl)
-
-    # --- Token ---
-    $lblTok = New-Object System.Windows.Forms.Label
-    $lblTok.Text = 'API Token  (ต้องตรงกับ API_TOKEN ใน .env ของ backend)'
-    $lblTok.Location = New-Object System.Drawing.Point(15, 68)
-    $lblTok.Size = New-Object System.Drawing.Size(450, 18)
-    $form.Controls.Add($lblTok)
-
-    $tbToken = New-Object System.Windows.Forms.TextBox
-    $tbToken.Text = [string]$script:Config.token
-    $tbToken.UseSystemPasswordChar = $true
-    $tbToken.Location = New-Object System.Drawing.Point(15, 89)
-    $tbToken.Size = New-Object System.Drawing.Size(525, 22)
-    $tbToken.ReadOnly = $true
-    $tbToken.BackColor = $bgLocked
-    $tbToken.ForeColor = $fgLocked
-    $form.Controls.Add($tbToken)
-
-    $cbShow = New-Object System.Windows.Forms.CheckBox
-    $cbShow.Text = 'Show'
-    $cbShow.Location = New-Object System.Drawing.Point(548, 90)
-    $cbShow.Size = New-Object System.Drawing.Size(62, 22)
-    $cbShow.Add_CheckedChanged({ $tbToken.UseSystemPasswordChar = -not $cbShow.Checked })
-    $form.Controls.Add($cbShow)
-
-    # --- Default Email Domain ---
-    $lblDom = New-Object System.Windows.Forms.Label
-    $lblDom.Text = 'Default Email Domain  (e.g. baethai.com — เติมโดเมนอัตโนมัติเมื่อพิมพ์ @)'
-    $lblDom.Location = New-Object System.Drawing.Point(15, 121)
-    $lblDom.Size = New-Object System.Drawing.Size(580, 18)
-    $form.Controls.Add($lblDom)
-
-    $tbDomain = New-Object System.Windows.Forms.TextBox
-    $domainText = ''
-    if ($script:Config -and $script:Config.PSObject.Properties['defaultEmailDomain']) {
-        $domainText = [string]$script:Config.defaultEmailDomain
-    }
-    $tbDomain.Text = $domainText
-    $tbDomain.Location = New-Object System.Drawing.Point(15, 142)
-    $tbDomain.Size = New-Object System.Drawing.Size(595, 22)
-    $tbDomain.ReadOnly = $true
-    $tbDomain.BackColor = $bgLocked
-    $tbDomain.ForeColor = $fgLocked
-    $form.Controls.Add($tbDomain)
-
-    # --- Edit / Save / Test / Close ---
-    $btnEdit = New-Object System.Windows.Forms.Button
-    $btnEdit.Text = 'Edit'
-    $btnEdit.Location = New-Object System.Drawing.Point(15, 190)
-    $btnEdit.Size = New-Object System.Drawing.Size(90, 32)
-    $form.Controls.Add($btnEdit)
-
-    $btnSave = New-Object System.Windows.Forms.Button
-    $btnSave.Text = 'Save'
-    $btnSave.Location = New-Object System.Drawing.Point(110, 190)
-    $btnSave.Size = New-Object System.Drawing.Size(90, 32)
-    $btnSave.Enabled = $false
-    $form.Controls.Add($btnSave)
-
-    $btnTest = New-Object System.Windows.Forms.Button
-    $btnTest.Text = 'Test Connection'
-    $btnTest.Location = New-Object System.Drawing.Point(210, 190)
-    $btnTest.Size = New-Object System.Drawing.Size(130, 32)
-    $form.Controls.Add($btnTest)
-
-    $btnClose = New-Object System.Windows.Forms.Button
-    $btnClose.Text = 'Close'
-    $btnClose.Location = New-Object System.Drawing.Point(520, 190)
-    $btnClose.Size = New-Object System.Drawing.Size(90, 32)
-    $form.Controls.Add($btnClose)
-
-    $btnEdit.Add_Click({
-        $tbUrl.ReadOnly = $false
-        $tbToken.ReadOnly = $false
-        $tbDomain.ReadOnly = $false
-        $tbUrl.BackColor    = [System.Drawing.Color]::White
-        $tbToken.BackColor  = [System.Drawing.Color]::White
-        $tbDomain.BackColor = [System.Drawing.Color]::White
-        $tbUrl.ForeColor    = $fgEditable
-        $tbToken.ForeColor  = $fgEditable
-        $tbDomain.ForeColor = $fgEditable
-        $btnEdit.Enabled = $false
-        $btnSave.Enabled = $true
-        $tbUrl.Focus()
-    })
-
-    $btnSave.Add_Click({
-        $newUrl = $tbUrl.Text.Trim()
-        $newTok = $tbToken.Text.Trim()
-        $newDom = $tbDomain.Text.Trim().TrimStart('@')
-        if ([string]::IsNullOrWhiteSpace($newUrl)) {
-            [System.Windows.Forms.MessageBox]::Show('API URL is required.', 'Validation', 'OK', 'Warning') | Out-Null
-            return
-        }
-        if ($newUrl -notmatch '^https?://') {
-            [System.Windows.Forms.MessageBox]::Show('URL ต้องขึ้นต้นด้วย http:// หรือ https://', 'Validation', 'OK', 'Warning') | Out-Null
-            return
-        }
-        if ([string]::IsNullOrWhiteSpace($newTok)) {
-            [System.Windows.Forms.MessageBox]::Show('API Token is required.', 'Validation', 'OK', 'Warning') | Out-Null
-            return
-        }
-        $script:Config = [pscustomobject]@{ webAppUrl = $newUrl; token = $newTok; defaultEmailDomain = $newDom }
-        Write-Config $script:Config
-
-        $tbUrl.ReadOnly = $true
-        $tbToken.ReadOnly = $true
-        $tbDomain.ReadOnly = $true
-        $tbUrl.BackColor    = $bgLocked
-        $tbToken.BackColor  = $bgLocked
-        $tbDomain.BackColor = $bgLocked
-        $tbUrl.ForeColor    = $fgLocked
-        $tbToken.ForeColor  = $fgLocked
-        $tbDomain.ForeColor = $fgLocked
-        $btnEdit.Enabled = $true
-        $btnSave.Enabled = $false
-        $script:settingsChanged = $true
-        [System.Windows.Forms.MessageBox]::Show("Settings saved to:`n$(Get-ConfigPath)", 'Saved', 'OK', 'Information') | Out-Null
-    })
-
-    $btnTest.Add_Click({
-        if (-not (Test-ConfigValid $script:Config)) {
-            [System.Windows.Forms.MessageBox]::Show('Please save the URL and token first.', 'Not configured', 'OK', 'Warning') | Out-Null
-            return
-        }
-        $btnTest.Enabled = $false; $btnTest.Text = 'Testing...'
-        try {
-            $r = Invoke-WebApp -Action 'ping'
-            if ($r.ok) {
-                [System.Windows.Forms.MessageBox]::Show("Connection OK.`nServer version: $($r.version)", 'Test passed', 'OK', 'Information') | Out-Null
-            } else {
-                [System.Windows.Forms.MessageBox]::Show("Server responded with error:`n$($r.error)", 'Test failed', 'OK', 'Warning') | Out-Null
-            }
-        } catch {
-            [System.Windows.Forms.MessageBox]::Show("Connection failed:`n$($_.Exception.Message)", 'Test failed', 'OK', 'Error') | Out-Null
-        }
-        $btnTest.Enabled = $true; $btnTest.Text = 'Test Connection'
-    })
-
-    $btnClose.Add_Click({ $form.Close() })
-
-    $script:settingsChanged = $false
-    [void]$form.ShowDialog()
-    return $script:settingsChanged
-}
-
 # === Main window ============================================================
 function Show-MainWindow {
     param($SysInfo)
@@ -632,26 +440,20 @@ function Show-MainWindow {
     $script:y += 22
 
     # --- Action buttons ---
-    # "Windows Config" sits in front of "Settings" so the two are visually
-    # distinct -- "Settings" is for the app/server URL+token; "Windows Config"
-    # is for actual Windows OS knobs (rename PC, time zone, locale, etc.).
+    # API URL + token are embedded in the .exe at build time (see build.ps1),
+    # so there is no runtime Settings dialog -- the user just clicks
+    # "Send to Cloud". "Windows Config" is the only secondary action.
     $btnSysSet = New-Object System.Windows.Forms.Button
     $btnSysSet.Text = 'Windows Config'
     $btnSysSet.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $btnSysSet.Size = New-Object System.Drawing.Size(140, 38)
+    $btnSysSet.Size = New-Object System.Drawing.Size(150, 38)
     $form.Controls.Add($btnSysSet)
     $btnSysSet.Add_Click({ Show-SystemSettingsDialog })
 
-    $btnSettings = New-Object System.Windows.Forms.Button
-    $btnSettings.Text = 'Settings'
-    $btnSettings.Location = New-Object System.Drawing.Point(160, $script:y)
-    $btnSettings.Size = New-Object System.Drawing.Size(110, 38)
-    $form.Controls.Add($btnSettings)
-
     $btnSubmit = New-Object System.Windows.Forms.Button
     $btnSubmit.Text = 'Send to Cloud'
-    $btnSubmit.Location = New-Object System.Drawing.Point(280, $script:y)
-    $btnSubmit.Size = New-Object System.Drawing.Size(160, 38)
+    $btnSubmit.Location = New-Object System.Drawing.Point(180, $script:y)
+    $btnSubmit.Size = New-Object System.Drawing.Size(245, 38)
     $btnSubmit.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
     $btnSubmit.ForeColor = [System.Drawing.Color]::White
     $btnSubmit.FlatStyle = 'Flat'
@@ -660,8 +462,8 @@ function Show-MainWindow {
 
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text = 'Close'
-    $btnClose.Location = New-Object System.Drawing.Point(445, $script:y)
-    $btnClose.Size = New-Object System.Drawing.Size(90, 38)
+    $btnClose.Location = New-Object System.Drawing.Point(440, $script:y)
+    $btnClose.Size = New-Object System.Drawing.Size(95, 38)
     $form.Controls.Add($btnClose)
 
     # --- Populate dropdowns + update UI state based on config validity ---
@@ -700,9 +502,9 @@ function Show-MainWindow {
 
         if (Test-ConfigValid $script:Config) {
             $lblStatus.Text = if ($script:Options) { '' }
-                              else { 'ตั้งค่าแล้ว แต่ต่อ server ไม่ได้ — เช็ค URL/Token ใน Settings' }
+                              else { 'ต่อ server ไม่ได้ — ตรวจสอบว่าเครื่องอยู่บน LAN เดียวกับ TrueNAS' }
         } else {
-            $lblStatus.Text = 'ยังไม่ตั้งค่า server — เปิด Settings เพื่อกรอก URL/Token'
+            $lblStatus.Text = 'โปรแกรมไม่ได้ build ด้วย config ที่ถูกต้อง — โปรดติดต่อฝ่าย IT'
         }
     }
     Update-FormState
@@ -795,24 +597,9 @@ function Show-MainWindow {
         }
     })
 
-    $btnSettings.Add_Click({
-        $changed = Show-SettingsDialog
-        if ($changed) {
-            if (Sync-FromServer) {
-                # If existing record came back, refill prefilled fields
-                if ($script:Existing) {
-                    if ($script:Existing.User  -and -not $tbUser.Text)  { $tbUser.Text  = [string]$script:Existing.User }
-                    if ($script:Existing.Email -and -not $tbEmail.Text) { $tbEmail.Text = [string]$script:Existing.Email }
-                    if ($script:Existing.Phone -and -not $tbPhone.Text) { $tbPhone.Text = [string]$script:Existing.Phone }
-                }
-            }
-            Update-FormState
-        }
-    })
-
     $btnSubmit.Add_Click({
         if (-not (Test-ConfigValid $script:Config)) {
-            [System.Windows.Forms.MessageBox]::Show('Please configure the Web App in Settings first.', 'Not configured', 'OK', 'Warning') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show('โปรแกรมไม่ได้ build ด้วย config ที่ถูกต้อง — โปรดติดต่อฝ่าย IT', 'Not configured', 'OK', 'Warning') | Out-Null
             return
         }
         if ([string]::IsNullOrWhiteSpace($tbUser.Text)) {

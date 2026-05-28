@@ -23,7 +23,7 @@ popup auto-closes after 10 seconds (treated as "no") and "ตกลง" schedule
 | File | Purpose |
 |---|---|
 | `ITAssetSync.ps1` | The whole app (GUI + collector + system settings) |
-| `config.json` | Template for `webAppUrl`, `token`, `defaultEmailDomain` (overridable per-machine at `%APPDATA%\ITAssetSync\config.json`) |
+| `config.json` | Build-time config. Edit `webAppUrl`, `token`, `defaultEmailDomain` here before running `build.ps1`; the values are baked into the resulting `.exe` so distributed copies have nothing to configure. |
 | `build.ps1` | Inlines `config.json` + `server/AppsScript.gs` + the PS code, then runs PS2EXE to produce a single `.exe` |
 | `launch.cmd` | AV-friendly launcher (no PS2EXE wrapper). Recommended for environments where Defender / corporate AV flags the .exe. |
 | `launch-admin.cmd` | Same as `launch.cmd` but triggers a UAC prompt — use this when you need the Admin-only actions in Windows Config. |
