@@ -1,4 +1,4 @@
-# IT Asset Sync - Combined Client
+﻿# IT Asset Sync - Combined Client
 # Single-window app: shows PC info, lets user fill in extras, submits to Google Sheet.
 # Settings dialog lets the user configure / edit the Web App URL + token at runtime,
 # and shows the Apps Script code to paste into the Google Apps Script editor.
@@ -640,6 +640,13 @@ function Show-MainWindow {
     $btnSettings.Size = New-Object System.Drawing.Size(110, 38)
     $form.Controls.Add($btnSettings)
 
+    $btnSysSet = New-Object System.Windows.Forms.Button
+    $btnSysSet.Text = 'System Settings'
+    $btnSysSet.Location = New-Object System.Drawing.Point(135, $script:y)
+    $btnSysSet.Size = New-Object System.Drawing.Size(140, 38)
+    $form.Controls.Add($btnSysSet)
+    $btnSysSet.Add_Click({ Show-SystemSettingsDialog })
+
     $btnSubmit = New-Object System.Windows.Forms.Button
     $btnSubmit.Text = 'Send to Google Sheet'
     $btnSubmit.Location = New-Object System.Drawing.Point(280, $script:y)
@@ -800,11 +807,482 @@ function Show-MainWindow {
     [void]$form.ShowDialog()
 }
 
+# === System Settings (admin features) ======================================
+# A curated set of Windows admin settings the IT team commonly wants to push
+# from a single tool. Each helper has a Get-* (read current value, no admin)
+# and a Set-* (apply, usually needs admin). Show-SystemSettingsDialog wraps
+# them into a Form: it always displays the *current* value first, then
+# disables admin-only buttons when the process isn't elevated and offers a
+# "Restart as Administrator" button.
+
+function Test-IsElevated {
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        return (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { return $false }
+}
+
+function Restart-Elevated {
+    # Re-launch the same script (or compiled .exe) under UAC.
+    try {
+        if ($PSCommandPath -and (Test-Path $PSCommandPath)) {
+            Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @(
+                '-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$PSCommandPath`""
+            ) | Out-Null
+        } else {
+            $exe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+            Start-Process -FilePath $exe -Verb RunAs | Out-Null
+        }
+        [Environment]::Exit(0)
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show(
+            "ไม่สามารถยกระดับเป็น Administrator: $($_.Exception.Message)",
+            'Elevation failed', 'OK', 'Error') | Out-Null
+    }
+}
+
+# --- Delivery Optimization (Allow downloads from other devices) ------------
+# DownloadMode values per Microsoft docs:
+#   0  HTTP only (Off)
+#   1  HTTP + LAN
+#   2  HTTP + Group
+#   3  HTTP + Internet + LAN  (the Settings UI calls this "Internet & LAN")
+#  99  Simple
+# 100  Bypass
+$script:DOModeLabels = [ordered]@{
+    0   = 'ปิด (HTTP only)'
+    1   = 'อุปกรณ์ใน LAN'
+    2   = 'Group only'
+    3   = 'LAN + Internet'
+    99  = 'Simple'
+    100 = 'Bypass'
+}
+
+function Get-DOMode {
+    try {
+        return [int](Get-DOConfig -ErrorAction Stop).DownloadMode
+    } catch {
+        foreach ($path in @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings',
+            'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization'
+        )) {
+            try {
+                $p = Get-ItemProperty $path -ErrorAction Stop
+                foreach ($n in 'DownloadMode','DODownloadMode') {
+                    if ($p.PSObject.Properties.Match($n).Count -gt 0) {
+                        return [int]$p.$n
+                    }
+                }
+            } catch {}
+        }
+        return -1
+    }
+}
+
+function Set-DOMode { param([int]$Mode) Set-DOConfig -DownloadMode $Mode -ErrorAction Stop }
+
+# --- System locale (Language for non-Unicode programs) ---------------------
+function Get-SystemLocaleName { return (Get-WinSystemLocale).Name }
+function Set-SystemLocaleName { param([string]$Tag) Set-WinSystemLocale -SystemLocale $Tag -ErrorAction Stop }
+
+# --- Display language ------------------------------------------------------
+function Get-DisplayLanguageTag {
+    $o = Get-WinUILanguageOverride
+    if ($o -and $o.Name) { return $o.Name }
+    $list = Get-WinUserLanguageList
+    if ($list -and $list.Count -gt 0) { return $list[0].LanguageTag }
+    return (Get-Culture).Name
+}
+
+function Get-LanguageListTags {
+    return @(Get-WinUserLanguageList | ForEach-Object { $_.LanguageTag })
+}
+
+function Add-LanguageAndDisplay {
+    param([string]$Tag, [switch]$SetDisplay)
+    $list = Get-WinUserLanguageList
+    if (-not ($list | Where-Object { $_.LanguageTag -eq $Tag })) {
+        $list.Add($Tag)
+        Set-WinUserLanguageList $list -Force
+    }
+    # Install-Language exists on Windows 11 / Server 2022+ and pulls the LP.
+    if (Get-Command Install-Language -ErrorAction SilentlyContinue) {
+        try { Install-Language -Language $Tag -CopyToSettings:$true -ErrorAction Stop | Out-Null } catch {}
+    }
+    if ($SetDisplay) { Set-WinUILanguageOverride -Language $Tag }
+}
+
+# --- Switch input language hotkey (HKCU, no admin needed) ------------------
+$script:HotkeyLabels = [ordered]@{
+    '1' = 'Left Alt + Shift'
+    '2' = 'Ctrl + Shift'
+    '3' = 'Not Assigned'
+    '4' = 'Grave Accent (`)'
+}
+
+function Get-InputHotkeyCode {
+    try {
+        return [string](Get-ItemProperty 'HKCU:\Keyboard Layout\Toggle' -Name 'Language Hotkey' -ErrorAction Stop).'Language Hotkey'
+    } catch { return '3' }
+}
+
+function Set-InputHotkeyCode {
+    param([string]$Code)
+    if (-not (Test-Path 'HKCU:\Keyboard Layout\Toggle')) {
+        New-Item -Path 'HKCU:\Keyboard Layout\Toggle' -Force | Out-Null
+    }
+    Set-ItemProperty 'HKCU:\Keyboard Layout\Toggle' -Name 'Language Hotkey' -Value $Code -Type String
+    Set-ItemProperty 'HKCU:\Keyboard Layout\Toggle' -Name 'Layout Hotkey'   -Value $Code -Type String
+}
+
+# --- The dialog ------------------------------------------------------------
+function Show-SystemSettingsDialog {
+    # Replacement design: each section has a master CheckBox ("ทำข้อนี้").
+    # Children are disabled until the box is ticked. One "ตกลง (Apply)" button
+    # at the bottom applies all ticked sections in order. If any of the
+    # applied actions need a restart (Rename, System Locale), we then pop up
+    # an auto-closing prompt offering shutdown /r /t 10.
+    $elevated = Test-IsElevated
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'System Settings (ตั้งค่าระบบ Windows)'
+    $form.Size = New-Object System.Drawing.Size(700, 720)
+    $form.StartPosition = 'CenterParent'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false; $form.MinimizeBox = $false
+    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+
+    # --- Banner + instruction ---
+    $lblWarn = New-Object System.Windows.Forms.Label
+    $lblWarn.Location = New-Object System.Drawing.Point(15, 10)
+    $lblWarn.Size = New-Object System.Drawing.Size(660, 22)
+    if ($elevated) {
+        $lblWarn.Text = '✔ Administrator — แก้ได้ทุกข้อ'
+        $lblWarn.ForeColor = [System.Drawing.Color]::FromArgb(0, 120, 0)
+    } else {
+        $lblWarn.Text = '⚠ ไม่ได้รันแบบ Administrator — ข้อ 1, 2, 3, "เพิ่ม Thai" ของข้อ 4 จะถูกล็อก'
+        $lblWarn.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+    }
+    $form.Controls.Add($lblWarn)
+
+    $instr = New-Object System.Windows.Forms.Label
+    $instr.Text = 'ติ๊กข้อที่ต้องการ → เลือกค่า → กด "ตกลง" ให้ทำทั้งหมดในคราวเดียว'
+    $instr.Location = New-Object System.Drawing.Point(15, 34)
+    $instr.Size = New-Object System.Drawing.Size(660, 18)
+    $instr.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
+    $form.Controls.Add($instr)
+
+    $y = 62
+    $bw = 660
+
+    # ----- 1. Rename Computer -----
+    $gb1 = New-Object System.Windows.Forms.GroupBox
+    $gb1.Location = New-Object System.Drawing.Point(15, $y); $gb1.Size = New-Object System.Drawing.Size($bw, 78)
+    $gb1.Text = ''
+    $form.Controls.Add($gb1)
+    $cb1 = New-Object System.Windows.Forms.CheckBox
+    $cb1.Text = "1. Rename Computer — ปัจจุบัน: $env:COMPUTERNAME"
+    $cb1.Location = New-Object System.Drawing.Point(10, 0); $cb1.Size = New-Object System.Drawing.Size(640, 22)
+    $cb1.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    if (-not $elevated) { $cb1.Enabled = $false; $cb1.Text += '  [ต้อง Admin]' }
+    $gb1.Controls.Add($cb1)
+    $lblNN = New-Object System.Windows.Forms.Label
+    $lblNN.Text = 'ชื่อใหม่:'; $lblNN.Location = New-Object System.Drawing.Point(30, 41); $lblNN.Size = New-Object System.Drawing.Size(60, 18)
+    $gb1.Controls.Add($lblNN)
+    $tbNewName = New-Object System.Windows.Forms.TextBox
+    $tbNewName.Location = New-Object System.Drawing.Point(95, 38); $tbNewName.Size = New-Object System.Drawing.Size(290, 22); $tbNewName.Enabled = $false
+    $gb1.Controls.Add($tbNewName)
+    $lblNNHint = New-Object System.Windows.Forms.Label
+    $lblNNHint.Text = '(A-Z 0-9 - ไม่เกิน 15 ตัว, ต้องรีสตาร์ท)'
+    $lblNNHint.Location = New-Object System.Drawing.Point(400, 41); $lblNNHint.Size = New-Object System.Drawing.Size(250, 18)
+    $lblNNHint.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
+    $gb1.Controls.Add($lblNNHint)
+    $cb1.Add_CheckedChanged({ $tbNewName.Enabled = $cb1.Checked })
+    $y += 78 + 6
+
+    # ----- 2. Delivery Optimization -----
+    $curDO = Get-DOMode
+    $doLabel = if ($script:DOModeLabels.Contains($curDO)) { $script:DOModeLabels[$curDO] } else { "Unknown ($curDO)" }
+    $gb2 = New-Object System.Windows.Forms.GroupBox
+    $gb2.Location = New-Object System.Drawing.Point(15, $y); $gb2.Size = New-Object System.Drawing.Size($bw, 78)
+    $gb2.Text = ''
+    $form.Controls.Add($gb2)
+    $cb2 = New-Object System.Windows.Forms.CheckBox
+    $cb2.Text = "2. Delivery Optimization — ปัจจุบัน: $doLabel"
+    $cb2.Location = New-Object System.Drawing.Point(10, 0); $cb2.Size = New-Object System.Drawing.Size(640, 22)
+    $cb2.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    if (-not $elevated) { $cb2.Enabled = $false; $cb2.Text += '  [ต้อง Admin]' }
+    $gb2.Controls.Add($cb2)
+    $rbDO0 = New-Object System.Windows.Forms.RadioButton
+    $rbDO0.Text = 'ปิด'; $rbDO0.Location = New-Object System.Drawing.Point(30, 41); $rbDO0.Size = New-Object System.Drawing.Size(80, 22); $rbDO0.Enabled = $false
+    $rbDO1 = New-Object System.Windows.Forms.RadioButton
+    $rbDO1.Text = 'LAN เท่านั้น'; $rbDO1.Location = New-Object System.Drawing.Point(115, 41); $rbDO1.Size = New-Object System.Drawing.Size(120, 22); $rbDO1.Enabled = $false
+    $rbDO3 = New-Object System.Windows.Forms.RadioButton
+    $rbDO3.Text = 'LAN + Internet'; $rbDO3.Location = New-Object System.Drawing.Point(240, 41); $rbDO3.Size = New-Object System.Drawing.Size(150, 22); $rbDO3.Enabled = $false
+    $gb2.Controls.AddRange(@($rbDO0, $rbDO1, $rbDO3))
+    switch ($curDO) { 0 { $rbDO0.Checked=$true } 1 { $rbDO1.Checked=$true } 3 { $rbDO3.Checked=$true } default { $rbDO0.Checked=$true } }
+    $cb2.Add_CheckedChanged({
+        $en = $cb2.Checked
+        $rbDO0.Enabled = $en; $rbDO1.Enabled = $en; $rbDO3.Enabled = $en
+    })
+    $y += 78 + 6
+
+    # ----- 3. System Locale -----
+    $sysLoc = Get-SystemLocaleName
+    $gb3 = New-Object System.Windows.Forms.GroupBox
+    $gb3.Location = New-Object System.Drawing.Point(15, $y); $gb3.Size = New-Object System.Drawing.Size($bw, 78)
+    $gb3.Text = ''
+    $form.Controls.Add($gb3)
+    $cb3 = New-Object System.Windows.Forms.CheckBox
+    $cb3.Text = "3. System Locale (non-Unicode) — ปัจจุบัน: $sysLoc"
+    $cb3.Location = New-Object System.Drawing.Point(10, 0); $cb3.Size = New-Object System.Drawing.Size(640, 22)
+    $cb3.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    if (-not $elevated) { $cb3.Enabled = $false; $cb3.Text += '  [ต้อง Admin]' }
+    $gb3.Controls.Add($cb3)
+    $rbLocTH = New-Object System.Windows.Forms.RadioButton
+    $rbLocTH.Text = 'Thai (th-TH)'; $rbLocTH.Location = New-Object System.Drawing.Point(30, 41); $rbLocTH.Size = New-Object System.Drawing.Size(140, 22); $rbLocTH.Enabled = $false
+    $rbLocEN = New-Object System.Windows.Forms.RadioButton
+    $rbLocEN.Text = 'English (en-US)'; $rbLocEN.Location = New-Object System.Drawing.Point(180, 41); $rbLocEN.Size = New-Object System.Drawing.Size(140, 22); $rbLocEN.Enabled = $false
+    $gb3.Controls.AddRange(@($rbLocTH, $rbLocEN))
+    if ($sysLoc -like 'th*') { $rbLocTH.Checked = $true } else { $rbLocEN.Checked = $true }
+    $lblLocHint = New-Object System.Windows.Forms.Label
+    $lblLocHint.Text = '(ต้องรีสตาร์ท)'; $lblLocHint.Location = New-Object System.Drawing.Point(400, 44); $lblLocHint.Size = New-Object System.Drawing.Size(200, 18)
+    $lblLocHint.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
+    $gb3.Controls.Add($lblLocHint)
+    $cb3.Add_CheckedChanged({
+        $en = $cb3.Checked
+        $rbLocTH.Enabled = $en; $rbLocEN.Enabled = $en
+    })
+    $y += 78 + 6
+
+    # ----- 4. Display Language -----
+    $dispLang = Get-DisplayLanguageTag
+    $listLangs = Get-LanguageListTags
+    $hasTh = ($listLangs -contains 'th-TH')
+    $gb4 = New-Object System.Windows.Forms.GroupBox
+    $gb4.Location = New-Object System.Drawing.Point(15, $y); $gb4.Size = New-Object System.Drawing.Size($bw, 122)
+    $gb4.Text = ''
+    $form.Controls.Add($gb4)
+    $cb4 = New-Object System.Windows.Forms.CheckBox
+    $cb4.Text = "4. Display Language — ปัจจุบัน: $dispLang   |   ในรายการ: $($listLangs -join ', ')"
+    $cb4.Location = New-Object System.Drawing.Point(10, 0); $cb4.Size = New-Object System.Drawing.Size(640, 22)
+    $cb4.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $gb4.Controls.Add($cb4)
+    $rbDispAdd = New-Object System.Windows.Forms.RadioButton
+    $rbDispAdd.Text = 'เพิ่ม Thai เข้ารายการ + ติดตั้ง language pack (ต้อง Admin)'
+    $rbDispAdd.Location = New-Object System.Drawing.Point(30, 30); $rbDispAdd.Size = New-Object System.Drawing.Size(600, 22); $rbDispAdd.Enabled = $false
+    $rbDispSetTh = New-Object System.Windows.Forms.RadioButton
+    $rbDispSetTh.Text = 'ตั้ง Thai เป็น Windows Display Language'
+    $rbDispSetTh.Location = New-Object System.Drawing.Point(30, 56); $rbDispSetTh.Size = New-Object System.Drawing.Size(600, 22); $rbDispSetTh.Enabled = $false
+    $rbDispSetEn = New-Object System.Windows.Forms.RadioButton
+    $rbDispSetEn.Text = 'ตั้ง English เป็น Windows Display Language'
+    $rbDispSetEn.Location = New-Object System.Drawing.Point(30, 82); $rbDispSetEn.Size = New-Object System.Drawing.Size(600, 22); $rbDispSetEn.Enabled = $false
+    $gb4.Controls.AddRange(@($rbDispAdd, $rbDispSetTh, $rbDispSetEn))
+    if (-not $hasTh) { $rbDispAdd.Checked = $true } else { $rbDispSetTh.Checked = $true }
+    $cb4.Add_CheckedChanged({
+        $en = $cb4.Checked
+        $rbDispAdd.Enabled = ($en -and $elevated)   # only Add needs admin
+        $rbDispSetTh.Enabled = $en
+        $rbDispSetEn.Enabled = $en
+    })
+    $y += 122 + 6
+
+    # ----- 5. Input Hotkey -----
+    $curHk = Get-InputHotkeyCode
+    $curHkLabel = if ($script:HotkeyLabels.Contains($curHk)) { $script:HotkeyLabels[$curHk] } else { "Unknown ($curHk)" }
+    $gb5 = New-Object System.Windows.Forms.GroupBox
+    $gb5.Location = New-Object System.Drawing.Point(15, $y); $gb5.Size = New-Object System.Drawing.Size($bw, 78)
+    $gb5.Text = ''
+    $form.Controls.Add($gb5)
+    $cb5 = New-Object System.Windows.Forms.CheckBox
+    $cb5.Text = "5. Switch Input Language Hotkey — ปัจจุบัน: $curHkLabel"
+    $cb5.Location = New-Object System.Drawing.Point(10, 0); $cb5.Size = New-Object System.Drawing.Size(640, 22)
+    $cb5.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $gb5.Controls.Add($cb5)
+    $rbHk3 = New-Object System.Windows.Forms.RadioButton
+    $rbHk3.Text = 'Not Assigned'; $rbHk3.Location = New-Object System.Drawing.Point(30, 41); $rbHk3.Size = New-Object System.Drawing.Size(120, 22); $rbHk3.Enabled = $false
+    $rbHk2 = New-Object System.Windows.Forms.RadioButton
+    $rbHk2.Text = 'Ctrl + Shift'; $rbHk2.Location = New-Object System.Drawing.Point(155, 41); $rbHk2.Size = New-Object System.Drawing.Size(110, 22); $rbHk2.Enabled = $false
+    $rbHk1 = New-Object System.Windows.Forms.RadioButton
+    $rbHk1.Text = 'L Alt + Shift'; $rbHk1.Location = New-Object System.Drawing.Point(270, 41); $rbHk1.Size = New-Object System.Drawing.Size(120, 22); $rbHk1.Enabled = $false
+    $rbHk4 = New-Object System.Windows.Forms.RadioButton
+    $rbHk4.Text = 'Grave Accent (`)'; $rbHk4.Location = New-Object System.Drawing.Point(395, 41); $rbHk4.Size = New-Object System.Drawing.Size(170, 22); $rbHk4.Enabled = $false
+    $gb5.Controls.AddRange(@($rbHk1, $rbHk2, $rbHk3, $rbHk4))
+    switch ($curHk) { '1' { $rbHk1.Checked=$true } '2' { $rbHk2.Checked=$true } '3' { $rbHk3.Checked=$true } '4' { $rbHk4.Checked=$true } default { $rbHk3.Checked=$true } }
+    $cb5.Add_CheckedChanged({
+        $en = $cb5.Checked
+        $rbHk1.Enabled = $en; $rbHk2.Enabled = $en; $rbHk3.Enabled = $en; $rbHk4.Enabled = $en
+    })
+    $y += 78 + 14
+
+    # ----- Bottom row -----
+    $btnElev = New-Object System.Windows.Forms.Button
+    $btnElev.Text = 'เปิดใหม่แบบ Administrator'
+    $btnElev.Location = New-Object System.Drawing.Point(15, $y); $btnElev.Size = New-Object System.Drawing.Size(230, 36)
+    $btnElev.Enabled = (-not $elevated)
+    $btnElev.Add_Click({ Restart-Elevated })
+    $form.Controls.Add($btnElev)
+
+    $btnOK = New-Object System.Windows.Forms.Button
+    $btnOK.Text = 'ตกลง (Apply)'
+    $btnOK.Location = New-Object System.Drawing.Point(430, $y); $btnOK.Size = New-Object System.Drawing.Size(140, 36)
+    $btnOK.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
+    $btnOK.ForeColor = [System.Drawing.Color]::White
+    $btnOK.FlatStyle = 'Flat'
+    $btnOK.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $form.Controls.Add($btnOK)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = 'ยกเลิก'
+    $btnCancel.Location = New-Object System.Drawing.Point(580, $y); $btnCancel.Size = New-Object System.Drawing.Size(100, 36)
+    $btnCancel.Add_Click({ $form.Close() })
+    $form.Controls.Add($btnCancel)
+
+    $btnOK.Add_Click({
+        $errors = @(); $applied = @(); $needsRestart = $false
+
+        if ($cb1.Checked) {
+            $n = $tbNewName.Text.Trim()
+            if ([string]::IsNullOrWhiteSpace($n) -or $n -notmatch '^[A-Za-z0-9-]{1,15}$') {
+                $errors += '1) ชื่อใหม่ต้องเป็น A-Z 0-9 - และไม่เกิน 15 ตัว'
+            } else {
+                try {
+                    Rename-Computer -NewName $n -Force -ErrorAction Stop
+                    $applied += "1) Rename → $n"; $needsRestart = $true
+                } catch { $errors += "1) Rename ล้มเหลว: $($_.Exception.Message)" }
+            }
+        }
+        if ($cb2.Checked) {
+            $m = if ($rbDO0.Checked) { 0 } elseif ($rbDO1.Checked) { 1 } elseif ($rbDO3.Checked) { 3 } else { -1 }
+            if ($m -ge 0) {
+                try { Set-DOMode -Mode $m; $applied += "2) DOMode → $m ($($script:DOModeLabels[$m]))" }
+                catch { $errors += "2) DO Mode ล้มเหลว: $($_.Exception.Message)" }
+            }
+        }
+        if ($cb3.Checked) {
+            $tag = if ($rbLocTH.Checked) { 'th-TH' } else { 'en-US' }
+            try { Set-SystemLocaleName -Tag $tag; $applied += "3) System Locale → $tag"; $needsRestart = $true }
+            catch { $errors += "3) System Locale ล้มเหลว: $($_.Exception.Message)" }
+        }
+        if ($cb4.Checked) {
+            try {
+                if ($rbDispAdd.Checked) {
+                    Add-LanguageAndDisplay -Tag 'th-TH'
+                    $applied += '4) เพิ่ม Thai เข้ารายการ'
+                } elseif ($rbDispSetTh.Checked) {
+                    Add-LanguageAndDisplay -Tag 'th-TH' -SetDisplay
+                    $applied += '4) ตั้ง Thai เป็น Display'
+                } elseif ($rbDispSetEn.Checked) {
+                    Set-WinUILanguageOverride -Language 'en-US'
+                    $applied += '4) ตั้ง English เป็น Display'
+                }
+            } catch { $errors += "4) Display Language ล้มเหลว: $($_.Exception.Message)" }
+        }
+        if ($cb5.Checked) {
+            $code = if ($rbHk1.Checked) { '1' } elseif ($rbHk2.Checked) { '2' } elseif ($rbHk3.Checked) { '3' } elseif ($rbHk4.Checked) { '4' } else { '3' }
+            try { Set-InputHotkeyCode -Code $code; $applied += "5) Hotkey → $($script:HotkeyLabels[$code])" }
+            catch { $errors += "5) Hotkey ล้มเหลว: $($_.Exception.Message)" }
+        }
+
+        if ($applied.Count -eq 0 -and $errors.Count -eq 0) {
+            [System.Windows.Forms.MessageBox]::Show('ยังไม่ได้เลือกข้อใดเลย', 'Nothing to do', 'OK', 'Information') | Out-Null
+            return
+        }
+        $form.Tag = @{ Applied=$applied; Errors=$errors; NeedsRestart=$needsRestart }
+        $form.Close()
+    })
+
+    [void]$form.ShowDialog()
+
+    if ($form.Tag) {
+        $r = $form.Tag
+        $summary = ''
+        if ($r.Applied -and $r.Applied.Count -gt 0) { $summary += "ทำสำเร็จ:`n" + ($r.Applied -join "`n") + "`n`n" }
+        if ($r.Errors  -and $r.Errors.Count  -gt 0) { $summary += "ผิดพลาด:`n" + ($r.Errors  -join "`n") }
+        $icon = if ($r.Errors.Count -and -not $r.Applied.Count) { 'Error' } else { 'Information' }
+        $title = if ($r.Errors.Count -and -not $r.Applied.Count) { 'ล้มเหลว' } else { 'ผลการทำงาน' }
+        [System.Windows.Forms.MessageBox]::Show($summary, $title, 'OK', $icon) | Out-Null
+        if ($r.NeedsRestart) { Show-RestartPrompt }
+    }
+}
+
+function Show-RestartPrompt {
+    # Auto-closing 10-second prompt. OK -> shutdown.exe /r /t 10 (Windows adds
+    # its own 10s grace and toast). Cancel or 10s timeout -> close, no restart.
+    $popup = New-Object System.Windows.Forms.Form
+    $popup.Text = 'Restart Required'
+    $popup.Size = New-Object System.Drawing.Size(460, 220)
+    $popup.StartPosition = 'CenterScreen'
+    $popup.FormBorderStyle = 'FixedDialog'
+    $popup.MaximizeBox = $false; $popup.MinimizeBox = $false
+    $popup.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $popup.TopMost = $true
+
+    $lblMsg = New-Object System.Windows.Forms.Label
+    $lblMsg.Text = 'การตั้งค่าบางอย่างต้องรีสตาร์ทจึงจะมีผล' + "`r`n" + 'ต้องการรีสตาร์ทตอนนี้ไหม?'
+    $lblMsg.Location = New-Object System.Drawing.Point(20, 20)
+    $lblMsg.Size = New-Object System.Drawing.Size(410, 50)
+    $popup.Controls.Add($lblMsg)
+
+    $lblCD = New-Object System.Windows.Forms.Label
+    $lblCD.Location = New-Object System.Drawing.Point(20, 78)
+    $lblCD.Size = New-Object System.Drawing.Size(410, 22)
+    $lblCD.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
+    $popup.Controls.Add($lblCD)
+
+    $btnYes = New-Object System.Windows.Forms.Button
+    $btnYes.Text = 'ตกลง (รีสตาร์ทใน 10 วิ)'
+    $btnYes.Location = New-Object System.Drawing.Point(40, 120)
+    $btnYes.Size = New-Object System.Drawing.Size(200, 38)
+    $btnYes.BackColor = [System.Drawing.Color]::FromArgb(200, 60, 60)
+    $btnYes.ForeColor = [System.Drawing.Color]::White
+    $btnYes.FlatStyle = 'Flat'
+    $btnYes.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $popup.Controls.Add($btnYes)
+
+    $btnNo = New-Object System.Windows.Forms.Button
+    $btnNo.Text = 'ยกเลิก'
+    $btnNo.Location = New-Object System.Drawing.Point(260, 120)
+    $btnNo.Size = New-Object System.Drawing.Size(170, 38)
+    $popup.Controls.Add($btnNo)
+
+    $script:rsCountdown = 10
+    $lblCD.Text = "ถ้าไม่ตัดสินใจภายใน $($script:rsCountdown) วินาที หน้าต่างนี้จะปิดเอง (ไม่รีสตาร์ท)"
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 1000
+    $timer.Add_Tick({
+        $script:rsCountdown--
+        $lblCD.Text = "ถ้าไม่ตัดสินใจภายใน $($script:rsCountdown) วินาที หน้าต่างนี้จะปิดเอง (ไม่รีสตาร์ท)"
+        if ($script:rsCountdown -le 0) { $timer.Stop(); $popup.Close() }
+    })
+    $timer.Start()
+
+    $btnYes.Add_Click({
+        $timer.Stop()
+        try {
+            & shutdown.exe /r /t 10 /c 'IT Asset Sync: รีสตาร์ทตามคำขอ' | Out-Null
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show("รีสตาร์ทไม่ได้: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+        }
+        $popup.Close()
+    })
+    $btnNo.Add_Click({ $timer.Stop(); $popup.Close() })
+
+    [void]$popup.ShowDialog()
+    $timer.Dispose()
+}
+
 # === Entry point ============================================================
-try {
-    $script:Config = Read-Config
-    Show-MainWindow (Get-SystemInfo)
-} catch {
-    [System.Windows.Forms.MessageBox]::Show("Fatal error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
-    exit 1
+# When $env:ITASSET_LIBRARY_MODE is set, skip the GUI launch so other scripts
+# can dot-source this file and call functions like Get-SystemInfo headlessly.
+if (-not $env:ITASSET_LIBRARY_MODE) {
+    try {
+        $script:Config = Read-Config
+        Show-MainWindow (Get-SystemInfo)
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show("Fatal error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+        exit 1
+    }
 }
