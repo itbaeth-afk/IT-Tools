@@ -16,7 +16,7 @@
       <option value="">-- สถานะ --</option>
       <option value="open" {% if filters.status=='open' %}selected{% endif %}>เปิดอยู่ (ทั้งหมด)</option>
       {% for s in TICKET_STATUSES %}
-      <option value="{{ s }}" {% if filters.status==s %}selected{% endif %}>{{ s }}</option>
+      <option value="{{ s }}" {% if filters.status==s %}selected{% endif %}>{{ STATUS_LABELS.get(s, s) }}</option>
       {% endfor %}
     </select>
   </div>
@@ -80,7 +80,7 @@
             {% else %}<span class="text-muted">—</span>{% endif %}
           </td>
           <td>{{ t.reporter_name or '—' }}</td>
-          <td><span class="badge bg-status-{{ t.status }}">{{ t.status }}</span></td>
+          <td><span class="badge bg-status-{{ t.status }}">{{ STATUS_LABELS.get(t.status, t.status) }}</span></td>
           <td>{% if t.assignee %}{{ t.assignee.name }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
           <td><small class="text-muted">{{ t.created_at.strftime('%Y-%m-%d %H:%M') if t.created_at else '' }}</small></td>
         </tr>

@@ -40,36 +40,40 @@
 </div>
 {% endif %}
 
-{# === KPI tiles === #}
+{# === KPI tiles (3 main ticket statuses + closure rate) === #}
 <div class="row g-3 mb-3">
   <div class="col-6 col-md-3">
     <div class="kpi info">
       <i class="bi bi-ticket-detailed icon"></i>
       <div class="label">ใบงานเปิดอยู่</div>
       <div class="value">{{ open_count }}</div>
-      <div class="delta">รวมทุกสถานะที่ยังไม่ปิด</div>
+      <div class="delta">รวมงานค้าง + กำลังทำ</div>
     </div>
   </div>
   <div class="col-6 col-md-3">
-    <div class="kpi {% if by_status['new'] %}warn{% endif %}">
-      <i class="bi bi-inbox icon"></i>
-      <div class="label">รอรับงาน (Pool)</div>
-      <div class="value">{{ by_status['new'] }}</div>
-      <div class="delta">{% if by_status['new'] %}ต้องการคนรับ{% else %}เคลียร์แล้ว ✓{% endif %}</div>
+    <a href="/tickets?status=stalled" class="text-decoration-none text-reset">
+    <div class="kpi {% if by_status['stalled'] %}warn{% endif %}">
+      <i class="bi bi-hourglass-split icon"></i>
+      <div class="label">งานค้าง</div>
+      <div class="value">{{ by_status['stalled'] }}</div>
+      <div class="delta">{% if by_status['stalled'] %}รอรับ / รอชิ้นส่วน / รอ user{% else %}เคลียร์แล้ว ✓{% endif %}</div>
     </div>
+    </a>
   </div>
   <div class="col-6 col-md-3">
+    <a href="/tickets?status=working" class="text-decoration-none text-reset">
     <div class="kpi">
       <i class="bi bi-tools icon"></i>
-      <div class="label">กำลังดำเนินการ</div>
-      <div class="value">{{ by_status['in_progress'] }}</div>
-      <div class="delta">รอ {{ by_status['waiting'] }} · กำหนด {{ by_status['assigned'] }}</div>
+      <div class="label">กำลังทำ</div>
+      <div class="value">{{ by_status['working'] }}</div>
+      <div class="delta">แอดมินกำลังดำเนินการ</div>
     </div>
+    </a>
   </div>
   <div class="col-6 col-md-3">
     <div class="kpi success">
       <i class="bi bi-check2-circle icon"></i>
-      <div class="label">ปิดวันนี้ / สัปดาห์นี้</div>
+      <div class="label">เสร็จแล้ว (วันนี้ / สัปดาห์นี้)</div>
       <div class="value">{{ resolved_today }} <small class="text-muted">/ {{ resolved_this_week }}</small></div>
       <div class="delta">อุปกรณ์รวม {{ total_assets }} เครื่อง</div>
     </div>
@@ -99,21 +103,6 @@
             </div>
           </div>
           <div id="chart-trend"></div>
-          <div class="pending-pills mt-2">
-            <small class="text-muted me-2">งานค้าง:</small>
-            <a class="pending-pill pp-new" href="/tickets?status=new">
-              <span class="dot"></span> รอรับ <strong>{{ pending.new or 0 }}</strong>
-            </a>
-            <a class="pending-pill pp-assigned" href="/tickets?status=assigned">
-              <span class="dot"></span> ถูกมอบหมาย <strong>{{ pending.assigned or 0 }}</strong>
-            </a>
-            <a class="pending-pill pp-progress" href="/tickets?status=in_progress">
-              <span class="dot"></span> กำลังดำเนินการ <strong>{{ pending.in_progress or 0 }}</strong>
-            </a>
-            <a class="pending-pill pp-waiting" href="/tickets?status=waiting">
-              <span class="dot"></span> รอชิ้นส่วน/ผู้ใช้ <strong>{{ pending.waiting or 0 }}</strong>
-            </a>
-          </div>
         </div>
       </div>
 
@@ -261,7 +250,7 @@
                 <td><a href="/tickets/{{ t.id }}" class="text-decoration-none fw-semibold">{{ t.code }}</a></td>
                 <td class="text-truncate" style="max-width:240px">{{ t.title }}</td>
                 <td class="d-none d-md-table-cell"><span class="badge bg-prio-{{ t.priority }}">{{ t.priority }}</span></td>
-                <td><span class="badge bg-status-{{ t.status }}">{{ t.status }}</span></td>
+                <td><span class="badge bg-status-{{ t.status }}">{{ STATUS_LABELS.get(t.status, t.status) }}</span></td>
                 <td class="d-none d-md-table-cell">
                   {% if t.assignee %}{{ t.assignee.full_name or t.assignee.username }}
                   {% else %}<span class="text-muted">—</span>{% endif %}

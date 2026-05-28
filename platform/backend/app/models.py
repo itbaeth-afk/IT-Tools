@@ -77,15 +77,17 @@ class AssetType:
 
 
 class TicketStatus:
-    NEW = "new"                 # in the pool, not yet picked up
-    ASSIGNED = "assigned"       # has an owner, not started
-    IN_PROGRESS = "in_progress"
-    WAITING = "waiting"         # waiting for parts / user
-    RESOLVED = "resolved"
-    CLOSED = "closed"
-    CANCELLED = "cancelled"
-    OPEN_STATES = (NEW, ASSIGNED, IN_PROGRESS, WAITING)
-    ALL = (NEW, ASSIGNED, IN_PROGRESS, WAITING, RESOLVED, CLOSED, CANCELLED)
+    """Three states, deliberately coarse. The user asked for "กำลังทำ /
+    งานค้าง / เสร็จแล้ว" and not the previous 7-way breakdown -- so the
+    in-pool / assigned / waiting-for-parts variants all live under
+    STALLED, and resolved / closed / cancelled all live under DONE.
+    """
+    STALLED = "stalled"          # งานค้าง: in pool, assigned-but-not-started,
+                                 #          or paused waiting for parts/user
+    WORKING = "working"          # กำลังทำ: admin is actively on it
+    DONE = "done"                # เสร็จแล้ว: resolved / closed / cancelled
+    OPEN_STATES = (STALLED, WORKING)
+    ALL = (STALLED, WORKING, DONE)
 
 
 class TicketCategory:
@@ -333,7 +335,7 @@ class Ticket(Base):
     due_date = Column(Date, index=True)                    # "ด่วน ภายในวันที่"
 
     # workflow — indexed for the dashboard's by-status / overdue queries
-    status = Column(String(20), default=TicketStatus.NEW, nullable=False, index=True)
+    status = Column(String(20), default=TicketStatus.STALLED, nullable=False, index=True)
     assigned_user_id = Column(Integer, ForeignKey("users.id"), index=True)
 
     # IT side of the form

@@ -111,7 +111,9 @@ def assign_new_ticket(db: Session, ticket: Ticket) -> User | None:
         user = _next_round_robin(db)
         if user:
             ticket.assigned_user_id = user.id
-            ticket.status = TicketStatus.ASSIGNED
+            # Round-robin auto-assign flips straight to WORKING -- someone is
+            # responsible immediately, so it's no longer in the "stalled" pile.
+            ticket.status = TicketStatus.WORKING
             ticket.assigned_at = datetime.utcnow()
             add_event(
                 db, ticket, EventType.ASSIGNED, actor="system",
@@ -122,12 +124,12 @@ def assign_new_ticket(db: Session, ticket: Ticket) -> User | None:
 
 
 def claim_ticket(db: Session, ticket: Ticket, user: User) -> None:
-    """An admin picks an unassigned ticket out of the pool."""
+    """An admin picks a stalled ticket out of the pool."""
     if ticket.assigned_user_id and ticket.assigned_user_id != user.id:
         raise ValueError("งานนี้ถูกรับไปแล้ว")
     ticket.assigned_user_id = user.id
-    if ticket.status == TicketStatus.NEW:
-        ticket.status = TicketStatus.ASSIGNED
+    if ticket.status == TicketStatus.STALLED:
+        ticket.status = TicketStatus.WORKING
         ticket.assigned_at = datetime.utcnow()
     add_event(db, ticket, EventType.CLAIMED, actor=_display_name(user),
               note=f"{_display_name(user)} รับงาน")
@@ -136,8 +138,8 @@ def claim_ticket(db: Session, ticket: Ticket, user: User) -> None:
 def reassign_ticket(db: Session, ticket: Ticket, user: User, by: str) -> None:
     """Supervisor (re)assigns a ticket to a specific admin."""
     ticket.assigned_user_id = user.id
-    if ticket.status == TicketStatus.NEW:
-        ticket.status = TicketStatus.ASSIGNED
+    if ticket.status == TicketStatus.STALLED:
+        ticket.status = TicketStatus.WORKING
         ticket.assigned_at = datetime.utcnow()
     add_event(db, ticket, EventType.REASSIGNED, actor=by,
               note=f"มอบหมายให้ {_display_name(user)}")
@@ -149,11 +151,15 @@ def change_status(
     old = ticket.status
     ticket.status = new_status
     now = datetime.utcnow()
-    if new_status == TicketStatus.IN_PROGRESS and not ticket.started_at:
+    if new_status == TicketStatus.WORKING and not ticket.started_at:
         ticket.started_at = now
-    elif new_status == TicketStatus.RESOLVED:
-        ticket.resolved_at = now
-    elif new_status == TicketStatus.CLOSED:
-        ticket.closed_at = now
+    elif new_status == TicketStatus.DONE:
+        # First time landing in DONE -- stamp both resolved_at and closed_at
+        # so the Dashboard counts (resolved_today / resolved_this_week) and
+        # the "closed" KPI tile keep working.
+        if not ticket.resolved_at:
+            ticket.resolved_at = now
+        if not ticket.closed_at:
+            ticket.closed_at = now
     add_event(db, ticket, EventType.STATUS_CHANGED, actor=by, note=note,
               from_status=old, to_status=new_status)

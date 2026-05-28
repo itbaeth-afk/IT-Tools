@@ -79,13 +79,10 @@ html, body {
 .table td, .table th { vertical-align: middle; }
 
 /* --- Badges --- */
-.badge.bg-status-new        { background: #94a3b8 !important; }
-.badge.bg-status-assigned   { background: #3b82f6 !important; }
-.badge.bg-status-in_progress{ background: #f59e0b !important; }
-.badge.bg-status-waiting    { background: #a78bfa !important; }
-.badge.bg-status-resolved   { background: #10b981 !important; }
-.badge.bg-status-closed     { background: #475569 !important; }
-.badge.bg-status-cancelled  { background: #ef4444 !important; }
+/* 3 ticket statuses (working / stalled / done) — coarse on purpose */
+.badge.bg-status-stalled    { background: #f59e0b !important; }  /* งานค้าง */
+.badge.bg-status-working    { background: #3b82f6 !important; }  /* กำลังทำ */
+.badge.bg-status-done       { background: #10b981 !important; }  /* เสร็จแล้ว */
 
 .badge.bg-prio-low    { background: #94a3b8 !important; }
 .badge.bg-prio-normal { background: #3b82f6 !important; }

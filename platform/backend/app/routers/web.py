@@ -67,6 +67,12 @@ def ctx(request: Request, **extra) -> dict:
         "TICKET_CATEGORIES": TicketCategory.ALL,
         "PRIORITIES": Priority.ALL,
         "ROLES": Role.ALL,
+        # Thai labels for the 3 ticket statuses
+        "STATUS_LABELS": {
+            "stalled": "งานค้าง",
+            "working": "กำลังทำ",
+            "done":    "เสร็จแล้ว",
+        },
     }
     base.update(extra)
     return base
@@ -490,8 +496,9 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
         .limit(12).all()
     )
 
-    # Pending breakdown for slide 1
+    # Backwards-compat helper map used by some KPI templates.
     pending = {s: by_status.get(s, 0) for s in TicketStatus.OPEN_STATES}
+    by_status_with_aliases = dict(by_status)
 
     chart_data = {
         "trend": {
@@ -644,7 +651,7 @@ def ticket_new_submit(
         reporter_name=reporter_name.strip() or None,
         reporter_contact=reporter_contact.strip() or None,
         department=department.strip() or None,
-        status=TicketStatus.NEW,
+        status=TicketStatus.STALLED,
     )
     db.add(ticket)
     db.flush()
@@ -732,10 +739,9 @@ def ticket_resolve(
     ticket.resolution = resolution.strip() or None
     ticket.result = result if result in TicketResult.ALL else None
     ticket.verified_by = verified_by.strip() or None
-    new_status = (
-        TicketStatus.CLOSED if result == TicketResult.BREAKDOWN
-        else TicketStatus.RESOLVED
-    )
+    # Both successful resolution and break-down now collapse into DONE; the
+    # distinction is preserved in ticket.result so reports still see it.
+    new_status = TicketStatus.DONE
     assignment.change_status(db, ticket, new_status,
                              by=request.session.get("user", "web"),
                              note=resolution.strip() or None)

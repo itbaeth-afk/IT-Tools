@@ -212,7 +212,7 @@
           {% for t in asset.tickets|reverse %}
           <li class="mb-2">
             <a href="/tickets/{{ t.id }}" class="text-decoration-none fw-semibold">{{ t.code }}</a>
-            <span class="badge bg-status-{{ t.status }}">{{ t.status }}</span>
+            <span class="badge bg-status-{{ t.status }}">{{ STATUS_LABELS.get(t.status, t.status) }}</span>
             <div class="small text-muted">{{ t.title }}</div>
           </li>
           {% endfor %}
