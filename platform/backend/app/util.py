@@ -100,3 +100,73 @@ def gen_ticket_code(db: Session, prefix: str = "RT") -> str:
         except (ValueError, IndexError):
             seq = 1
     return f"{prefix}-{year}-{seq:04d}"
+
+
+# --- Asset audit log helpers -----------------------------------------------
+# Fields whose changes are worth recording in AssetHistory.
+_AUDITED_FIELDS = ("assigned_user", "department", "status", "antivirus_expiry", "antivirus")
+
+
+def asset_snapshot(asset) -> dict:
+    """Capture the fields we audit on an Asset, *before* changes are applied,
+    so log_asset_changes() can diff them afterwards."""
+    return {f: getattr(asset, f) for f in _AUDITED_FIELDS}
+
+
+def log_asset_changes(db: Session, asset, before: dict | None, actor: str) -> None:
+    """Append AssetHistory rows for noteworthy changes. Caller commits.
+
+    `before=None` means this is a fresh asset; we log one CREATED row
+    plus an initial ASSIGNMENT if assigned_user is already set.
+    Otherwise we diff each audited field and emit one row per real
+    change.
+
+    AV renewals are special: we only count it as a renewal when the
+    expiry moves *forward* (or is set for the first time), and we bump
+    `asset.antivirus_renewal_count` so the asset detail page can show
+    "ต่ออายุไปแล้ว N ครั้ง" without re-counting AssetHistory each
+    request.
+    """
+    from .models import AssetEventType, AssetHistory  # local import
+
+    def add(type_, summary):
+        db.add(AssetHistory(asset_id=asset.id, type=type_,
+                            summary=summary, actor=actor))
+
+    if before is None:
+        label = asset.pc_name or asset.serial_number or asset.device_code or f"#{asset.id}"
+        add(AssetEventType.CREATED, f"สร้างอุปกรณ์: {label}")
+        if asset.assigned_user:
+            add(AssetEventType.ASSIGNMENT,
+                f"มอบหมาย: (ว่าง) → {asset.assigned_user}")
+        if asset.antivirus_expiry:
+            asset.antivirus_renewal_count = (asset.antivirus_renewal_count or 0) + 1
+            add(AssetEventType.AV_RENEWAL,
+                f"ตั้งวันหมดอายุ AV: {asset.antivirus_expiry} "
+                f"(ครั้งที่ {asset.antivirus_renewal_count})")
+        return
+
+    # assigned_user
+    old_u = before.get("assigned_user") or ""
+    new_u = asset.assigned_user or ""
+    if old_u != new_u:
+        add(AssetEventType.ASSIGNMENT,
+            f"มอบหมาย: {old_u or '(ว่าง)'} → {new_u or '(ว่าง)'}")
+
+    # status
+    old_s = before.get("status") or ""
+    new_s = asset.status or ""
+    if old_s != new_s:
+        add(AssetEventType.STATUS_CHANGE,
+            f"สถานะ: {old_s or '?'} → {new_s or '?'}")
+
+    # antivirus_expiry — count as renewal only when expiry moves forward
+    old_av = before.get("antivirus_expiry")
+    new_av = asset.antivirus_expiry
+    if old_av != new_av:
+        is_renewal = bool(new_av) and (not old_av or new_av > old_av)
+        if is_renewal:
+            asset.antivirus_renewal_count = (asset.antivirus_renewal_count or 0) + 1
+            add(AssetEventType.AV_RENEWAL,
+                f"ต่ออายุ AV: {old_av or '(ไม่เคยตั้ง)'} → {new_av} "
+                f"(ครั้งที่ {asset.antivirus_renewal_count})")

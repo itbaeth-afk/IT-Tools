@@ -21,8 +21,12 @@ from ..models import (
     MIN_PASSWORD_LENGTH,
     AssignmentMode,
     Asset,
+    AssetHistory,
     AssetStatus,
     AssetType,
+    Consumable,
+    ConsumableCategory,
+    ConsumableIssue,
     EventType,
     Priority,
     Reporter,
@@ -36,7 +40,7 @@ from ..models import (
     User,
     UserRole,
 )
-from ..util import gen_ticket_code, parse_date
+from ..util import asset_snapshot, gen_ticket_code, log_asset_changes, parse_date
 
 router = APIRouter()
 settings = get_settings()
@@ -718,8 +722,14 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
     asset = db.get(Asset, asset_id)
     if not asset:
         return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
+    history = (
+        db.query(AssetHistory)
+        .filter(AssetHistory.asset_id == asset.id)
+        .order_by(AssetHistory.created_at.desc())
+        .all()
+    )
     return templates.TemplateResponse("asset_detail.html",
-                                      ctx(request, asset=asset))
+                                      ctx(request, asset=asset, history=history))
 
 
 @router.get("/assets/{asset_id}/edit", response_class=HTMLResponse)
@@ -757,10 +767,13 @@ async def asset_new_submit(request: Request, db: Session = Depends(get_db)):
     asset = Asset()
     _apply_asset_form(asset, form)
     if not asset.status:
-        asset.status = AssetStatus.ACTIVE
+        asset.status = AssetStatus.ACTIVE if asset.assigned_user else AssetStatus.AVAILABLE
     if not asset.asset_type:
         asset.asset_type = AssetType.OTHER
     db.add(asset)
+    db.flush()  # so AssetHistory rows can reference asset.id
+    log_asset_changes(db, asset, before=None,
+                      actor=request.session.get("user", "web"))
     db.commit()
     return RedirectResponse(f"/assets/{asset.id}?msg=บันทึกแล้ว&kind=success",
                             status_code=303)
@@ -772,8 +785,11 @@ async def asset_edit_submit(asset_id: int, request: Request,
     asset = db.get(Asset, asset_id)
     if not asset:
         return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
+    before = asset_snapshot(asset)
     form = dict(await request.form())
     _apply_asset_form(asset, form)
+    log_asset_changes(db, asset, before,
+                      actor=request.session.get("user", "web"))
     db.commit()
     return RedirectResponse(f"/assets/{asset_id}?msg=บันทึกแล้ว&kind=success",
                             status_code=303)
@@ -840,11 +856,10 @@ def assets_export(db: Session = Depends(get_db)):
     )
 
 
-# --- reporters (Telegram registrations) -----------------------------------
-@router.get("/reporters", response_class=HTMLResponse)
-def reporters_list(request: Request, db: Session = Depends(get_db)):
-    rows = db.query(Reporter).order_by(Reporter.registered_at.desc()).all()
-    return templates.TemplateResponse("reporters.html", ctx(request, reporters=rows))
+# Old /reporters standalone page has been folded into /settings?tab=reporters
+@router.get("/reporters")
+def reporters_redirect():
+    return RedirectResponse("/settings?tab=reporters", status_code=303)
 
 
 # --- settings (hub page with tabs) ----------------------------------------
@@ -856,7 +871,17 @@ def settings_page(
 ):
     mode = assignment.get_assignment_mode(db)
     users = db.query(User).order_by(User.is_active.desc(), User.username).all()
-    active_tab = tab if tab in ("mode", "staff") else "mode"
+    reporters = (
+        db.query(Reporter)
+        .order_by(Reporter.is_active.desc(), Reporter.registered_at.desc())
+        .all()
+    )
+    assets_for_picker = (
+        db.query(Asset)
+        .order_by(Asset.asset_type, Asset.device_code, Asset.pc_name)
+        .all()
+    )
+    active_tab = tab if tab in ("mode", "staff", "reporters") else "mode"
     return templates.TemplateResponse(
         "settings.html",
         ctx(
@@ -864,6 +889,8 @@ def settings_page(
             assignment_mode=mode,
             ASSIGNMENT_MODES=AssignmentMode.ALL,
             users=users,
+            reporters=reporters,
+            assets_for_picker=assets_for_picker,
             ROLES=UserRole.ALL,
             MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH,
             active_tab=active_tab,
@@ -881,3 +908,214 @@ def settings_save(
         assignment.set_setting(db, "assignment_mode", assignment_mode)
         db.commit()
     return flash("/settings?tab=mode", "บันทึกการตั้งค่าแล้ว")
+
+
+# === Reporters (Telegram-registered employees) =============================
+_REPORTERS_FLASH_URL = "/settings?tab=reporters"
+
+
+@router.post("/reporters/new")
+def reporters_new(
+    request: Request, db: Session = Depends(get_db),
+    telegram_chat_id: str = Form(...),
+    name: str = Form(...),
+    department: str = Form(""),
+    branch: str = Form(""),
+    email: str = Form(""),
+    phone: str = Form(""),
+    asset_id: int | None = Form(None),
+):
+    tg = telegram_chat_id.strip()
+    n = name.strip()
+    if not tg or not n:
+        return flash(_REPORTERS_FLASH_URL, "ต้องใส่ Telegram chat ID และชื่อ", "danger")
+    if db.query(Reporter).filter(Reporter.telegram_chat_id == tg).first():
+        return flash(_REPORTERS_FLASH_URL, f"chat ID '{tg}' ถูกใช้แล้ว", "danger")
+    db.add(Reporter(
+        telegram_chat_id=tg,
+        name=n,
+        department=department.strip() or None,
+        branch=branch.strip() or None,
+        email=email.strip() or None,
+        phone=phone.strip() or None,
+        asset_id=asset_id or None,
+        is_active=True,
+    ))
+    db.commit()
+    return flash(_REPORTERS_FLASH_URL, f"เพิ่ม '{n}' เข้ารายชื่อพนักงานผู้แจ้งแล้ว")
+
+
+@router.post("/reporters/{reporter_id}/edit")
+def reporters_edit(
+    reporter_id: int, db: Session = Depends(get_db),
+    name: str = Form(...),
+    department: str = Form(""),
+    branch: str = Form(""),
+    email: str = Form(""),
+    phone: str = Form(""),
+    asset_id: int | None = Form(None),
+):
+    r = db.get(Reporter, reporter_id)
+    if not r:
+        return flash(_REPORTERS_FLASH_URL, "ไม่พบรายชื่อ", "danger")
+    r.name = name.strip() or r.name
+    r.department = department.strip() or None
+    r.branch = branch.strip() or None
+    r.email = email.strip() or None
+    r.phone = phone.strip() or None
+    r.asset_id = asset_id or None
+    db.commit()
+    return flash(_REPORTERS_FLASH_URL, "บันทึกแล้ว")
+
+
+@router.post("/reporters/{reporter_id}/toggle-active")
+def reporters_toggle_active(reporter_id: int, db: Session = Depends(get_db)):
+    r = db.get(Reporter, reporter_id)
+    if r:
+        r.is_active = not r.is_active
+        db.commit()
+    return flash(_REPORTERS_FLASH_URL, "อัปเดตสถานะแล้ว")
+
+
+@router.post("/reporters/{reporter_id}/delete")
+def reporters_delete(reporter_id: int, db: Session = Depends(get_db)):
+    r = db.get(Reporter, reporter_id)
+    if r:
+        db.delete(r)
+        db.commit()
+    return flash(_REPORTERS_FLASH_URL, "ลบเรียบร้อย")
+
+
+# === Consumables (mice, keyboards, ...) ====================================
+@router.get("/consumables", response_class=HTMLResponse)
+def consumables_list(request: Request, db: Session = Depends(get_db),
+                     category: str | None = None, q: str | None = None,
+                     low: str | None = None):
+    query = db.query(Consumable)
+    if category:
+        query = query.filter(Consumable.category == category)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(or_(
+            Consumable.name.ilike(like),
+            Consumable.brand.ilike(like),
+            Consumable.model.ilike(like),
+        ))
+    if low == "1":
+        query = query.filter(Consumable.stock_qty <= Consumable.low_stock_threshold)
+    items = query.order_by(Consumable.category, Consumable.name).all()
+
+    # Per-user totals across the whole inventory (for the right-side panel)
+    by_user = (
+        db.query(ConsumableIssue.issued_to, func.sum(ConsumableIssue.qty))
+        .group_by(ConsumableIssue.issued_to)
+        .order_by(func.sum(ConsumableIssue.qty).desc())
+        .limit(20)
+        .all()
+    )
+
+    return templates.TemplateResponse(
+        "consumables.html",
+        ctx(request, items=items, by_user=by_user,
+            CATEGORIES=ConsumableCategory.ALL,
+            filters={"category": category, "q": q, "low": low}),
+    )
+
+
+@router.get("/consumables/{cid}", response_class=HTMLResponse)
+def consumable_detail(cid: int, request: Request, db: Session = Depends(get_db)):
+    item = db.get(Consumable, cid)
+    if not item:
+        return RedirectResponse("/consumables?msg=ไม่พบรายการ&kind=danger", status_code=303)
+    issues = (
+        db.query(ConsumableIssue)
+        .filter(ConsumableIssue.consumable_id == cid)
+        .order_by(ConsumableIssue.issued_at.desc())
+        .all()
+    )
+    return templates.TemplateResponse(
+        "consumable_detail.html",
+        ctx(request, item=item, issues=issues),
+    )
+
+
+@router.post("/consumables/new")
+def consumables_new(
+    request: Request, db: Session = Depends(get_db),
+    name: str = Form(...),
+    category: str = Form(ConsumableCategory.OTHER),
+    brand: str = Form(""), model: str = Form(""),
+    unit: str = Form("ชิ้น"),
+    stock_qty: int = Form(0),
+    low_stock_threshold: int = Form(5),
+):
+    if not name.strip():
+        return flash("/consumables", "ต้องมีชื่อรายการ", "danger")
+    if category not in ConsumableCategory.ALL:
+        category = ConsumableCategory.OTHER
+    db.add(Consumable(
+        name=name.strip(),
+        category=category,
+        brand=brand.strip() or None,
+        model=model.strip() or None,
+        unit=unit.strip() or "ชิ้น",
+        stock_qty=max(0, stock_qty),
+        low_stock_threshold=max(0, low_stock_threshold),
+    ))
+    db.commit()
+    return flash("/consumables", f"เพิ่ม '{name}' แล้ว")
+
+
+@router.post("/consumables/{cid}/issue")
+def consumables_issue(
+    cid: int, request: Request, db: Session = Depends(get_db),
+    issued_to: str = Form(...),
+    department: str = Form(""),
+    qty: int = Form(1),
+    note: str = Form(""),
+):
+    item = db.get(Consumable, cid)
+    if not item:
+        return flash("/consumables", "ไม่พบรายการ", "danger")
+    to = issued_to.strip()
+    if not to:
+        return flash("/consumables", "ต้องระบุผู้รับ", "danger")
+    q = max(1, qty)
+    if item.stock_qty < q:
+        return flash("/consumables",
+                     f"สต็อกไม่พอ ('{item.name}' เหลือ {item.stock_qty} {item.unit})",
+                     "danger")
+    item.stock_qty -= q
+    db.add(ConsumableIssue(
+        consumable_id=item.id,
+        issued_to=to,
+        department=department.strip() or None,
+        qty=q,
+        note=note.strip() or None,
+        issued_by=request.session.get("user", "web"),
+    ))
+    db.commit()
+    return flash("/consumables", f"เบิก '{item.name}' × {q} ให้ {to} แล้ว")
+
+
+@router.post("/consumables/{cid}/restock")
+def consumables_restock(
+    cid: int, db: Session = Depends(get_db),
+    qty: int = Form(...),
+):
+    item = db.get(Consumable, cid)
+    if not item:
+        return flash("/consumables", "ไม่พบรายการ", "danger")
+    q = max(1, qty)
+    item.stock_qty += q
+    db.commit()
+    return flash("/consumables", f"เพิ่มสต็อก '{item.name}' อีก {q} {item.unit}")
+
+
+@router.post("/consumables/{cid}/delete")
+def consumables_delete(cid: int, db: Session = Depends(get_db)):
+    item = db.get(Consumable, cid)
+    if item:
+        db.delete(item)
+        db.commit()
+    return flash("/consumables", "ลบรายการแล้ว")

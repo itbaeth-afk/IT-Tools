@@ -71,6 +71,36 @@
 
     <div class="card mb-3">
       <div class="card-body">
+        <h5 class="card-title"><i class="bi bi-clock-history"></i> ประวัติการใช้งาน</h5>
+        {% if asset.antivirus_renewal_count %}
+        <p class="small text-muted mb-2">
+          <i class="bi bi-shield-check text-success"></i>
+          ต่ออายุ Antivirus แล้ว <strong>{{ asset.antivirus_renewal_count }}</strong> ครั้ง
+        </p>
+        {% endif %}
+        {% if history %}
+        <ul class="event-list">
+          {% for h in history %}
+          <li>
+            <div>
+              <span class="badge bg-secondary">{{ h.type }}</span>
+              <span>{{ h.summary }}</span>
+            </div>
+            <small>
+              {{ h.actor or 'system' }} ·
+              {{ h.created_at.strftime('%Y-%m-%d %H:%M') if h.created_at else '' }}
+            </small>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+          <p class="text-muted mb-0">ยังไม่มีประวัติ</p>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-body">
         <h5 class="card-title">ใบงานที่เกี่ยวข้อง</h5>
         {% if asset.tickets %}
         <ul class="list-unstyled mb-0">

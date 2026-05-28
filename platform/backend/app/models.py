@@ -35,11 +35,33 @@ class Role:
 
 class AssetStatus:
     ACTIVE = "Active"
+    AVAILABLE = "Available"   # ว่าง / เหลือในสต็อก รอจ่ายให้ผู้ใช้
     REPAIR = "Repair"
-    SPARE = "Spare"
+    SPARE = "Spare"           # สำรอง (เก็บไว้, อาจยังไม่พร้อมจ่าย)
     INACTIVE = "Inactive"
     RETIRED = "Retired"
-    ALL = (ACTIVE, REPAIR, SPARE, INACTIVE, RETIRED)
+    ALL = (ACTIVE, AVAILABLE, REPAIR, SPARE, INACTIVE, RETIRED)
+
+
+class AssetEventType:
+    CREATED = "created"
+    ASSIGNMENT = "assignment"        # assigned_user changed
+    AV_RENEWAL = "av_renewal"        # antivirus_expiry pushed forward
+    STATUS_CHANGE = "status_change"
+    NOTE = "note"
+    ALL = (CREATED, ASSIGNMENT, AV_RENEWAL, STATUS_CHANGE, NOTE)
+
+
+class ConsumableCategory:
+    MOUSE = "mouse"
+    KEYBOARD = "keyboard"
+    HEADSET = "headset"
+    WEBCAM = "webcam"
+    CABLE = "cable"
+    USB = "usb"
+    ADAPTER = "adapter"
+    OTHER = "other"
+    ALL = (MOUSE, KEYBOARD, HEADSET, WEBCAM, CABLE, USB, ADAPTER, OTHER)
 
 
 class AssetType:
@@ -150,6 +172,9 @@ class Asset(Base):
     antivirus = Column(String(200))
     antivirus_expiry = Column(Date)
     antivirus_count = Column(Integer)
+    # Counts how many times antivirus_expiry has been pushed forward
+    # (auto-incremented whenever the collector or web edit moves the date).
+    antivirus_renewal_count = Column(Integer, default=0, nullable=False)
     purchase_date = Column(Date)
     warranty_expiry = Column(Date)
     remote_id = Column(String(100))                      # AnyDesk / RustDesk id
@@ -171,10 +196,76 @@ class Asset(Base):
 
     tickets = relationship("Ticket", back_populates="asset")
     reporters = relationship("Reporter", back_populates="asset")
+    history = relationship(
+        "AssetHistory",
+        back_populates="asset",
+        order_by="AssetHistory.created_at.desc()",
+        cascade="all, delete-orphan",
+    )
 
     @property
     def label(self) -> str:
         return self.device_code or self.pc_name or self.serial_number or f"#{self.id}"
+
+
+class AssetHistory(Base):
+    """Audit trail for a single asset. Drives the "ประวัติการใช้งาน"
+    section on the asset detail page — every assignment change, AV
+    renewal, status change appends one row here.
+    """
+    __tablename__ = "asset_history"
+    id = Column(Integer, primary_key=True)
+    asset_id = Column(Integer, ForeignKey("assets.id"), nullable=False, index=True)
+    type = Column(String(30), nullable=False)
+    summary = Column(String(500))
+    note = Column(Text)
+    actor = Column(String(200))   # username, "collector", or "system"
+    created_at = Column(DateTime, server_default=func.now())
+
+    asset = relationship("Asset", back_populates="history")
+
+
+class Consumable(Base):
+    """Inventoried supply items (mice, keyboards, cables, ...) that get
+    issued (เบิก) to employees. One row per product type; stock_qty
+    decrements on issue and bumps back up on restock.
+    """
+    __tablename__ = "consumables"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(200), nullable=False)
+    category = Column(String(30), default=ConsumableCategory.OTHER, nullable=False)
+    brand = Column(String(100))
+    model = Column(String(200))
+    unit = Column(String(20), default="ชิ้น", nullable=False)
+    stock_qty = Column(Integer, default=0, nullable=False)
+    low_stock_threshold = Column(Integer, default=5, nullable=False)
+    note = Column(Text)
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    issues = relationship(
+        "ConsumableIssue",
+        back_populates="consumable",
+        order_by="ConsumableIssue.issued_at.desc()",
+        cascade="all, delete-orphan",
+    )
+
+
+class ConsumableIssue(Base):
+    """One row per "เบิก". Per-user totals come from grouping on
+    `issued_to`.
+    """
+    __tablename__ = "consumable_issues"
+    id = Column(Integer, primary_key=True)
+    consumable_id = Column(Integer, ForeignKey("consumables.id"), nullable=False, index=True)
+    issued_to = Column(String(200), nullable=False, index=True)  # employee name (free text)
+    department = Column(String(200))
+    qty = Column(Integer, default=1, nullable=False)
+    note = Column(Text)
+    issued_by = Column(String(200))     # admin username
+    issued_at = Column(DateTime, server_default=func.now())
+
+    consumable = relationship("Consumable", back_populates="issues")
 
 
 # NOTE: The old Staff table has been folded into User. A logged-in

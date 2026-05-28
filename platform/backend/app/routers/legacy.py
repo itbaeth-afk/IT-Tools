@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..database import get_db
 from ..models import Antivirus, Asset, AssetStatus, AssetType, Department
-from ..util import parse_date, parse_dt, parse_storage
+from ..util import asset_snapshot, log_asset_changes, parse_date, parse_dt, parse_storage
 
 router = APIRouter()
 settings = get_settings()
@@ -120,10 +120,14 @@ def _submit(db: Session, data) -> dict:
         return {"ok": False, "error": "Missing SerialNumber"}
     serial = str(data["SerialNumber"])
     a = db.query(Asset).filter(Asset.serial_number == serial).first()
-    action = "updated" if a else "inserted"
-    if not a:
+    is_new = a is None
+    if is_new:
         a = Asset(serial_number=serial, status=AssetStatus.ACTIVE, asset_type=AssetType.PC)
         db.add(a)
+        db.flush()  # so AssetHistory rows can reference a.id
+        before = None
+    else:
+        before = asset_snapshot(a)
 
     for jkey, attr in FIELD_MAP.items():
         if jkey not in data:
@@ -149,8 +153,13 @@ def _submit(db: Session, data) -> dict:
     if not a.status:
         a.status = AssetStatus.ACTIVE
 
+    # Append AssetHistory rows for noteworthy changes (assignment, AV
+    # renewal, status). actor is "collector" because this path is the
+    # PowerShell .exe writing in.
+    log_asset_changes(db, a, before, actor="collector")
+
     db.commit()
-    return {"ok": True, "action": action}
+    return {"ok": True, "action": "inserted" if is_new else "updated"}
 
 
 def _add_option(db: Session, model, name: str | None) -> dict:

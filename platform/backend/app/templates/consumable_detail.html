@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1><i class="bi bi-box-seam"></i> {{ item.name }}</h1>
+  <div class="actions">
+    <a href="/consumables" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-12 col-md-4">
+    <div class="card">
+      <div class="card-body">
+        <h5 class="card-title">{{ item.brand or '' }} {{ item.model or '' }}</h5>
+        <div class="kv">
+          <div class="k">หมวด</div><div class="v"><span class="badge bg-secondary">{{ item.category }}</span></div>
+          <div class="k">สต็อก</div><div class="v"><strong>{{ item.stock_qty }} {{ item.unit }}</strong>
+            {% if item.stock_qty <= item.low_stock_threshold %}
+              <span class="badge bg-warning text-dark ms-1">ใกล้หมด</span>
+            {% endif %}
+          </div>
+          <div class="k">เกณฑ์เตือน</div><div class="v">{{ item.low_stock_threshold }}</div>
+          <div class="k">สร้างเมื่อ</div><div class="v"><small class="text-muted">{{ item.created_at.strftime('%Y-%m-%d') if item.created_at else '' }}</small></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-md-8">
+    <div class="card">
+      <div class="card-body">
+        <h5 class="card-title"><i class="bi bi-clock-history"></i> ประวัติการเบิก ({{ issues|length }} รายการ)</h5>
+        {% if issues %}
+        <div class="table-responsive">
+          <table class="table table-sm align-middle">
+            <thead>
+              <tr><th>เมื่อ</th><th>ผู้รับ</th><th class="d-none d-md-table-cell">แผนก</th>
+                  <th class="text-end">จำนวน</th><th>หมายเหตุ</th><th class="d-none d-md-table-cell">โดย</th></tr>
+            </thead>
+            <tbody>
+              {% for i in issues %}
+              <tr>
+                <td><small>{{ i.issued_at.strftime('%Y-%m-%d %H:%M') if i.issued_at else '' }}</small></td>
+                <td class="fw-semibold">{{ i.issued_to }}</td>
+                <td class="d-none d-md-table-cell">{{ i.department or '—' }}</td>
+                <td class="text-end fw-semibold">{{ i.qty }}</td>
+                <td><small>{{ i.note or '' }}</small></td>
+                <td class="d-none d-md-table-cell"><small class="text-muted">{{ i.issued_by or '—' }}</small></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% else %}
+        <p class="text-muted mb-0">ยังไม่มีการเบิก</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

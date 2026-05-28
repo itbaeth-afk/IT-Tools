@@ -39,10 +39,10 @@
       <a class="nav-link {% if request.url.path.startswith('/assets') %}active{% endif %}" href="/assets">
         <i class="bi bi-hdd-stack"></i> <span>อุปกรณ์ (Assets)</span>
       </a>
-      <a class="nav-link {% if request.url.path.startswith('/reporters') %}active{% endif %}" href="/reporters">
-        <i class="bi bi-person-badge"></i> <span>ผู้แจ้ง (Telegram)</span>
+      <a class="nav-link {% if request.url.path.startswith('/consumables') %}active{% endif %}" href="/consumables">
+        <i class="bi bi-box-seam"></i> <span>วัสดุสิ้นเปลือง</span>
       </a>
-      <a class="nav-link {% if request.url.path.startswith('/settings') or request.url.path.startswith('/users') %}active{% endif %}" href="/settings">
+      <a class="nav-link {% if request.url.path.startswith('/settings') or request.url.path.startswith('/users') or request.url.path.startswith('/reporters') %}active{% endif %}" href="/settings">
         <i class="bi bi-gear"></i> <span>ตั้งค่า</span>
       </a>
     </nav>
