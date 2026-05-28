@@ -2,10 +2,6 @@
 {% block content %}
 <div class="page-header">
   <h1><i class="bi bi-speedometer2"></i> Dashboard</h1>
-  <div class="actions">
-    <a href="/tickets/new" class="btn btn-primary"><i class="bi bi-plus-lg"></i> สร้างใบงาน</a>
-    <a href="/assets/new" class="btn btn-outline-secondary"><i class="bi bi-plus-lg"></i> เพิ่มอุปกรณ์</a>
-  </div>
 </div>
 
 {# === Alert strip — "เห็นปัญหาก่อน" === #}
@@ -75,13 +71,75 @@
       <i class="bi bi-check2-circle icon"></i>
       <div class="label">ปิดวันนี้ / สัปดาห์นี้</div>
       <div class="value">{{ resolved_today }} <small class="text-muted">/ {{ resolved_this_week }}</small></div>
-      <div class="delta">รวมอุปกรณ์ในระบบ {{ total_assets }} เครื่อง</div>
+      <div class="delta">อุปกรณ์รวม {{ total_assets }} เครื่อง</div>
+    </div>
+  </div>
+</div>
+
+{# === Chart carousel — auto-rotates, pauses on hover === #}
+<div class="dashboard-carousel mb-3">
+  <div id="chartCarousel" class="carousel slide" data-bs-ride="carousel"
+       data-bs-interval="8000" data-bs-pause="hover">
+
+    {# Slide 1 — Ticket trend with range buttons #}
+    <div class="carousel-inner">
+      <div class="carousel-item active">
+        <div class="chart-slide">
+          <div class="chart-head">
+            <div>
+              <h5><i class="bi bi-graph-up-arrow text-primary"></i> แนวโน้มใบงาน</h5>
+              <small class="text-muted">สร้างใหม่ <span class="dot dot-blue"></span> &nbsp;
+                ปิดงาน <span class="dot dot-green"></span></small>
+            </div>
+            <div class="btn-group btn-group-sm" role="group" id="trendRangeBtns">
+              <button type="button" data-range="30d" class="btn btn-outline-primary active">30 วัน</button>
+              <button type="button" data-range="90d" class="btn btn-outline-primary">90 วัน</button>
+              <button type="button" data-range="12m" class="btn btn-outline-primary">1 ปี</button>
+            </div>
+          </div>
+          <div id="chart-trend"></div>
+        </div>
+      </div>
+
+      {# Slide 2 — Asset status donut #}
+      <div class="carousel-item">
+        <div class="chart-slide">
+          <div class="chart-head">
+            <h5><i class="bi bi-pie-chart-fill text-primary"></i> สถานะอุปกรณ์</h5>
+            <small class="text-muted">รวม {{ total_assets }} เครื่อง</small>
+          </div>
+          <div id="chart-asset-status"></div>
+        </div>
+      </div>
+
+      {# Slide 3 — Asset by type bar chart #}
+      <div class="carousel-item">
+        <div class="chart-slide">
+          <div class="chart-head">
+            <h5><i class="bi bi-bar-chart-fill text-primary"></i> อุปกรณ์ตามประเภท</h5>
+            <small class="text-muted">PC · Notebook · Monitor · Printer · UPS · Network</small>
+          </div>
+          <div id="chart-asset-type"></div>
+        </div>
+      </div>
+    </div>
+
+    <button class="carousel-control-prev" type="button" data-bs-target="#chartCarousel" data-bs-slide="prev">
+      <span class="carousel-control-prev-icon" aria-hidden="true"></span>
+    </button>
+    <button class="carousel-control-next" type="button" data-bs-target="#chartCarousel" data-bs-slide="next">
+      <span class="carousel-control-next-icon" aria-hidden="true"></span>
+    </button>
+    <div class="carousel-indicators">
+      <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="0" class="active"></button>
+      <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="1"></button>
+      <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="2"></button>
     </div>
   </div>
 </div>
 
 <div class="row g-3">
-  {# === Left: recent tickets queue === #}
+  {# === Recent tickets + activity === #}
   <div class="col-12 col-xl-7">
     <div class="card mb-3">
       <div class="card-body">
@@ -118,12 +176,11 @@
           </table>
         </div>
         {% else %}
-          <p class="text-muted mb-0">ยังไม่มีใบงาน — เริ่มจากปุ่ม "สร้างใบงาน" ด้านบน</p>
+          <p class="text-muted mb-0">ยังไม่มีใบงาน</p>
         {% endif %}
       </div>
     </div>
 
-    {# Recent activity feed #}
     {% if recent_events %}
     <div class="card">
       <div class="card-body">
@@ -148,9 +205,9 @@
     {% endif %}
   </div>
 
-  {# === Right: workload + mode === #}
+  {# === Workload === #}
   <div class="col-12 col-xl-5">
-    <div class="card mb-3">
+    <div class="card">
       <div class="card-body">
         <h5 class="card-title mb-3"><i class="bi bi-people"></i> งานในมือเจ้าหน้าที่</h5>
         {% if workload %}
@@ -170,20 +227,128 @@
         {% endif %}
       </div>
     </div>
-
-    <div class="card">
-      <div class="card-body">
-        <h5 class="card-title mb-3"><i class="bi bi-gear"></i> โหมดรับงาน</h5>
-        <p class="mb-2">
-          {% if assignment_mode == 'round_robin' %}
-            <i class="bi bi-arrow-repeat text-primary"></i> <strong>ตามลำดับ</strong> — จ่ายงานให้แอดมินถัดไปอัตโนมัติ
-          {% else %}
-            <i class="bi bi-hand-index text-primary"></i> <strong>ดึงเอง</strong> — งานเข้า pool, แอดมินกดรับเอง
-          {% endif %}
-        </p>
-        <a href="/settings?tab=mode" class="btn btn-sm btn-outline-primary">เปลี่ยนโหมด</a>
-      </div>
-    </div>
   </div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/apexcharts@3.49.1/dist/apexcharts.min.js"></script>
+<script>
+const CHART = {{ chart_data | tojson }};
+
+// ---- Slide 1: Ticket trend (area chart, switchable range) ----
+const trendOpts = (range) => {
+  const d = CHART.trend[range];
+  const isMonthly = range === '12m';
+  return {
+    chart: {
+      type: 'area', height: 320,
+      toolbar: { show: false },
+      animations: { enabled: true, speed: 600 },
+      fontFamily: 'Sarabun, system-ui, sans-serif',
+    },
+    series: [
+      { name: 'สร้างใหม่', data: d.labels.map((l, i) => ({ x: l, y: d.created[i] })) },
+      { name: 'ปิดงาน',   data: d.labels.map((l, i) => ({ x: l, y: d.resolved[i] })) },
+    ],
+    xaxis: {
+      type: 'datetime',
+      labels: { format: isMonthly ? 'MMM yy' : 'd MMM', style: { colors: '#64748b' } },
+      axisBorder: { color: '#e2e8f0' }, axisTicks: { color: '#e2e8f0' },
+    },
+    yaxis: { labels: { style: { colors: '#64748b' }, formatter: (v) => Math.round(v) } },
+    colors: ['#3b82f6', '#10b981'],
+    stroke: { curve: 'smooth', width: 2.5 },
+    fill: {
+      type: 'gradient',
+      gradient: { shadeIntensity: 1, opacityFrom: 0.35, opacityTo: 0.02, stops: [0, 100] },
+    },
+    dataLabels: { enabled: false },
+    legend: { show: false },
+    grid: { borderColor: '#eef2f7', strokeDashArray: 4, padding: { left: 4, right: 8 } },
+    tooltip: {
+      shared: true,
+      x: { format: isMonthly ? 'MMM yyyy' : 'd MMM yyyy' },
+      style: { fontFamily: 'Sarabun, system-ui, sans-serif' },
+    },
+  };
+};
+const trendChart = new ApexCharts(document.getElementById('chart-trend'), trendOpts('30d'));
+trendChart.render();
+document.querySelectorAll('#trendRangeBtns [data-range]').forEach(btn => {
+  btn.addEventListener('click', (e) => {
+    document.querySelectorAll('#trendRangeBtns [data-range]').forEach(b => b.classList.remove('active'));
+    e.currentTarget.classList.add('active');
+    trendChart.updateOptions(trendOpts(e.currentTarget.dataset.range), false, true);
+  });
+});
+
+// ---- Slide 2: Asset status donut ----
+const STATUS_COLORS = {
+  'Active':    '#10b981',
+  'Available': '#3b82f6',
+  'Repair':    '#f59e0b',
+  'Spare':     '#a78bfa',
+  'Inactive':  '#64748b',
+  'Retired':   '#ef4444',
+  'Unknown':   '#cbd5e1',
+};
+const statusData = CHART.asset_status.filter(d => d.value > 0);
+new ApexCharts(document.getElementById('chart-asset-status'), {
+  chart: { type: 'donut', height: 320, fontFamily: 'Sarabun, system-ui, sans-serif' },
+  series: statusData.map(d => d.value),
+  labels: statusData.map(d => d.name),
+  colors: statusData.map(d => STATUS_COLORS[d.name] || '#94a3b8'),
+  legend: { position: 'bottom', fontSize: '13px' },
+  dataLabels: { style: { fontSize: '13px', fontWeight: 600 } },
+  plotOptions: {
+    pie: {
+      donut: {
+        size: '65%',
+        labels: {
+          show: true,
+          total: { show: true, label: 'รวม', formatter: (w) => w.globals.seriesTotals.reduce((a, b) => a + b, 0) },
+        },
+      },
+    },
+  },
+  responsive: [{ breakpoint: 768, options: { chart: { height: 280 } } }],
+}).render();
+
+// ---- Slide 3: Asset type bar ----
+const TYPE_COLORS = {
+  'PC':       '#2563eb',
+  'Notebook': '#0ea5e9',
+  'Server':   '#7c3aed',
+  'Network':  '#14b8a6',
+  'Monitor':  '#ec4899',
+  'Printer':  '#f97316',
+  'UPS':      '#eab308',
+  'Other':    '#64748b',
+};
+const typeData = CHART.asset_type.filter(d => d.value > 0);
+new ApexCharts(document.getElementById('chart-asset-type'), {
+  chart: { type: 'bar', height: 320, toolbar: { show: false },
+           fontFamily: 'Sarabun, system-ui, sans-serif',
+           animations: { speed: 500 } },
+  series: [{ name: 'จำนวน', data: typeData.map(d => d.value) }],
+  xaxis: { categories: typeData.map(d => d.name),
+           labels: { style: { colors: '#64748b' } },
+           axisBorder: { color: '#e2e8f0' }, axisTicks: { color: '#e2e8f0' } },
+  yaxis: { labels: { style: { colors: '#64748b' }, formatter: (v) => Math.round(v) } },
+  plotOptions: { bar: { borderRadius: 8, columnWidth: '55%', distributed: true } },
+  colors: typeData.map(d => TYPE_COLORS[d.name] || '#94a3b8'),
+  dataLabels: { enabled: true, style: { fontSize: '13px', fontWeight: 600, colors: ['#0f172a'] }, offsetY: -20 },
+  legend: { show: false },
+  grid: { borderColor: '#eef2f7', strokeDashArray: 4 },
+  tooltip: { y: { formatter: (v) => v + ' เครื่อง' } },
+}).render();
+
+// ApexCharts that render inside an initially-hidden Bootstrap carousel
+// slide compute their width as 0 the first time around. Firing a resize
+// event when each slide finishes sliding lets them recalculate properly.
+document.getElementById('chartCarousel').addEventListener('slid.bs.carousel', () => {
+  window.dispatchEvent(new Event('resize'));
+});
+</script>
 {% endblock %}

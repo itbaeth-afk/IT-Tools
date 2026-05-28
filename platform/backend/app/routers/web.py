@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterable
@@ -328,6 +329,65 @@ def users_delete(user_id: int, request: Request, db: Session = Depends(get_db)):
     return flash(_USERS_FLASH_URL, msg)
 
 
+# --- chart data helpers (used by the Dashboard) ----------------------------
+def _trend_daily(db, days: int) -> dict:
+    """Per-day buckets for tickets created vs resolved over the last N days."""
+    today = date.today()
+    start = today - timedelta(days=days - 1)
+    labels = [(start + timedelta(days=i)).isoformat() for i in range(days)]
+    created = OrderedDict((l, 0) for l in labels)
+    resolved = OrderedDict((l, 0) for l in labels)
+    start_dt = datetime(start.year, start.month, start.day)
+    for (dt,) in db.query(Ticket.created_at).filter(
+        Ticket.created_at.isnot(None), Ticket.created_at >= start_dt
+    ).all():
+        k = dt.date().isoformat()
+        if k in created:
+            created[k] += 1
+    for (dt,) in db.query(Ticket.resolved_at).filter(
+        Ticket.resolved_at.isnot(None), Ticket.resolved_at >= start_dt
+    ).all():
+        k = dt.date().isoformat()
+        if k in resolved:
+            resolved[k] += 1
+    return {"labels": labels,
+            "created": list(created.values()),
+            "resolved": list(resolved.values())}
+
+
+def _trend_monthly(db, months: int) -> dict:
+    """Per-month buckets (YYYY-MM) for the last N months."""
+    today = date.today()
+    y, m = today.year, today.month
+    labels = []
+    for _ in range(months):
+        labels.append(f"{y:04d}-{m:02d}")
+        m -= 1
+        if m <= 0:
+            m += 12
+            y -= 1
+    labels.reverse()
+    created = OrderedDict((l, 0) for l in labels)
+    resolved = OrderedDict((l, 0) for l in labels)
+    sy, sm = labels[0].split("-")
+    start_dt = datetime(int(sy), int(sm), 1)
+    for (dt,) in db.query(Ticket.created_at).filter(
+        Ticket.created_at.isnot(None), Ticket.created_at >= start_dt
+    ).all():
+        k = f"{dt.year:04d}-{dt.month:02d}"
+        if k in created:
+            created[k] += 1
+    for (dt,) in db.query(Ticket.resolved_at).filter(
+        Ticket.resolved_at.isnot(None), Ticket.resolved_at >= start_dt
+    ).all():
+        k = f"{dt.year:04d}-{dt.month:02d}"
+        if k in resolved:
+            resolved[k] += 1
+    return {"labels": labels,
+            "created": list(created.values()),
+            "resolved": list(resolved.values())}
+
+
 # --- home / dashboard ------------------------------------------------------
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, db: Session = Depends(get_db)):
@@ -406,7 +466,25 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
         db.query(TicketEvent).order_by(TicketEvent.created_at.desc()).limit(8).all()
     )
     total_assets = db.query(Asset).count()
-    mode = assignment.get_assignment_mode(db)
+
+    # --- Data shipped to ApexCharts (carousel of three slides) ---
+    chart_data = {
+        "trend": {
+            "30d": _trend_daily(db, 30),
+            "90d": _trend_daily(db, 90),
+            "12m": _trend_monthly(db, 12),
+        },
+        "asset_status": [
+            {"name": s or "Unknown", "value": int(n)}
+            for s, n in db.query(Asset.status, func.count(Asset.id))
+                         .group_by(Asset.status).all()
+        ],
+        "asset_type": [
+            {"name": t or "Unknown", "value": int(n)}
+            for t, n in db.query(Asset.asset_type, func.count(Asset.id))
+                         .group_by(Asset.asset_type).all()
+        ],
+    }
 
     return templates.TemplateResponse(
         "dashboard.html",
@@ -426,7 +504,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             recent_tickets=recent_tickets,
             recent_events=recent_events,
             total_assets=total_assets,
-            assignment_mode=mode,
+            chart_data=chart_data,
         ),
     )
 
