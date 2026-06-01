@@ -8,6 +8,7 @@ Two intake modes (configurable in Settings, switchable by a supervisor):
 A supervisor can always reassign any ticket to a specific admin regardless of
 mode. All transitions are recorded as TicketEvents for the audit trail.
 """
+import json
 from datetime import datetime
 
 from sqlalchemy.orm import Session
@@ -15,6 +16,8 @@ from sqlalchemy.orm import Session
 from .models import (
     AssignmentMode,
     EventType,
+    NotificationKind,
+    NotificationOutbox,
     Setting,
     Ticket,
     TicketEvent,
@@ -149,6 +152,8 @@ def change_status(
     db: Session, ticket: Ticket, new_status: str, by: str, note: str | None = None
 ) -> None:
     old = ticket.status
+    if old == new_status:
+        return
     ticket.status = new_status
     now = datetime.utcnow()
     if new_status == TicketStatus.WORKING and not ticket.started_at:
@@ -163,3 +168,29 @@ def change_status(
             ticket.closed_at = now
     add_event(db, ticket, EventType.STATUS_CHANGED, actor=by, note=note,
               from_status=old, to_status=new_status)
+    enqueue_status_notification(db, ticket, old, new_status, note)
+
+
+def enqueue_status_notification(
+    db: Session, ticket: Ticket, from_status: str, to_status: str,
+    note: str | None,
+) -> None:
+    """Queue a Telegram notification to the reporter when their ticket's
+    status changes. No-op if the reporter has no telegram_chat_id (they
+    haven't /start'd the bot yet).
+    """
+    employee = getattr(ticket, "employee", None)
+    if not employee or not employee.telegram_chat_id:
+        return
+    payload = json.dumps({
+        "code": ticket.code,
+        "from_status": from_status,
+        "to_status": to_status,
+        "note": note,
+    }, ensure_ascii=False)
+    db.add(NotificationOutbox(
+        kind=NotificationKind.TICKET_STATUS,
+        chat_id=employee.telegram_chat_id,
+        ticket_id=ticket.id,
+        payload=payload,
+    ))

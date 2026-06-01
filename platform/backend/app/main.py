@@ -4,8 +4,11 @@ Wires up:
   * the database (create_all on startup, seeds the default assignment mode),
   * a session-cookie auth guard for the web dashboard,
   * the Apps Script-compatible /exec endpoint used by the PowerShell collector,
-  * the web dashboard routes (Jinja2).
+  * the web dashboard routes (Jinja2),
+  * the Telegram bot worker thread (Phase 3) — only when a token is configured.
 """
+import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -17,7 +20,17 @@ from starlette.responses import RedirectResponse
 from .auth import hash_password
 from .config import get_settings
 from .database import Base, SessionLocal, engine
-from .models import Antivirus, AssignmentMode, Department, Setting, User, UserRole
+from .models import (
+    Antivirus,
+    AssignmentMode,
+    Department,
+    Priority,
+    Setting,
+    TicketCategory,
+    TicketTopic,
+    User,
+    UserRole,
+)
 from .routers import legacy, web
 
 # Defaults seeded on first boot. Each list has its own Setting flag
@@ -31,6 +44,21 @@ _DEFAULT_ANTIVIRUSES = (
 # inventory sheet. Admins can add/edit/delete from Settings → ตัวเลือก.
 _DEFAULT_DEPARTMENTS = (
     "AC", "ENG", "HR1", "IT", "MK", "MT1", "PD2", "PL1", "PL2", "QC2", "QMS",
+)
+
+# Default repair topics offered by the Telegram bot. Admins can add / edit /
+# delete from Settings → หัวข้อแจ้งซ่อม. (name, category, priority)
+_DEFAULT_TOPICS = (
+    ("เน็ตช้า / ใช้งานไม่ได้", TicketCategory.NETWORK, Priority.HIGH),
+    ("เปิดเครื่องไม่ติด", TicketCategory.HARDWARE, Priority.HIGH),
+    ("คอมค้าง / เครื่องช้า", TicketCategory.HARDWARE, Priority.NORMAL),
+    ("จอ / ภาพมีปัญหา", TicketCategory.HARDWARE, Priority.NORMAL),
+    ("เมาส์ / คีย์บอร์ดเสีย", TicketCategory.HARDWARE, Priority.NORMAL),
+    ("ปริ้นเตอร์ใช้ไม่ได้", TicketCategory.HARDWARE, Priority.NORMAL),
+    ("โปรแกรมใช้งานไม่ได้", TicketCategory.SOFTWARE, Priority.NORMAL),
+    ("ลงโปรแกรมเพิ่ม", TicketCategory.SOFTWARE, Priority.LOW),
+    ("ลืมรหัสผ่าน / Login ไม่เข้า", TicketCategory.SOFTWARE, Priority.HIGH),
+    ("อื่น ๆ", TicketCategory.OTHER, Priority.NORMAL),
 )
 
 settings = get_settings()
@@ -60,6 +88,13 @@ def _create_schema_and_seed() -> None:
                 if name.lower() not in existing:
                     db.add(Department(name=name))
             db.add(Setting(key="departments_seeded", value="1"))
+        if not db.get(Setting, "topics_seeded"):
+            existing = {t.name.lower() for t in db.query(TicketTopic).all()}
+            for i, (name, cat, prio) in enumerate(_DEFAULT_TOPICS):
+                if name.lower() not in existing:
+                    db.add(TicketTopic(name=name, category=cat,
+                                       priority=prio, sort_order=i))
+            db.add(Setting(key="topics_seeded", value="1"))
         # Bootstrap the first admin so a fresh database has someone to log in
         # as. Uses ADMIN_USERNAME / ADMIN_PASSWORD from .env (defaults
         # admin/admin) but marks must_change_password=true so the first login
@@ -82,7 +117,36 @@ def _create_schema_and_seed() -> None:
 
 _create_schema_and_seed()
 
-app = FastAPI(title=settings.app_name)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Telegram bot runs in a daemon thread (long-polling, no inbound HTTPS
+    # needed — fine for TrueNAS behind NAT). The thread dies with the
+    # process; we only start it when a token is configured.
+    stopper = None
+    if settings.telegram_bot_token:
+        try:
+            from . import telegram_bot
+            stopper = telegram_bot.start_in_background(settings.telegram_bot_token)
+            logging.getLogger("uvicorn.error").info(
+                "Telegram bot worker started."
+            )
+        except Exception:
+            logging.getLogger("uvicorn.error").exception(
+                "Failed to start Telegram bot worker."
+            )
+    else:
+        logging.getLogger("uvicorn.error").info(
+            "TELEGRAM_BOT_TOKEN not set — bot worker disabled."
+        )
+    try:
+        yield
+    finally:
+        if stopper is not None:
+            stopper()
+
+
+app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
 
 class AuthGuardMiddleware(BaseHTTPMiddleware):

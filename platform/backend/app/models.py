@@ -313,6 +313,26 @@ class Branch(Base):
     created_at = Column(DateTime, server_default=func.now())
 
 
+class TicketTopic(Base):
+    """Pre-defined repair topics — the only thing a Telegram-bot reporter can
+    pick from. Keeping intake "topic-only" (no free text) keeps the bot
+    robust and the analytics meaningful.
+
+    Admins manage the list from Settings → หัวข้อแจ้งซ่อม. Each topic carries
+    a default category + priority so the resulting ticket is routed right
+    from the moment it's created.
+    """
+    __tablename__ = "ticket_topics"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(200), unique=True, nullable=False)
+    category = Column(String(20), default=TicketCategory.OTHER, nullable=False)
+    priority = Column(String(20), default=Priority.NORMAL, nullable=False)
+    description = Column(Text)
+    is_active = Column(Boolean, default=True, nullable=False, index=True)
+    sort_order = Column(Integer, default=0, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
+
+
 class Ticket(Base):
     """A repair ticket, modelled on the F-IT-01 form."""
     __tablename__ = "tickets"
@@ -320,6 +340,9 @@ class Ticket(Base):
     code = Column(String(30), unique=True, nullable=False)
     asset_id = Column(Integer, ForeignKey("assets.id"))
     employee_id = Column(Integer, ForeignKey("employees.id"))  # who reported it
+    # Set when the ticket was created via the Telegram bot's topic picker.
+    # Web-created tickets leave this NULL and use the free-text title field.
+    topic_id = Column(Integer, ForeignKey("ticket_topics.id"))
 
     # snapshot of reporter info at the time the ticket was filed (denormalised
     # so the ticket still reads naturally even if the employee row later
@@ -353,6 +376,8 @@ class Ticket(Base):
 
     asset = relationship("Asset", back_populates="tickets")
     assignee = relationship("User", back_populates="tickets")
+    employee = relationship("Employee")
+    topic = relationship("TicketTopic")
     events = relationship(
         "TicketEvent",
         back_populates="ticket",
@@ -386,6 +411,39 @@ class Setting(Base):
     __tablename__ = "settings"
     key = Column(String(50), primary_key=True)
     value = Column(String(200))
+
+
+class NotificationKind:
+    """Outbox row kinds. The bot worker dispatches on this field."""
+    TICKET_STATUS = "ticket_status"      # reporter or admin → status change
+    TICKET_CREATED_ADMIN = "ticket_admin_created"  # broadcast to IT admins
+    TICKET_ASSIGNED = "ticket_assigned"  # to the new assignee
+    ALL = (TICKET_STATUS, TICKET_CREATED_ADMIN, TICKET_ASSIGNED)
+
+
+class NotificationOutbox(Base):
+    """Append-only queue of Telegram notifications.
+
+    Decouples the web action (status change, ticket creation) from the
+    bot's send loop -- the web request returns immediately even if Telegram
+    is unreachable; the worker drains the queue at its own pace and
+    retries on failure. Rows with sent_at IS NOT NULL are kept for audit
+    (and can be archived).
+
+    `payload` is freeform JSON-encoded text the worker can use to render
+    the message (e.g. ticket code, new status, asset label). Anything the
+    worker can recompute from `ticket_id` doesn't need to be stored.
+    """
+    __tablename__ = "notification_outbox"
+    id = Column(Integer, primary_key=True)
+    kind = Column(String(30), nullable=False)
+    chat_id = Column(String(50), nullable=False, index=True)
+    ticket_id = Column(Integer, ForeignKey("tickets.id"), index=True)
+    payload = Column(Text)                              # JSON-encoded extras
+    created_at = Column(DateTime, server_default=func.now(), index=True)
+    sent_at = Column(DateTime, index=True)              # NULL until delivered
+    attempts = Column(Integer, default=0, nullable=False)
+    last_error = Column(Text)
 
 
 # --- Web/portable-exe authentication ---------------------------------------

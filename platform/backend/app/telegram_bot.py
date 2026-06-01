@@ -1,0 +1,577 @@
+"""Telegram bot worker (Phase 3).
+
+Runs in a daemon thread started from main.py's lifespan when
+TELEGRAM_BOT_TOKEN is configured. Uses long-polling (no inbound port, no
+webhook -- happy with TrueNAS behind NAT) and the stdlib `urllib` so we
+don't add another dependency.
+
+Two duties:
+  1. Drive inbound conversations -- /start, /status, /new (topic-only
+     submission with inline asset picker), and the drill-in / continue /
+     end flow per the spec.
+  2. Drain `NotificationOutbox` -- web-side actions (status change,
+     assignment) queue rows; this loop sends them and marks sent_at.
+     Web requests never block on Telegram I/O.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime
+
+from sqlalchemy import func
+
+from . import assignment as asn
+from .database import SessionLocal
+from .models import (
+    Asset,
+    Employee,
+    NotificationKind,
+    NotificationOutbox,
+    Ticket,
+    TicketStatus,
+    TicketTopic,
+    User,
+)
+from .util import gen_ticket_code
+
+log = logging.getLogger("telegram_bot")
+
+API_BASE = "https://api.telegram.org/bot{token}"
+
+STATUS_EMOJI = {"stalled": "⏸", "working": "🔧", "done": "✅"}
+STATUS_LABEL = {"stalled": "งานค้าง", "working": "กำลังทำ", "done": "เสร็จแล้ว"}
+
+# Per-chat ephemeral state (only used for the one text-reply step in /start).
+# Inline-keyboard flows pass everything in callback_data so they don't need state.
+_chat_state: dict[str, dict] = {}
+
+
+# === Telegram HTTP helpers ==================================================
+def _call(token: str, method: str, *, timeout: float = 30.0, **params) -> dict:
+    """Synchronous Bot API call. Returns the parsed JSON envelope; never raises."""
+    url = API_BASE.format(token=token) + "/" + method
+    data = json.dumps(params, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=data,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        log.warning("telegram %s -> %s %s", method, e.code, body[:200])
+        return {"ok": False, "description": f"{e.code}: {body[:200]}"}
+    except Exception as e:
+        log.warning("telegram %s failed: %s", method, e)
+        return {"ok": False, "description": str(e)}
+
+
+def send(token, chat_id, text, *, reply_markup=None):
+    p = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+         "disable_web_page_preview": True}
+    if reply_markup is not None:
+        p["reply_markup"] = reply_markup
+    return _call(token, "sendMessage", **p)
+
+
+def edit(token, chat_id, message_id, text, *, reply_markup=None):
+    p = {"chat_id": chat_id, "message_id": message_id, "text": text,
+         "parse_mode": "HTML", "disable_web_page_preview": True}
+    if reply_markup is not None:
+        p["reply_markup"] = reply_markup
+    return _call(token, "editMessageText", **p)
+
+
+def ack(token, callback_query_id, text=None):
+    p = {"callback_query_id": callback_query_id}
+    if text:
+        p["text"] = text
+    return _call(token, "answerCallbackQuery", **p)
+
+
+# === Inline keyboard builders ===============================================
+def kb_continue_or_end():
+    return {"inline_keyboard": [[
+        {"text": "🔙 ดูเคสอื่น", "callback_data": "list"},
+        {"text": "❌ จบการสนทนา", "callback_data": "end"},
+    ]]}
+
+
+def kb_ticket_actions(ticket_id: int):
+    return {"inline_keyboard": [
+        [{"text": "📜 ดูประวัติทั้งหมด", "callback_data": f"history:{ticket_id}"}],
+        [{"text": "🔙 ดูเคสอื่น", "callback_data": "list"},
+         {"text": "❌ จบการสนทนา", "callback_data": "end"}],
+    ]}
+
+
+def kb_cancel():
+    return {"inline_keyboard": [[{"text": "❌ ยกเลิก", "callback_data": "end"}]]}
+
+
+# === Helpers ================================================================
+def _employee_for_chat(db, chat_id: str) -> Employee | None:
+    return (db.query(Employee)
+            .filter(Employee.telegram_chat_id == chat_id)
+            .first())
+
+
+def _asset_label(a: Asset) -> str:
+    parts = [a.label]
+    bm = " ".join(p for p in (a.brand, a.model) if p)
+    if bm:
+        parts.append(f"({bm})")
+    return " ".join(parts)
+
+
+def _format_ticket(t: Ticket) -> str:
+    lines = [
+        f"📋 <b>{t.code}</b>",
+        f"{STATUS_EMOJI.get(t.status, '•')} <b>{STATUS_LABEL.get(t.status, t.status)}</b>",
+        "",
+        f"<b>เรื่อง:</b> {t.title}",
+    ]
+    if t.asset:
+        lines.append(f"<b>อุปกรณ์:</b> {_asset_label(t.asset)}")
+    if t.priority:
+        lines.append(f"<b>ความสำคัญ:</b> {t.priority}")
+    if t.assignee:
+        who = t.assignee.full_name or t.assignee.username
+        lines.append(f"<b>ผู้รับผิดชอบ:</b> {who}")
+    if t.resolution:
+        lines.append("")
+        lines.append(f"<b>การแก้ไข:</b> {t.resolution}")
+    if t.created_at:
+        lines.append("")
+        lines.append(
+            f"<i>แจ้งเมื่อ {t.created_at.strftime('%Y-%m-%d %H:%M')}</i>"
+        )
+    return "\n".join(lines)
+
+
+def _truncate(s: str, n: int = 30) -> str:
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+# === Command handlers =======================================================
+def handle_start(token, chat_id):
+    with SessionLocal() as db:
+        emp = _employee_for_chat(db, chat_id)
+        if emp:
+            send(token, chat_id, (
+                f"สวัสดีคุณ <b>{emp.name}</b> 👋\n"
+                "ระบบจดจำท่านได้แล้ว — พิมพ์ /help เพื่อดูคำสั่งทั้งหมด"
+            ))
+            return
+    _chat_state[chat_id] = {"awaiting": "email"}
+    send(token, chat_id, (
+        "🛠 <b>IT-Tools Bot</b>\n\n"
+        "เพื่อยืนยันตัวตน กรุณาส่ง <b>อีเมล</b>ที่ใช้ในระบบของบริษัทมาในข้อความถัดไป\n"
+        "(ตัวอย่าง: somchai@company.com)"
+    ))
+
+
+def handle_register_email(token, chat_id, text):
+    email = text.strip().lower()
+    if "@" not in email:
+        send(token, chat_id, "รูปแบบอีเมลไม่ถูกต้อง กรุณาส่งใหม่อีกครั้ง")
+        return
+    with SessionLocal() as db:
+        emp = (db.query(Employee)
+               .filter(func.lower(Employee.email) == email)
+               .first())
+        if not emp:
+            send(token, chat_id, (
+                "❌ ไม่พบอีเมลนี้ในระบบ\n"
+                "กรุณาตรวจสอบกับเจ้าหน้าที่ IT หรือพิมพ์อีเมลใหม่"
+            ))
+            return
+        if emp.telegram_chat_id and emp.telegram_chat_id != chat_id:
+            send(token, chat_id, (
+                "❌ อีเมลนี้ถูกใช้กับ Telegram อื่นแล้ว\n"
+                "กรุณาติดต่อเจ้าหน้าที่ IT"
+            ))
+            return
+        emp.telegram_chat_id = chat_id
+        db.commit()
+    _chat_state.pop(chat_id, None)
+    send(token, chat_id, (
+        f"✅ เชื่อมต่อสำเร็จ\nสวัสดีคุณ <b>{emp.name}</b>\n\n"
+        "พิมพ์ <b>/new</b> เพื่อแจ้งซ่อม หรือ <b>/status</b> เพื่อดูใบงานเดิม"
+    ))
+
+
+def handle_help(token, chat_id):
+    send(token, chat_id, (
+        "<b>คำสั่งที่ใช้ได้</b>\n"
+        "/new — แจ้งซ่อมใหม่\n"
+        "/status — ดูใบงานที่เคยแจ้ง\n"
+        "/me — ข้อมูลการลงทะเบียน\n"
+        "/help — แสดงข้อความนี้"
+    ))
+
+
+def handle_me(token, chat_id):
+    with SessionLocal() as db:
+        emp = _employee_for_chat(db, chat_id)
+        if not emp:
+            send(token, chat_id, "ยังไม่ได้ลงทะเบียน พิมพ์ /start เพื่อเริ่มต้น")
+            return
+        n_assets = len(emp.assets or [])
+    send(token, chat_id, (
+        f"👤 <b>{emp.name}</b>\n"
+        f"แผนก: {emp.department or '-'}\n"
+        f"อีเมล: {emp.email or '-'}\n"
+        f"อุปกรณ์ที่ครอบครอง: {n_assets} เครื่อง"
+    ))
+
+
+def handle_status(token, chat_id, message_id=None):
+    with SessionLocal() as db:
+        emp = _employee_for_chat(db, chat_id)
+        if not emp:
+            send(token, chat_id, "ยังไม่ได้ลงทะเบียน พิมพ์ /start เพื่อเริ่มต้น")
+            return
+        tickets = (db.query(Ticket)
+                   .filter(Ticket.employee_id == emp.id)
+                   .order_by(Ticket.created_at.desc())
+                   .limit(20).all())
+        if not tickets:
+            msg = "คุณยังไม่เคยแจ้งซ่อม\nพิมพ์ /new เพื่อแจ้งใบแรก"
+            (edit(token, chat_id, message_id, msg)
+             if message_id else send(token, chat_id, msg))
+            return
+        rows = []
+        for t in tickets:
+            label = (f"{STATUS_EMOJI.get(t.status, '•')} "
+                     f"{t.code} · {_truncate(t.title)}")
+            rows.append([{"text": label, "callback_data": f"view:{t.id}"}])
+        rows.append([{"text": "❌ ปิด", "callback_data": "end"}])
+        msg = "📋 <b>ใบงานของคุณ</b> (เลือกดูรายละเอียด)"
+        kb = {"inline_keyboard": rows}
+        (edit(token, chat_id, message_id, msg, reply_markup=kb)
+         if message_id else send(token, chat_id, msg, reply_markup=kb))
+
+
+# === /new flow ==============================================================
+def _start_new_ticket(token, chat_id, message_id=None):
+    with SessionLocal() as db:
+        emp = _employee_for_chat(db, chat_id)
+        if not emp:
+            send(token, chat_id, "ยังไม่ได้ลงทะเบียน พิมพ์ /start")
+            return
+        topics = (db.query(TicketTopic)
+                  .filter(TicketTopic.is_active.is_(True))
+                  .order_by(TicketTopic.sort_order, TicketTopic.id).all())
+        if not topics:
+            send(token, chat_id, "ยังไม่มีหัวข้อให้เลือก กรุณาติดต่อ IT")
+            return
+        rows = [[{"text": t.name, "callback_data": f"topic:{t.id}"}]
+                for t in topics]
+        rows.append([{"text": "❌ ยกเลิก", "callback_data": "end"}])
+        msg = "เลือก<b>หัวข้อที่ต้องการแจ้งซ่อม</b>:"
+        kb = {"inline_keyboard": rows}
+        (edit(token, chat_id, message_id, msg, reply_markup=kb)
+         if message_id else send(token, chat_id, msg, reply_markup=kb))
+
+
+def _pick_asset(token, chat_id, message_id, topic_id: int):
+    with SessionLocal() as db:
+        emp = _employee_for_chat(db, chat_id)
+        if not emp:
+            return
+        topic = db.get(TicketTopic, topic_id)
+        if not topic:
+            edit(token, chat_id, message_id, "หัวข้อนี้ถูกลบไปแล้ว")
+            return
+        assets = list(emp.assets or [])
+        if not assets:
+            # No registered asset -- create ticket without asset
+            _create_ticket(token, chat_id, message_id, topic.id, None)
+            return
+        rows = [[{"text": _truncate(_asset_label(a), 40),
+                  "callback_data": f"create:{topic.id}:{a.id}"}]
+                for a in assets]
+        rows.append([{"text": "🔧 ไม่ระบุอุปกรณ์",
+                      "callback_data": f"create:{topic.id}:0"}])
+        rows.append([{"text": "❌ ยกเลิก", "callback_data": "end"}])
+        edit(token, chat_id, message_id,
+             f"หัวข้อ: <b>{topic.name}</b>\n\nเลือก<b>อุปกรณ์ที่มีปัญหา</b>:",
+             reply_markup={"inline_keyboard": rows})
+
+
+def _create_ticket(token, chat_id, message_id, topic_id: int, asset_id: int | None):
+    with SessionLocal() as db:
+        emp = _employee_for_chat(db, chat_id)
+        if not emp:
+            return
+        topic = db.get(TicketTopic, topic_id)
+        if not topic:
+            edit(token, chat_id, message_id, "หัวข้อนี้ถูกลบไปแล้ว")
+            return
+        asset = db.get(Asset, asset_id) if asset_id else None
+        t = Ticket(
+            code=gen_ticket_code(db),
+            asset_id=asset.id if asset else None,
+            employee_id=emp.id,
+            topic_id=topic.id,
+            reporter_name=emp.name,
+            reporter_contact=emp.email or emp.phone,
+            department=emp.department,
+            branch=emp.branch,
+            category=topic.category,
+            priority=topic.priority,
+            title=topic.name,
+            description=topic.description,
+            status=TicketStatus.STALLED,
+        )
+        db.add(t)
+        db.flush()
+        # Apply round-robin if configured. Either way the ticket is created;
+        # in pool mode it stays STALLED until an admin claims it.
+        assigned_to = asn.assign_new_ticket(db, t)
+        _enqueue_new_ticket_admin_pings(db, t, assigned_to)
+        db.commit()
+        # Refresh so .assignee / .asset relationships are loaded for display
+        db.refresh(t)
+        msg = (f"✅ <b>ส่งใบงานเรียบร้อย</b>\n\n"
+               f"📋 {t.code}\n"
+               f"หัวข้อ: {topic.name}\n")
+        if asset:
+            msg += f"อุปกรณ์: {_asset_label(asset)}\n"
+        if assigned_to:
+            who = assigned_to.full_name or assigned_to.username
+            msg += f"ผู้รับผิดชอบ: <b>{who}</b>\n"
+        else:
+            msg += "<i>รอแอดมินรับงาน</i>\n"
+        msg += "\nจะมีแจ้งเตือนเมื่อสถานะเปลี่ยน"
+        edit(token, chat_id, message_id, msg, reply_markup=kb_continue_or_end())
+
+
+def _enqueue_new_ticket_admin_pings(db, ticket: Ticket, assigned_to: User | None):
+    """Tell IT staff about the new ticket.
+
+      * round-robin → only the picked assignee gets pinged
+      * self-pull / no assignee → broadcast to every eligible admin who's
+        connected the bot, so anyone can claim it
+    """
+    payload = json.dumps({
+        "code": ticket.code,
+        "title": ticket.title,
+        "priority": ticket.priority,
+        "reporter": ticket.reporter_name,
+        "department": ticket.department,
+    }, ensure_ascii=False)
+    targets: list[User]
+    if assigned_to:
+        targets = [assigned_to] if assigned_to.telegram_chat_id else []
+        kind = NotificationKind.TICKET_ASSIGNED
+    else:
+        targets = [u for u in asn.eligible_admins(db) if u.telegram_chat_id]
+        kind = NotificationKind.TICKET_CREATED_ADMIN
+    for u in targets:
+        db.add(NotificationOutbox(
+            kind=kind, chat_id=u.telegram_chat_id,
+            ticket_id=ticket.id, payload=payload,
+        ))
+
+
+# === Callback dispatcher ====================================================
+def handle_callback(token, chat_id, message_id, data, cb_id):
+    ack(token, cb_id)
+    if data == "end":
+        edit(token, chat_id, message_id,
+             "ปิดการสนทนาเรียบร้อย 👋\nพิมพ์ /help เมื่อต้องการใช้งานอีกครั้ง")
+        return
+    if data == "list":
+        handle_status(token, chat_id, message_id=message_id)
+        return
+    if data == "new":
+        _start_new_ticket(token, chat_id, message_id)
+        return
+    if data.startswith("view:"):
+        tid = int(data.split(":", 1)[1])
+        with SessionLocal() as db:
+            t = db.get(Ticket, tid)
+            if (not t or not t.employee
+                    or t.employee.telegram_chat_id != chat_id):
+                edit(token, chat_id, message_id, "ไม่พบใบงาน")
+                return
+            edit(token, chat_id, message_id, _format_ticket(t),
+                 reply_markup=kb_ticket_actions(t.id))
+        return
+    if data.startswith("history:"):
+        tid = int(data.split(":", 1)[1])
+        with SessionLocal() as db:
+            t = db.get(Ticket, tid)
+            if (not t or not t.employee
+                    or t.employee.telegram_chat_id != chat_id):
+                return
+            lines = [f"📜 <b>ประวัติ {t.code}</b>", ""]
+            events = list(t.events)
+            if not events:
+                lines.append("<i>ยังไม่มีประวัติ</i>")
+            for e in events:
+                ts = (e.created_at.strftime("%Y-%m-%d %H:%M")
+                      if e.created_at else "")
+                line = f"<b>{ts}</b> · {e.actor or 'system'} → {e.type}"
+                if e.from_status or e.to_status:
+                    line += (f" ({e.from_status or '?'} → "
+                             f"{e.to_status or '?'})")
+                lines.append(line)
+                if e.note:
+                    lines.append(f"   └ {e.note}")
+            edit(token, chat_id, message_id, "\n".join(lines),
+                 reply_markup=kb_continue_or_end())
+        return
+    if data.startswith("topic:"):
+        _pick_asset(token, chat_id, message_id, int(data.split(":", 1)[1]))
+        return
+    if data.startswith("create:"):
+        _, topic_id, asset_id = data.split(":")
+        _create_ticket(token, chat_id, message_id,
+                       int(topic_id),
+                       int(asset_id) if asset_id != "0" else None)
+        return
+    # Unknown
+    edit(token, chat_id, message_id, "คำสั่งหมดอายุ พิมพ์ /help")
+
+
+# === Outbox dispatcher ======================================================
+def _render_outbox(n: NotificationOutbox) -> tuple[str, dict | None]:
+    try:
+        p = json.loads(n.payload or "{}")
+    except json.JSONDecodeError:
+        p = {}
+    if n.kind == NotificationKind.TICKET_STATUS:
+        new = p.get("to_status", "")
+        text = (
+            f"{STATUS_EMOJI.get(new, '•')} <b>{p.get('code','')}</b> "
+            f"อัปเดต\nสถานะ: <b>{STATUS_LABEL.get(new, new)}</b>"
+        )
+        if p.get("note"):
+            text += f"\nหมายเหตุ: {p['note']}"
+        return text, kb_ticket_actions(n.ticket_id) if n.ticket_id else None
+    if n.kind == NotificationKind.TICKET_ASSIGNED:
+        text = (
+            f"🔔 <b>งานใหม่</b>\n"
+            f"📋 {p.get('code','')} — {p.get('title','')}\n"
+            f"ผู้แจ้ง: {p.get('reporter','-')} "
+            f"({p.get('department','-')})\n"
+            f"ความสำคัญ: {p.get('priority','-')}"
+        )
+        return text, kb_ticket_actions(n.ticket_id) if n.ticket_id else None
+    if n.kind == NotificationKind.TICKET_CREATED_ADMIN:
+        text = (
+            f"📥 <b>มีใบงานเข้าพูล</b>\n"
+            f"📋 {p.get('code','')} — {p.get('title','')}\n"
+            f"ผู้แจ้ง: {p.get('reporter','-')} "
+            f"({p.get('department','-')})\n"
+            f"ความสำคัญ: {p.get('priority','-')}"
+        )
+        return text, kb_ticket_actions(n.ticket_id) if n.ticket_id else None
+    return f"แจ้งเตือน: {n.kind}", None
+
+
+def _drain_outbox(token):
+    with SessionLocal() as db:
+        rows = (db.query(NotificationOutbox)
+                .filter(NotificationOutbox.sent_at.is_(None),
+                        NotificationOutbox.attempts < 5)
+                .order_by(NotificationOutbox.id).limit(20).all())
+        if not rows:
+            return
+        for n in rows:
+            text, kb = _render_outbox(n)
+            res = send(token, n.chat_id, text, reply_markup=kb)
+            if res.get("ok"):
+                n.sent_at = datetime.utcnow()
+            else:
+                n.attempts += 1
+                n.last_error = (res.get("description") or "")[:500]
+        db.commit()
+
+
+# === Main loop ==============================================================
+def _dispatch(token, update):
+    if "message" in update:
+        msg = update["message"]
+        chat_id = str(msg["chat"]["id"])
+        text = msg.get("text", "")
+        if not text:
+            return
+        cmd = text.split()[0].lower()
+        if cmd.startswith("/start"):
+            handle_start(token, chat_id)
+        elif cmd.startswith("/help"):
+            handle_help(token, chat_id)
+        elif cmd.startswith("/status"):
+            handle_status(token, chat_id)
+        elif cmd.startswith("/new"):
+            _start_new_ticket(token, chat_id)
+        elif cmd.startswith("/me"):
+            handle_me(token, chat_id)
+        elif cmd.startswith("/"):
+            send(token, chat_id, "ไม่รู้จักคำสั่งนี้ — พิมพ์ /help")
+        else:
+            state = _chat_state.get(chat_id, {})
+            if state.get("awaiting") == "email":
+                handle_register_email(token, chat_id, text)
+            else:
+                send(token, chat_id, "พิมพ์ /help เพื่อดูคำสั่ง")
+    elif "callback_query" in update:
+        cb = update["callback_query"]
+        handle_callback(
+            token,
+            str(cb["message"]["chat"]["id"]),
+            cb["message"]["message_id"],
+            cb.get("data", ""),
+            cb["id"],
+        )
+
+
+def run(token: str, stop_event: threading.Event):
+    log.info("Telegram bot worker started.")
+    offset = None
+    while not stop_event.is_set():
+        try:
+            # Long-poll, but cap at 25s so we wake up and drain the outbox
+            # at least every half-minute even if nobody's chatting.
+            params = {"timeout": 25, "limit": 50}
+            if offset is not None:
+                params["offset"] = offset
+            res = _call(token, "getUpdates", timeout=35.0, **params)
+            if res.get("ok"):
+                for update in res.get("result", []):
+                    offset = update["update_id"] + 1
+                    try:
+                        _dispatch(token, update)
+                    except Exception:
+                        log.exception("update dispatch failed")
+            _drain_outbox(token)
+        except Exception:
+            log.exception("bot loop error")
+            time.sleep(2)
+    log.info("Telegram bot worker stopped.")
+
+
+def start_in_background(token: str):
+    """Spawn the worker as a daemon thread. Returns a stop() callable."""
+    stop_event = threading.Event()
+    t = threading.Thread(
+        target=run, args=(token, stop_event),
+        daemon=True, name="telegram-bot",
+    )
+    t.start()
+    return stop_event.set

@@ -41,6 +41,7 @@ from ..models import (
     TicketEvent,
     TicketResult,
     TicketStatus,
+    TicketTopic,
     User,
     UserRole,
 )
@@ -1073,7 +1074,12 @@ def settings_page(
     departments = db.query(Department).order_by(Department.name).all()
     branches = db.query(Branch).order_by(Branch.name).all()
     antiviruses = db.query(Antivirus).order_by(Antivirus.name).all()
-    active_tab = tab if tab in ("mode", "staff", "employees", "options") else "mode"
+    topics = (db.query(TicketTopic)
+              .order_by(TicketTopic.is_active.desc(),
+                        TicketTopic.sort_order, TicketTopic.id).all())
+    active_tab = tab if tab in (
+        "mode", "staff", "employees", "options", "topics",
+    ) else "mode"
     return templates.TemplateResponse(
         "settings.html",
         ctx(
@@ -1085,6 +1091,7 @@ def settings_page(
             departments=departments,
             branches=branches,
             antiviruses=antiviruses,
+            topics=topics,
             ROLES=UserRole.ALL,
             MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH,
             active_tab=active_tab,
@@ -1266,6 +1273,94 @@ def options_av_delete(aid: int, db: Session = Depends(get_db)):
     if a:
         db.delete(a); db.commit()
     return flash(_OPTIONS_FLASH_URL, "ลบ Antivirus แล้ว")
+
+
+# === Ticket topics (Settings → หัวข้อแจ้งซ่อม) =============================
+# Each topic carries default category + priority so the bot can create a
+# fully-routed ticket from a single tap.
+_TOPICS_FLASH_URL = "/settings?tab=topics"
+
+
+@router.post("/topics/new")
+def topics_new(
+    db: Session = Depends(get_db),
+    name: str = Form(...),
+    category: str = Form(TicketCategory.OTHER),
+    priority: str = Form(Priority.NORMAL),
+    description: str = Form(""),
+):
+    n = name.strip()
+    if not n:
+        return flash(_TOPICS_FLASH_URL, "ต้องใส่ชื่อหัวข้อ", "danger")
+    if db.query(TicketTopic).filter(func.lower(TicketTopic.name) == n.lower()).first():
+        return flash(_TOPICS_FLASH_URL, f"มี '{n}' อยู่แล้ว", "danger")
+    cat = category if category in TicketCategory.ALL else TicketCategory.OTHER
+    prio = priority if priority in Priority.ALL else Priority.NORMAL
+    # Append to the bottom of the picker by default
+    max_order = db.query(func.max(TicketTopic.sort_order)).scalar() or 0
+    db.add(TicketTopic(
+        name=n, category=cat, priority=prio,
+        description=description.strip() or None,
+        sort_order=max_order + 1, is_active=True,
+    ))
+    db.commit()
+    return flash(_TOPICS_FLASH_URL, f"เพิ่มหัวข้อ '{n}' แล้ว")
+
+
+@router.post("/topics/{tid}/edit")
+def topics_edit(
+    tid: int, db: Session = Depends(get_db),
+    name: str = Form(...),
+    category: str = Form(TicketCategory.OTHER),
+    priority: str = Form(Priority.NORMAL),
+    description: str = Form(""),
+):
+    t = db.get(TicketTopic, tid)
+    if not t:
+        return flash(_TOPICS_FLASH_URL, "ไม่พบหัวข้อ", "danger")
+    n = name.strip()
+    if not n:
+        return flash(_TOPICS_FLASH_URL, "ต้องใส่ชื่อหัวข้อ", "danger")
+    clash = (db.query(TicketTopic)
+             .filter(func.lower(TicketTopic.name) == n.lower(),
+                     TicketTopic.id != tid).first())
+    if clash:
+        return flash(_TOPICS_FLASH_URL, f"มี '{n}' อยู่แล้ว", "danger")
+    t.name = n
+    if category in TicketCategory.ALL:
+        t.category = category
+    if priority in Priority.ALL:
+        t.priority = priority
+    t.description = description.strip() or None
+    db.commit()
+    return flash(_TOPICS_FLASH_URL, "บันทึกแล้ว")
+
+
+@router.post("/topics/{tid}/toggle")
+def topics_toggle(tid: int, db: Session = Depends(get_db)):
+    t = db.get(TicketTopic, tid)
+    if t:
+        t.is_active = not t.is_active
+        db.commit()
+    return flash(_TOPICS_FLASH_URL, "อัปเดตแล้ว")
+
+
+@router.post("/topics/{tid}/delete")
+def topics_delete(tid: int, db: Session = Depends(get_db)):
+    t = db.get(TicketTopic, tid)
+    if not t:
+        return flash(_TOPICS_FLASH_URL, "ไม่พบหัวข้อ", "danger")
+    # If the topic has been used we soft-delete (deactivate) to keep
+    # historical tickets readable.
+    used = (db.query(Ticket).filter(Ticket.topic_id == tid).limit(1).first())
+    if used:
+        t.is_active = False
+        msg = f"ปิดใช้งาน '{t.name}' (เคยถูกใช้แล้ว — เก็บไว้เพื่อประวัติ)"
+    else:
+        db.delete(t)
+        msg = f"ลบ '{t.name}' แล้ว"
+    db.commit()
+    return flash(_TOPICS_FLASH_URL, msg)
 
 
 # === Consumables (mice, keyboards, ...) ====================================
