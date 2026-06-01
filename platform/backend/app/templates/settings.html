@@ -76,9 +76,14 @@
       <p class="text-muted small mb-0">
         เจ้าหน้าที่ที่ login เข้าเว็บ + รับใบงาน — รวม admin / supervisor
       </p>
-      <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newUserModal">
-        <i class="bi bi-person-plus"></i> เพิ่มเจ้าหน้าที่
-      </button>
+      <div class="d-flex gap-2">
+        <a href="/settings/audit" class="btn btn-outline-secondary">
+          <i class="bi bi-shield-shaded" aria-hidden="true"></i> ประวัติเข้าสู่ระบบ
+        </a>
+        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newUserModal">
+          <i class="bi bi-person-plus" aria-hidden="true"></i> เพิ่มเจ้าหน้าที่
+        </button>
+      </div>
     </div>
     <div class="table-wrap">
       <div class="table-responsive">
@@ -122,10 +127,17 @@
               </td>
               <td class="text-center">
                 {% if u.is_locked %}
-                  <span class="badge bg-danger"><i class="bi bi-lock-fill"></i> ล็อก</span>
+                  <span class="badge bg-danger"><i class="bi bi-lock-fill"></i> ล็อก (admin)</span>
+                {% elif u.locked_until and u.locked_until > utc_now %}
+                  <span class="badge bg-warning text-dark"><i class="bi bi-clock"></i> ล็อกชั่วคราว</span>
                 {% elif u.must_change_password %}
                   <span class="badge bg-warning text-dark"><i class="bi bi-key"></i> ต้องเปลี่ยนรหัส</span>
                 {% else %}<span class="badge bg-success">ปกติ</span>{% endif %}
+                {% if u.totp_enabled %}
+                  <span class="badge bg-info text-dark" title="2FA เปิดอยู่">
+                    <i class="bi bi-shield-check"></i> 2FA
+                  </span>
+                {% endif %}
               </td>
               <td class="text-center d-none d-md-table-cell">
                 <form method="post" action="/users/{{ u.id }}/toggle-active" class="d-inline">
@@ -150,9 +162,18 @@
                   </form>
                   {% endif %}
                   <button class="btn btn-outline-warning" data-bs-toggle="modal"
-                          data-bs-target="#resetModal-{{ u.id }}" title="รีเซ็ตรหัสผ่าน">
-                    <i class="bi bi-key"></i>
+                          data-bs-target="#resetModal-{{ u.id }}"
+                          aria-label="รีเซ็ตรหัสผ่าน">
+                    <i class="bi bi-key" aria-hidden="true"></i>
                   </button>
+                  {% if u.totp_enabled %}
+                  <form method="post" action="/users/{{ u.id }}/disable-totp" class="d-inline"
+                        onsubmit="return confirm('ปิด 2FA ของ {{ u.username }}? (ใช้กรณีหายมือถือ)');">
+                    <button class="btn btn-outline-info" aria-label="ปิด 2FA">
+                      <i class="bi bi-shield-x" aria-hidden="true"></i>
+                    </button>
+                  </form>
+                  {% endif %}
                   <form method="post" action="/users/{{ u.id }}/delete" class="d-inline"
                         onsubmit="return confirm('ลบ {{ u.username }}?')">
                     <button class="btn btn-outline-danger" title="ลบ"

@@ -9,6 +9,7 @@ Wires up:
 """
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -156,10 +157,22 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
     (handled in the route / dependency itself). When a logged-in user has
     must_change_password set in their session, they're routed to
     /change-password until they set a new password.
+
+    Also enforces:
+      * **TOTP challenge gate**: a session that passed password but hasn't
+        completed the second factor (`session.totp_pending`) can only hit
+        `/totp-challenge` and `/logout` until it does.
+      * **Idle timeout**: if `last_activity` is older than
+        `settings.session_idle_minutes` we drop the session and bounce to
+        /login. `last_activity` is refreshed on every authenticated GET so
+        active users don't get logged out mid-task.
     """
 
     PUBLIC_PREFIXES = ("/static", "/exec", "/api", "/healthz")
-    PUBLIC_PATHS = {"/login", "/logout"}
+    PUBLIC_PATHS = {
+        "/login", "/logout", "/forgot-password", "/reset-password",
+        "/totp-challenge",
+    }
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
@@ -168,8 +181,31 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
             or any(path.startswith(p) for p in self.PUBLIC_PREFIXES)
         ):
             return await call_next(request)
+
+        # Half-logged-in: passed password, owes TOTP. Anything other than
+        # the challenge / logout pages bounces back to the challenge.
+        if request.session.get("totp_pending"):
+            return RedirectResponse(url="/totp-challenge", status_code=303)
+
         if not request.session.get("user"):
             return RedirectResponse(url="/login", status_code=303)
+
+        # Idle timeout
+        last_iso = request.session.get("last_activity")
+        now = datetime.utcnow()
+        if last_iso:
+            try:
+                last = datetime.fromisoformat(last_iso)
+            except ValueError:
+                last = None
+            if last and (now - last) > timedelta(minutes=settings.session_idle_minutes):
+                request.session.clear()
+                return RedirectResponse(
+                    url="/login?msg=หมดเวลาเซสชัน — กรุณาเข้าสู่ระบบใหม่&kind=warning",
+                    status_code=303,
+                )
+        request.session["last_activity"] = now.isoformat()
+
         if (
             request.session.get("must_change_password")
             and path != "/change-password"

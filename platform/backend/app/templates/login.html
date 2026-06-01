@@ -4,22 +4,36 @@
   <div class="login-card">
     <div class="brand"><i class="bi bi-pc-display-horizontal"></i> {{ app_name }}</div>
     <div class="subtitle">เข้าสู่ระบบเพื่อจัดการ Asset และใบแจ้งซ่อม</div>
-    {% if error %}
-      <div class="alert alert-danger py-2">{{ error }}</div>
+
+    {% set msg = request.query_params.get('msg') %}
+    {% set kind = request.query_params.get('kind', 'warning') %}
+    {% if msg %}
+      <div class="alert alert-{{ kind }} py-2" role="alert">{{ msg }}</div>
     {% endif %}
+    {% if error %}
+      <div class="alert alert-danger py-2" role="alert">{{ error }}</div>
+    {% endif %}
+
     <form method="post" action="/login">
       <div class="mb-3">
-        <label class="form-label">ชื่อผู้ใช้</label>
-        <input class="form-control" name="username" autofocus required>
+        <label class="form-label" for="login-username">ชื่อผู้ใช้</label>
+        <input class="form-control" id="login-username" name="username" autofocus required>
       </div>
       <div class="mb-3">
-        <label class="form-label">รหัสผ่าน</label>
-        <input class="form-control" name="password" type="password" required>
+        <label class="form-label" for="login-password">รหัสผ่าน</label>
+        <input class="form-control" id="login-password" name="password" type="password" required>
       </div>
       <button class="btn btn-primary w-100" type="submit">
-        <i class="bi bi-box-arrow-in-right"></i> เข้าสู่ระบบ
+        <i class="bi bi-box-arrow-in-right" aria-hidden="true"></i> เข้าสู่ระบบ
       </button>
     </form>
+
+    <div class="mt-3 text-center small">
+      <a href="/forgot-password" class="text-decoration-none">ลืมรหัสผ่าน?</a>
+    </div>
+    <div class="mt-2 text-center text-muted" style="font-size:.78rem; line-height:1.45">
+      ใส่ผิดเกิน 5 ครั้ง บัญชีจะถูกล็อกชั่วคราว 15 นาที
+    </div>
   </div>
 </div>
 {% endblock %}

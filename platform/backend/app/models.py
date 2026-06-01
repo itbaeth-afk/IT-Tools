@@ -473,10 +473,21 @@ class User(Base):
     full_name = Column(String(200))
     role = Column(String(20), default=UserRole.ADMIN, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
+    # is_locked = admin-set permanent lock; locked_until = time-based
+    # auto-lockout from failed attempts (cleared by passing the window).
+    # Either being truthy blocks login.
     is_locked = Column(Boolean, default=False, nullable=False)
+    locked_until = Column(DateTime, index=True)
     must_change_password = Column(Boolean, default=False, nullable=False)
     failed_attempts = Column(Integer, default=0, nullable=False)
     last_login_at = Column(DateTime)
+    # TOTP (Google Authenticator etc.). totp_secret is set during the setup
+    # wizard but totp_enabled stays False until the user proves they can
+    # produce a valid 6-digit code. Login requires the code only when
+    # totp_enabled is True. Per spec: TOTP is web-only — never enforced on
+    # the .exe collector path (Phase B).
+    totp_secret = Column(String(64))
+    totp_enabled = Column(Boolean, default=False, nullable=False)
     # Staff/assignee fields (folded in from the old Staff table):
     telegram_chat_id = Column(String(50), unique=True)
     is_available = Column(Boolean, default=True, nullable=False)
@@ -484,3 +495,41 @@ class User(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
     tickets = relationship("Ticket", back_populates="assignee")
+
+
+class AuthAttempt(Base):
+    """Append-only log of every login attempt (web + Phase-B .exe later).
+
+    Captured even when the username is invalid -- the row is the only
+    place an admin can spot a brute-force burst. Keep the username string
+    even if it doesn't match any User row.
+
+    Rows can be pruned periodically (we expose the last 200 in Settings).
+    """
+    __tablename__ = "auth_attempts"
+    id = Column(Integer, primary_key=True)
+    username = Column(String(100), index=True)
+    ip = Column(String(64))
+    user_agent = Column(String(300))
+    success = Column(Boolean, default=False, nullable=False, index=True)
+    reason = Column(String(60))           # 'wrong_credentials' / 'locked' / 'totp_failed' / 'ok'
+    created_at = Column(DateTime, server_default=func.now(), index=True)
+
+
+class PasswordResetToken(Base):
+    """Single-use token mailed to a user who clicked 'forgot password'.
+
+    The token is base64-url random (32 bytes). We never store the raw
+    token; we keep its SHA-256 hash so a DB leak doesn't grant resets.
+    expires_at = creation + reset_token_minutes (default 1h). One use:
+    after a successful reset, used_at is stamped.
+    """
+    __tablename__ = "password_reset_tokens"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True, index=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    used_at = Column(DateTime)
+    created_at = Column(DateTime, server_default=func.now())
+
+    user = relationship("User")

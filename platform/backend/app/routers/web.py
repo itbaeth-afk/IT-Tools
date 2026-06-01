@@ -15,12 +15,25 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from .. import assignment
-from ..auth import authenticate, hash_password, verify_password
+from ..auth import (
+    authenticate,
+    authenticate_totp,
+    consume_password_reset_token,
+    create_password_reset_token,
+    generate_totp_secret,
+    hash_password,
+    totp_provisioning_uri,
+    validate_password_strength,
+    verify_password,
+    verify_totp_code,
+)
 from ..config import get_settings
 from ..database import get_db
+from ..email_sender import send_password_reset_email, smtp_configured
 from ..models import (
     MIN_PASSWORD_LENGTH,
     Antivirus,
+    AuthAttempt,
     AssignmentMode,
     Asset,
     AssetHistory,
@@ -85,10 +98,31 @@ def flash(url: str, msg: str, kind: str = "success") -> RedirectResponse:
 
 
 # --- login -----------------------------------------------------------------
+def _client_signals(request: Request) -> tuple[str, str]:
+    """Best-effort IP + user-agent for the auth audit trail."""
+    fwd = request.headers.get("x-forwarded-for") or ""
+    ip = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "")
+    ua = (request.headers.get("user-agent") or "")[:300]
+    return ip, ua
+
+
+def _grant_full_session(request: Request, user: User, must_change: bool) -> None:
+    """Promote a half-session (or fresh login) to a full authenticated session."""
+    request.session["user"] = user.username
+    request.session["user_id"] = user.id
+    request.session["role"] = user.role
+    request.session["must_change_password"] = bool(must_change)
+    request.session["last_activity"] = datetime.utcnow().isoformat()
+    request.session.pop("totp_pending", None)
+    request.session.pop("totp_user_id", None)
+
+
 @router.get("/login", response_class=HTMLResponse)
 def login_form(request: Request):
     if request.session.get("user"):
         return RedirectResponse("/", status_code=303)
+    if request.session.get("totp_pending"):
+        return RedirectResponse("/totp-challenge", status_code=303)
     return templates.TemplateResponse("login.html", ctx(request))
 
 
@@ -99,16 +133,56 @@ def login_submit(
     username: str = Form(...),
     password: str = Form(...),
 ):
-    result = authenticate(db, username, password)
+    ip, ua = _client_signals(request)
+    result = authenticate(db, username, password, ip=ip, user_agent=ua)
     if not result.user:
         return templates.TemplateResponse(
             "login.html", ctx(request, error=result.error),
             status_code=401,
         )
-    request.session["user"] = result.user.username
-    request.session["user_id"] = result.user.id
-    request.session["role"] = result.user.role
-    request.session["must_change_password"] = bool(result.must_change_password)
+    if result.totp_required:
+        # Park the user in a half-session and require the second factor.
+        request.session["totp_pending"] = True
+        request.session["totp_user_id"] = result.user.id
+        return RedirectResponse("/totp-challenge", status_code=303)
+    _grant_full_session(request, result.user, result.must_change_password)
+    if result.must_change_password:
+        return RedirectResponse("/change-password", status_code=303)
+    return RedirectResponse("/", status_code=303)
+
+
+@router.get("/totp-challenge", response_class=HTMLResponse)
+def totp_challenge_form(request: Request):
+    if not request.session.get("totp_pending"):
+        return RedirectResponse("/login", status_code=303)
+    return templates.TemplateResponse("totp_challenge.html", ctx(request))
+
+
+@router.post("/totp-challenge")
+def totp_challenge_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    code: str = Form(...),
+):
+    if not request.session.get("totp_pending"):
+        return RedirectResponse("/login", status_code=303)
+    user_id = request.session.get("totp_user_id")
+    user = db.get(User, user_id) if user_id else None
+    if not user:
+        request.session.clear()
+        return RedirectResponse("/login", status_code=303)
+    ip, ua = _client_signals(request)
+    result = authenticate_totp(db, user, code, ip=ip, user_agent=ua)
+    if not result.user:
+        # Wrong code -> stay on the challenge, generic message. authenticate_totp
+        # already bumped failed_attempts; if it triggered a lockout the session
+        # is now stale and the next try will be caught by authenticate() too.
+        return templates.TemplateResponse(
+            "totp_challenge.html",
+            ctx(request, error=result.error),
+            status_code=401,
+        )
+    _grant_full_session(request, result.user, result.must_change_password)
     if result.must_change_password:
         return RedirectResponse("/change-password", status_code=303)
     return RedirectResponse("/", status_code=303)
@@ -120,13 +194,149 @@ def logout(request: Request):
     return RedirectResponse("/login", status_code=303)
 
 
+# --- forgot password -------------------------------------------------------
+# Self-service password reset by email. Web-only by design -- the .exe
+# collector never enters this flow (it doesn't use passwords directly).
+@router.get("/forgot-password", response_class=HTMLResponse)
+def forgot_password_form(request: Request):
+    return templates.TemplateResponse(
+        "forgot_password.html",
+        ctx(request, smtp_ok=smtp_configured()),
+    )
+
+
+@router.post("/forgot-password")
+def forgot_password_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    identifier: str = Form(...),       # username OR email
+):
+    """Look the user up by username or email. We always return the same
+    generic "sent" message regardless of whether the account exists, so
+    an attacker can't enumerate emails / usernames.
+    """
+    ident = (identifier or "").strip()
+    if smtp_configured() and ident:
+        # Match by username OR (case-insensitive) email - we don't store
+        # an email column on User yet, so use Employee.email as the
+        # bridge: find Employee by email -> then User by matching name.
+        # If we wire up User.email later this gets simpler.
+        user = (db.query(User)
+                .filter(User.username == ident, User.is_active.is_(True))
+                .first())
+        if not user:
+            # Try matching the identifier against an Employee email and
+            # then finding a User with the same username as that employee.
+            emp = (db.query(Employee)
+                   .filter(func.lower(Employee.email) == ident.lower())
+                   .first())
+            if emp:
+                user = (db.query(User)
+                        .filter(User.username == emp.name, User.is_active.is_(True))
+                        .first())
+        if user:
+            raw = create_password_reset_token(db, user)
+            db.commit()
+            reset_url = f"{settings.app_url.rstrip('/')}/reset-password?token={raw}"
+            target_email = ident if "@" in ident else None
+            if not target_email:
+                # find an associated Employee email
+                emp = (db.query(Employee)
+                       .filter(func.lower(Employee.name) == user.username.lower())
+                       .first())
+                target_email = emp.email if emp else None
+            if target_email:
+                send_password_reset_email(
+                    target_email, user.full_name or user.username,
+                    reset_url, settings.reset_token_minutes,
+                )
+    msg = (
+        "ถ้าบัญชีมีอยู่จริง ระบบส่งลิงก์รีเซ็ตไปทางอีเมลแล้ว — ตรวจสอบกล่องจดหมาย "
+        "(ลิงก์มีอายุ {} นาที)".format(settings.reset_token_minutes)
+        if smtp_configured() else
+        "ระบบส่งอีเมลยังไม่ได้ตั้งค่า — ติดต่อแอดมินเพื่อรีเซ็ตรหัสผ่าน"
+    )
+    return templates.TemplateResponse(
+        "forgot_password.html",
+        ctx(request, smtp_ok=smtp_configured(), notice=msg),
+    )
+
+
+@router.get("/reset-password", response_class=HTMLResponse)
+def reset_password_form(request: Request, token: str = "",
+                        db: Session = Depends(get_db)):
+    # Peek without consuming: just verify the token is valid; consumption
+    # happens on POST so the user can see the form before committing.
+    valid = False
+    if token:
+        # cheap, non-consuming check by hash
+        from ..auth import _hash_token  # internal helper
+        from ..models import PasswordResetToken
+        t = (db.query(PasswordResetToken)
+             .filter(PasswordResetToken.token_hash == _hash_token(token))
+             .first())
+        valid = bool(t and t.used_at is None
+                     and t.expires_at > datetime.utcnow())
+    return templates.TemplateResponse(
+        "reset_password.html",
+        ctx(request, token=token, valid=valid,
+            MIN_PASSWORD_LENGTH=settings.min_password_length),
+    )
+
+
+@router.post("/reset-password")
+def reset_password_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    token: str = Form(...),
+    new_password: str = Form(...),
+    confirm_password: str = Form(...),
+):
+    if new_password != confirm_password:
+        return templates.TemplateResponse(
+            "reset_password.html",
+            ctx(request, token=token, valid=True,
+                error="รหัสผ่านใหม่กับยืนยันไม่ตรงกัน",
+                MIN_PASSWORD_LENGTH=settings.min_password_length),
+            status_code=400,
+        )
+    strength_err = validate_password_strength(new_password)
+    if strength_err:
+        return templates.TemplateResponse(
+            "reset_password.html",
+            ctx(request, token=token, valid=True, error=strength_err,
+                MIN_PASSWORD_LENGTH=settings.min_password_length),
+            status_code=400,
+        )
+    user = consume_password_reset_token(db, token)
+    if not user:
+        return templates.TemplateResponse(
+            "reset_password.html",
+            ctx(request, token=token, valid=False,
+                error="ลิงก์รีเซ็ตหมดอายุหรือเคยใช้แล้ว — ขอลิงก์ใหม่",
+                MIN_PASSWORD_LENGTH=settings.min_password_length),
+            status_code=400,
+        )
+    user.password_hash = hash_password(new_password)
+    user.must_change_password = False
+    user.is_locked = False
+    user.locked_until = None
+    user.failed_attempts = 0
+    db.commit()
+    return RedirectResponse(
+        "/login?msg=ตั้งรหัสผ่านใหม่เรียบร้อย — เข้าสู่ระบบได้เลย&kind=success",
+        status_code=303,
+    )
+
+
 # --- change password (self-service + post-reset forced flow) ---------------
 @router.get("/change-password", response_class=HTMLResponse)
 def change_password_form(request: Request):
     forced = bool(request.session.get("must_change_password"))
     return templates.TemplateResponse(
         "change_password.html",
-        ctx(request, forced=forced, MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH),
+        ctx(request, forced=forced,
+            MIN_PASSWORD_LENGTH=settings.min_password_length),
     )
 
 
@@ -146,7 +356,7 @@ def change_password_submit(
         return templates.TemplateResponse(
             "change_password.html",
             ctx(request, forced=forced, error=msg,
-                MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH),
+                MIN_PASSWORD_LENGTH=settings.min_password_length),
             status_code=400,
         )
 
@@ -156,8 +366,9 @@ def change_password_submit(
         return render_error("รหัสผ่านปัจจุบันไม่ถูกต้อง")
     if new_password != confirm_password:
         return render_error("รหัสผ่านใหม่กับยืนยันไม่ตรงกัน")
-    if len(new_password) < MIN_PASSWORD_LENGTH:
-        return render_error(f"รหัสผ่านใหม่ต้องยาวอย่างน้อย {MIN_PASSWORD_LENGTH} ตัว")
+    strength_err = validate_password_strength(new_password, user.username)
+    if strength_err:
+        return render_error(strength_err)
     if new_password == current_password:
         return render_error("รหัสผ่านใหม่ต้องไม่เหมือนของเดิม")
 
@@ -166,6 +377,118 @@ def change_password_submit(
     db.commit()
     request.session["must_change_password"] = False
     return RedirectResponse("/?msg=เปลี่ยนรหัสผ่านเรียบร้อย&kind=success", status_code=303)
+
+
+# --- TOTP (Google Authenticator) self-service ------------------------------
+# Web-only by design. The .exe collector path (Phase B, when it lands) will
+# NOT prompt for TOTP -- per product decision the second factor is the web
+# operator's responsibility, the .exe just trusts its IT-staff login.
+@router.get("/totp-setup", response_class=HTMLResponse)
+def totp_setup_form(request: Request, db: Session = Depends(get_db)):
+    user = db.get(User, request.session.get("user_id"))
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+
+    if user.totp_enabled:
+        # Already on -- show the disable card instead.
+        return templates.TemplateResponse(
+            "totp_setup.html",
+            ctx(request, already_enabled=True),
+        )
+
+    # Issue a fresh provisional secret each visit. The secret is only
+    # committed once the user proves they can read the code from their
+    # authenticator app (POST below).
+    secret = generate_totp_secret()
+    request.session["totp_setup_secret"] = secret
+    uri = totp_provisioning_uri(
+        secret, user.username,
+        issuer=settings.app_name,
+    )
+    # Render the QR as inline SVG (no external request, no file write).
+    import segno
+    import io
+    buf = io.BytesIO()
+    segno.make(uri, error="m").save(buf, kind="svg",
+                                    scale=5, border=2, dark="#0f172a")
+    qr_svg = buf.getvalue().decode("utf-8")
+    return templates.TemplateResponse(
+        "totp_setup.html",
+        ctx(request, already_enabled=False,
+            secret=secret, qr_svg=qr_svg, uri=uri),
+    )
+
+
+@router.post("/totp-setup")
+def totp_setup_submit(
+    request: Request,
+    db: Session = Depends(get_db),
+    code: str = Form(...),
+):
+    user = db.get(User, request.session.get("user_id"))
+    secret = request.session.get("totp_setup_secret")
+    if not user or not secret:
+        return RedirectResponse("/totp-setup", status_code=303)
+    if not verify_totp_code(secret, code):
+        return templates.TemplateResponse(
+            "totp_setup.html",
+            ctx(request, already_enabled=False, secret=secret,
+                # re-render the QR
+                qr_svg=_qr_svg_for(secret, user.username),
+                uri=totp_provisioning_uri(secret, user.username, settings.app_name),
+                error="รหัสไม่ถูกต้อง — ลองอีกครั้งจากแอป Authenticator"),
+            status_code=400,
+        )
+    user.totp_secret = secret
+    user.totp_enabled = True
+    db.commit()
+    request.session.pop("totp_setup_secret", None)
+    return RedirectResponse(
+        "/?msg=เปิด Google Authenticator (2FA) เรียบร้อย&kind=success",
+        status_code=303,
+    )
+
+
+def _qr_svg_for(secret: str, username: str) -> str:
+    import io
+    import segno
+    uri = totp_provisioning_uri(secret, username, settings.app_name)
+    buf = io.BytesIO()
+    segno.make(uri, error="m").save(buf, kind="svg",
+                                    scale=5, border=2, dark="#0f172a")
+    return buf.getvalue().decode("utf-8")
+
+
+@router.post("/totp-disable")
+def totp_disable(
+    request: Request,
+    db: Session = Depends(get_db),
+    password: str = Form(...),
+):
+    """Self-service: turn off TOTP for the current user. Requires the
+    account password (re-auth) so a hijacked session can't silently
+    weaken security."""
+    user = db.get(User, request.session.get("user_id"))
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    if not verify_password(password, user.password_hash):
+        return flash("/totp-setup", "รหัสผ่านไม่ถูกต้อง", "danger")
+    user.totp_enabled = False
+    user.totp_secret = None
+    db.commit()
+    return flash("/totp-setup", "ปิด 2FA แล้ว", "success")
+
+
+# --- audit log view (last 200 attempts) ------------------------------------
+@router.get("/settings/audit", response_class=HTMLResponse)
+def audit_log_view(request: Request, db: Session = Depends(get_db)):
+    rows = (db.query(AuthAttempt)
+            .order_by(AuthAttempt.created_at.desc())
+            .limit(200).all())
+    return templates.TemplateResponse(
+        "audit_log.html",
+        ctx(request, attempts=rows),
+    )
 
 
 # --- เจ้าหน้าที่ดูแลระบบ (Users) — operates inside the Settings page tab ---
@@ -207,8 +530,9 @@ def users_new(
     u = username.strip()
     if not u or " " in u:
         return flash(_USERS_FLASH_URL, "ชื่อผู้ใช้ต้องไม่ว่างและไม่มีช่องว่าง", "danger")
-    if len(password) < MIN_PASSWORD_LENGTH:
-        return flash(_USERS_FLASH_URL, f"รหัสผ่านต้องยาวอย่างน้อย {MIN_PASSWORD_LENGTH} ตัว", "danger")
+    err = validate_password_strength(password, u)
+    if err:
+        return flash(_USERS_FLASH_URL, err, "danger")
     if db.query(User).filter(User.username == u).first():
         return flash(_USERS_FLASH_URL, f"มีผู้ใช้ '{u}' อยู่แล้ว", "danger")
     if role not in UserRole.ALL:
@@ -242,11 +566,13 @@ def users_reset_password(
     user = db.get(User, user_id)
     if not user:
         return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
-    if len(new_password) < MIN_PASSWORD_LENGTH:
-        return flash(_USERS_FLASH_URL, f"รหัสผ่านต้องยาวอย่างน้อย {MIN_PASSWORD_LENGTH} ตัว", "danger")
+    err = validate_password_strength(new_password, user.username)
+    if err:
+        return flash(_USERS_FLASH_URL, err, "danger")
     user.password_hash = hash_password(new_password)
     user.must_change_password = True
     user.is_locked = False
+    user.locked_until = None
     user.failed_attempts = 0
     db.commit()
     return flash(_USERS_FLASH_URL,
@@ -258,9 +584,23 @@ def users_unlock(user_id: int, db: Session = Depends(get_db)):
     user = db.get(User, user_id)
     if user:
         user.is_locked = False
+        user.locked_until = None    # also clear the time-based lockout
         user.failed_attempts = 0
         db.commit()
     return flash(_USERS_FLASH_URL, "ปลดล็อกบัญชีแล้ว")
+
+
+@router.post("/users/{user_id}/disable-totp")
+def users_disable_totp(user_id: int, db: Session = Depends(get_db)):
+    """Admin override: turn off TOTP for a user who lost their phone.
+    The user will be able to log in with password alone until they
+    re-enable TOTP themselves from /totp-setup."""
+    user = db.get(User, user_id)
+    if user:
+        user.totp_enabled = False
+        user.totp_secret = None
+        db.commit()
+    return flash(_USERS_FLASH_URL, "ปิด 2FA ของบัญชีนี้แล้ว", "warning")
 
 
 @router.post("/users/{user_id}/toggle-active")
@@ -1109,6 +1449,7 @@ def settings_page(
             antiviruses=antiviruses,
             topics=topics,
             ROLES=UserRole.ALL,
+            utc_now=datetime.utcnow(),
             MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH,
             active_tab=active_tab,
             current_user_id=request.session.get("user_id"),

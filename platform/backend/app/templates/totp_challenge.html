@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block guest %}
+<div class="login-shell">
+  <div class="login-card">
+    <div class="brand"><i class="bi bi-phone" aria-hidden="true"></i> ยืนยันตัวตน 2 ขั้น</div>
+    <div class="subtitle">เปิดแอป Authenticator ของท่าน แล้วใส่รหัส 6 หลัก</div>
+
+    {% if error %}
+      <div class="alert alert-danger py-2" role="alert">{{ error }}</div>
+    {% endif %}
+
+    <form method="post" action="/totp-challenge">
+      <div class="mb-3">
+        <label class="form-label" for="totp-code">รหัส 6 หลัก</label>
+        <input class="form-control text-center" id="totp-code" name="code"
+               inputmode="numeric" autocomplete="one-time-code"
+               pattern="[0-9 \-]{6,10}" maxlength="10"
+               style="font-size:1.4rem; letter-spacing:.3em; font-weight:600"
+               autofocus required>
+      </div>
+      <button class="btn btn-primary w-100" type="submit">
+        <i class="bi bi-check2" aria-hidden="true"></i> ยืนยัน
+      </button>
+    </form>
+
+    <div class="mt-3 text-center small">
+      <a href="/logout" class="text-decoration-none text-muted">ยกเลิก / ออกจากระบบ</a>
+    </div>
+    <div class="mt-2 text-center text-muted" style="font-size:.78rem">
+      ใส่ผิดเกินกำหนด บัญชีจะถูกล็อกชั่วคราว 15 นาที
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1><i class="bi bi-shield-shaded" aria-hidden="true"></i> ประวัติเข้าสู่ระบบ</h1>
+  <div class="actions">
+    <a href="/settings" class="btn btn-outline-secondary">
+      <i class="bi bi-arrow-left" aria-hidden="true"></i> กลับไปตั้งค่า
+    </a>
+  </div>
+</div>
+
+<p class="text-muted small">
+  แสดง 200 รายการล่าสุดของความพยายามเข้าสู่ระบบ — ใช้สอดส่องการพยายามเดารหัส
+  <code>reason</code> = ระบบใช้ภายใน: <code>wrong_password</code>, <code>unknown_user</code>,
+  <code>temp_locked</code> (โดน auto-lockout), <code>totp_failed</code>, <code>ok</code>
+</p>
+
+<div class="table-wrap">
+  <div class="table-responsive">
+    <table class="table align-middle mb-0">
+      <thead>
+        <tr>
+          <th>เวลา</th>
+          <th>ชื่อผู้ใช้ที่พยายาม</th>
+          <th>ผล</th>
+          <th>เหตุผล</th>
+          <th class="d-none d-md-table-cell">IP</th>
+          <th class="d-none d-lg-table-cell">User Agent</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in attempts %}
+        <tr>
+          <td>
+            <small>{{ a.created_at.strftime('%Y-%m-%d %H:%M:%S') if a.created_at else '' }}</small>
+          </td>
+          <td><code>{{ a.username or '(blank)' }}</code></td>
+          <td>
+            {% if a.success %}
+              <span class="badge bg-success">ผ่าน</span>
+            {% else %}
+              <span class="badge bg-danger">ไม่ผ่าน</span>
+            {% endif %}
+          </td>
+          <td><small><code>{{ a.reason }}</code></small></td>
+          <td class="d-none d-md-table-cell"><small>{{ a.ip or '—' }}</small></td>
+          <td class="d-none d-lg-table-cell text-truncate" style="max-width:360px">
+            <small class="text-muted">{{ a.user_agent or '—' }}</small>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="text-center text-muted py-4">ยังไม่มีประวัติ</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
