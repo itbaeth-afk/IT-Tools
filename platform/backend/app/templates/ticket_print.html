@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>{{ ticket.code }} — แจ้งปัญหาระบบ IT (F-IT-01)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  /* Mimics the original F-IT-01 paper form so the printed page can be
+     filed alongside legacy paper tickets without anyone noticing the
+     swap. Margins are tight by design -- the original is dense. */
+  @page { size: A4; margin: 14mm 14mm 12mm 14mm; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: 'Sarabun', 'Tahoma', sans-serif;
+    font-size: 13px; line-height: 1.45; color: #000;
+    background: #f0f2f5;
+  }
+  .page {
+    background: #fff; box-sizing: border-box;
+    width: 210mm; min-height: 297mm; padding: 14mm;
+    margin: 14mm auto; box-shadow: 0 4px 24px rgba(0,0,0,.18);
+  }
+  @media print {
+    body { background: #fff; }
+    .page { box-shadow: none; margin: 0; width: auto; min-height: auto; padding: 0; }
+    .no-print { display: none !important; }
+  }
+
+  /* Toolbar above the page in screen view */
+  .toolbar {
+    max-width: 210mm; margin: 12mm auto 0 auto;
+    display: flex; justify-content: space-between; align-items: center;
+    font-family: 'Sarabun', sans-serif;
+  }
+  .toolbar a, .toolbar button {
+    background: #2563eb; color: #fff; border: none; padding: 8px 16px;
+    border-radius: 6px; text-decoration: none; font-size: 14px; cursor: pointer;
+    font-family: inherit;
+  }
+  .toolbar .btn-secondary { background: #64748b; }
+  .toolbar .left { display: flex; gap: 8px; align-items: center; }
+
+  /* Header strip */
+  .form-header {
+    display: grid; grid-template-columns: 1fr 56mm;
+    border: 2px solid #000;
+  }
+  .form-title {
+    padding: 8px 12px; border-right: 2px solid #000;
+    display: flex; flex-direction: column; justify-content: center;
+  }
+  .form-title h1 {
+    margin: 0; font-size: 19px; font-weight: 700;
+    text-align: center;
+  }
+  .form-doc {
+    padding: 6px 10px; font-size: 12px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .form-doc div { border-bottom: 1px dotted #999; padding: 1px 0; }
+  .form-doc div:last-child { border-bottom: none; }
+
+  /* Section header bands */
+  .section-band {
+    background: #e2e8f0; border: 1.5px solid #000; border-top: none;
+    padding: 4px 10px; font-weight: 700; font-size: 13px;
+  }
+  .form-section {
+    border: 1.5px solid #000; border-top: none;
+    padding: 8px 12px;
+  }
+
+  /* Two-column rows */
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
+  .row-3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 0 18px; }
+  .field { padding: 3px 0; }
+  .field .lbl { color: #000; }
+  .field .val {
+    display: inline-block; min-width: 60mm;
+    border-bottom: 1px dotted #555;
+    padding: 0 4px; font-weight: 500;
+  }
+
+  /* Checkbox group */
+  .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; margin-top: 4px; }
+  .chk { display: flex; align-items: flex-start; gap: 6px; }
+  .chk .box {
+    display: inline-block; width: 14px; height: 14px;
+    border: 1.5px solid #000; flex-shrink: 0; margin-top: 2px;
+    text-align: center; line-height: 12px; font-size: 12px;
+  }
+  .chk.checked .box::before { content: "✓"; font-weight: 700; }
+
+  /* Multi-line text area mimic */
+  .multiline {
+    border-bottom: 1px dotted #555;
+    min-height: 16mm; padding: 4px 6px;
+    white-space: pre-wrap;
+  }
+  .multiline.lines-3 { min-height: 22mm; }
+  .multiline.lines-4 { min-height: 28mm; }
+
+  /* Signature row */
+  .sigs {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 18px;
+    margin-top: 18mm;
+  }
+  .sig {
+    text-align: center; padding: 0 8mm;
+  }
+  .sig .line { border-bottom: 1px dotted #555; min-height: 14mm; }
+  .sig .role { margin-top: 4px; font-weight: 500; }
+
+  .small { font-size: 11px; color: #444; }
+  .meta-strip {
+    margin-top: 6mm;
+    display: flex; justify-content: space-between;
+    border-top: 1px dashed #888; padding-top: 4px;
+    font-size: 10.5px; color: #555;
+  }
+</style>
+</head>
+<body>
+
+<div class="toolbar no-print">
+  <div class="left">
+    <a href="/tickets/{{ ticket.id }}" class="btn-secondary">← กลับ</a>
+    <span class="small" style="color:#475569">{{ ticket.code }}</span>
+  </div>
+  <button type="button" onclick="window.print()">🖨️ พิมพ์ / Save PDF</button>
+</div>
+
+<div class="page">
+
+  <div class="form-header">
+    <div class="form-title">
+      <h1>ใบแจ้งปัญหาระบบ IT</h1>
+    </div>
+    <div class="form-doc">
+      <div><strong>Doc No.</strong> F-IT-01</div>
+      <div><strong>Effective Date</strong> {{ form_effective_date }}</div>
+      <div><strong>Rev.</strong> 00</div>
+      <div><strong>เลขที่</strong> {{ ticket.code }}</div>
+    </div>
+  </div>
+
+  <div class="section-band">สำหรับผู้แจ้งปัญหา</div>
+  <div class="form-section">
+    <div class="row-3">
+      <div class="field">
+        <span class="lbl">แผนก/ฝ่าย:</span>
+        <span class="val">{{ ticket.department or '' }}</span>
+      </div>
+      <div class="field">
+        <span class="lbl">สาขา:</span>
+        <span class="chk {% if (ticket.branch or '')|lower == 'fac.1' %}checked{% endif %}" style="display:inline-flex">
+          <span class="box"></span>Fac.1
+        </span>
+        &nbsp;
+        <span class="chk {% if (ticket.branch or '')|lower == 'fac.2' %}checked{% endif %}" style="display:inline-flex">
+          <span class="box"></span>Fac.2
+        </span>
+      </div>
+      <div class="field">
+        <span class="lbl">วันที่แจ้ง:</span>
+        <span class="val">{{ ticket.created_at.strftime('%d/%m/%Y') if ticket.created_at else '' }}</span>
+      </div>
+    </div>
+
+    <div class="row-2">
+      <div class="field">
+        <span class="lbl">Brand/Model:</span>
+        <span class="val">{{ ticket.asset.brand if ticket.asset else '' }} {{ ticket.asset.model if ticket.asset else '' }}</span>
+      </div>
+      <div class="field">
+        <span class="lbl">Serial Number:</span>
+        <span class="val">{{ ticket.asset.serial_number if ticket.asset else '' }}</span>
+      </div>
+    </div>
+
+    <div class="field" style="margin-top:6px"><strong>ลักษณะปัญหา</strong></div>
+    <div class="checks">
+      <div class="chk {% if ticket.category == 'network' %}checked{% endif %}">
+        <span class="box"></span>Internet หรือ Network down
+      </div>
+      <div class="chk {% if ticket.category == 'hardware' %}checked{% endif %}">
+        <span class="box"></span>คอมพิวเตอร์และอุปกรณ์ต่อพ่วง (Hardware)
+      </div>
+      <div class="chk {% if ticket.category == 'software' %}checked{% endif %}">
+        <span class="box"></span>โปรแกรมต่างๆ (Software)
+      </div>
+      <div class="chk {% if ticket.category == 'other' %}checked{% endif %}">
+        <span class="box"></span>อื่น ๆ:
+        <span style="border-bottom:1px dotted #555; flex:1; padding:0 4px;">
+          {% if ticket.category == 'other' %}{{ ticket.title }}{% endif %}
+        </span>
+      </div>
+    </div>
+
+    <div class="field" style="margin-top:6px"><strong>ความจำเป็น</strong></div>
+    <div class="checks">
+      <div class="chk {% if ticket.priority in ['normal', 'low'] %}checked{% endif %}">
+        <span class="box"></span>ปกติ
+      </div>
+      <div class="chk {% if ticket.priority in ['high', 'urgent'] %}checked{% endif %}">
+        <span class="box"></span>ด่วน ภายในวันที่
+        <span style="border-bottom:1px dotted #555; flex:1; padding:0 4px;">
+          {{ ticket.due_date.strftime('%d/%m/%Y') if ticket.due_date else '' }}
+        </span>
+      </div>
+    </div>
+
+    <div class="field" style="margin-top:8px">
+      <strong>รายละเอียดหรือลักษณะปัญหาที่ขัดข้อง:</strong>
+    </div>
+    <div class="multiline lines-4">{{ ticket.title }}{% if ticket.description %}
+{{ ticket.description }}{% endif %}</div>
+
+    <div class="sigs">
+      <div></div>
+      <div class="sig">
+        <div class="line"></div>
+        <div class="role">ลงชื่อ ……………………………………… ผู้แจ้ง</div>
+        <div class="small">({{ ticket.reporter_name or '' }})</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section-band">สำหรับเจ้าหน้าที่ IT</div>
+  <div class="form-section">
+    <div class="field"><strong>ได้ดำเนินการแก้ไขปัญหาดังนี้:</strong></div>
+    <div class="multiline lines-4">{{ ticket.resolution or '' }}</div>
+
+    <div style="display:grid; grid-template-columns: 1fr auto; gap: 12px; align-items:start; margin-top:6px">
+      <div>
+        <div class="field"><strong>ผลของการแก้ไขปัญหา</strong></div>
+        <div class="checks" style="grid-template-columns: 1fr;">
+          <div class="chk {% if ticket.result == 'resolved' %}checked{% endif %}">
+            <span class="box"></span>1. ระบบสามารถกลับมาใช้งานได้
+          </div>
+          <div class="chk {% if ticket.result == 'breakdown' %}checked{% endif %}">
+            <span class="box"></span>2. Break Down
+          </div>
+        </div>
+      </div>
+      <div style="text-align:right; padding-top:4px">
+        <div class="chk {% if ticket.status == 'done' %}checked{% endif %}" style="display:inline-flex">
+          <span class="box"></span><strong>Close</strong>
+        </div>
+        {% if ticket.resolved_at %}
+        <div class="small" style="margin-top:4px">
+          ปิดเมื่อ {{ ticket.resolved_at.strftime('%d/%m/%Y %H:%M') }}
+        </div>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="sigs" style="margin-top:14mm; grid-template-columns: 1fr 1fr">
+      <div class="sig">
+        <div class="line"></div>
+        <div class="role">ผู้ซ่อม ……………………………………</div>
+        <div class="small">
+          ({{ ticket.assignee.full_name or ticket.assignee.username if ticket.assignee else '' }})<br>
+          เจ้าหน้าที่ IT
+        </div>
+      </div>
+      <div class="sig">
+        <div class="line"></div>
+        <div class="role">ผู้ตรวจสอบ …………………………….</div>
+        <div class="small">
+          ({{ ticket.verified_by or '' }})<br>
+          ผู้จัดการฝ่าย IT
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="meta-strip">
+    <div>
+      สถานะ: <strong>{{ STATUS_LABELS.get(ticket.status, ticket.status) }}</strong>
+      &nbsp;·&nbsp; ความสำคัญ: {{ ticket.priority }}
+      {% if ticket.assignee %}&nbsp;·&nbsp; ผู้รับผิดชอบ: {{ ticket.assignee.full_name or ticket.assignee.username }}{% endif %}
+    </div>
+    <div>พิมพ์เมื่อ {{ now.strftime('%Y-%m-%d %H:%M') }}</div>
+  </div>
+</div>
+
+</body>
+</html>

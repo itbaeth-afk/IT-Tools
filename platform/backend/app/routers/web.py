@@ -683,6 +683,22 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
     )
 
 
+@router.get("/tickets/{ticket_id}/print", response_class=HTMLResponse)
+def ticket_print(ticket_id: int, request: Request, db: Session = Depends(get_db)):
+    """Render the ticket as a paper-equivalent of form F-IT-01.
+
+    Uses the browser's native Print to PDF -- no server-side PDF library
+    needed, no extra dependency. Layout lives in ticket_print.html.
+    """
+    ticket = db.get(Ticket, ticket_id)
+    if not ticket:
+        return RedirectResponse("/tickets?msg=ไม่พบใบงาน&kind=danger", status_code=303)
+    return templates.TemplateResponse(
+        "ticket_print.html",
+        ctx(request, ticket=ticket, form_effective_date="6 มกราคม 2564"),
+    )
+
+
 @router.post("/tickets/{ticket_id}/assign")
 def ticket_assign(
     ticket_id: int, request: Request, db: Session = Depends(get_db),

@@ -6,7 +6,12 @@
     <span class="badge bg-status-{{ ticket.status }} ms-2">{{ STATUS_LABELS.get(ticket.status, ticket.status) }}</span>
     <span class="badge bg-prio-{{ ticket.priority }}">{{ ticket.priority }}</span>
   </h1>
-  <div class="actions"><a href="/tickets" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a></div>
+  <div class="actions">
+    <a href="/tickets/{{ ticket.id }}/print" target="_blank" class="btn btn-outline-primary">
+      <i class="bi bi-printer"></i> พิมพ์ใบ F-IT-01
+    </a>
+    <a href="/tickets" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a>
+  </div>
 </div>
 
 <div class="row g-3">
