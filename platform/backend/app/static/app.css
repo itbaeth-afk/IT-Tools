@@ -315,6 +315,30 @@ html, body {
   cursor: not-allowed;
 }
 
+/* --- System settings cards (tab=system) ---
+   View-mode-by-default: fieldsets are disabled; entering edit-mode (via the
+   "แก้ไข" button JS) ungreys the inputs and shows Save/Cancel. The is-editing
+   class is the visual signal that this card is now mutable. */
+.system-card fieldset:disabled .form-control,
+.system-card fieldset:disabled .form-select,
+.system-card fieldset:disabled .form-check-input {
+  background-color: #f1f5f9;
+  color: #64748b;
+  cursor: not-allowed;
+  border-color: #e2e8f0;
+}
+.system-card.is-editing {
+  border: 1.5px solid #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, .12);
+  transition: border-color .15s, box-shadow .15s;
+}
+.system-card.is-editing .card-title::after {
+  content: " · กำลังแก้ไข";
+  color: #3b82f6;
+  font-size: .8rem;
+  font-weight: 500;
+}
+
 .dashboard-carousel .carousel-control-prev,
 .dashboard-carousel .carousel-control-next {
   width: 44px; opacity: 0.35; transition: opacity .15s;

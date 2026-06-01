@@ -122,29 +122,31 @@ _create_schema_and_seed()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Telegram bot runs in a daemon thread (long-polling, no inbound HTTPS
-    # needed — fine for TrueNAS behind NAT). The thread dies with the
-    # process; we only start it when a token is configured.
-    stopper = None
-    if settings.telegram_bot_token:
-        try:
-            from . import telegram_bot
-            stopper = telegram_bot.start_in_background(settings.telegram_bot_token)
-            logging.getLogger("uvicorn.error").info(
-                "Telegram bot worker started."
-            )
-        except Exception:
-            logging.getLogger("uvicorn.error").exception(
-                "Failed to start Telegram bot worker."
-            )
-    else:
-        logging.getLogger("uvicorn.error").info(
-            "TELEGRAM_BOT_TOKEN not set — bot worker disabled."
-        )
+    # needed — fine for TrueNAS behind NAT). Token comes from the Setting
+    # table first (admin-managed via /settings?tab=system), with the .env
+    # var as the fallback for fresh installs. The bot can be hot-restarted
+    # later from the UI without restarting this process.
+    log = logging.getLogger("uvicorn.error")
+    try:
+        from . import runtime_config, telegram_bot
+        with SessionLocal() as db:
+            token = runtime_config.telegram_token(db)
+        if token:
+            telegram_bot.start_in_background(token)
+            log.info("Telegram bot worker started.")
+        else:
+            log.info("Telegram token not set — bot worker disabled "
+                     "(set in /settings?tab=system or TELEGRAM_BOT_TOKEN).")
+    except Exception:
+        log.exception("Failed to start Telegram bot worker.")
     try:
         yield
     finally:
-        if stopper is not None:
-            stopper()
+        try:
+            from . import telegram_bot
+            telegram_bot.stop()
+        except Exception:
+            pass
 
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)

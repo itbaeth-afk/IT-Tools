@@ -14,7 +14,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from .. import assignment
+from .. import assignment, runtime_config, telegram_bot
 from ..auth import (
     authenticate,
     authenticate_totp,
@@ -198,10 +198,10 @@ def logout(request: Request):
 # Self-service password reset by email. Web-only by design -- the .exe
 # collector never enters this flow (it doesn't use passwords directly).
 @router.get("/forgot-password", response_class=HTMLResponse)
-def forgot_password_form(request: Request):
+def forgot_password_form(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(
         "forgot_password.html",
-        ctx(request, smtp_ok=smtp_configured()),
+        ctx(request, smtp_ok=smtp_configured(db)),
     )
 
 
@@ -216,7 +216,7 @@ def forgot_password_submit(
     an attacker can't enumerate emails / usernames.
     """
     ident = (identifier or "").strip()
-    if smtp_configured() and ident:
+    if smtp_configured(db) and ident:
         # Match by username OR (case-insensitive) email - we don't store
         # an email column on User yet, so use Employee.email as the
         # bridge: find Employee by email -> then User by matching name.
@@ -237,7 +237,8 @@ def forgot_password_submit(
         if user:
             raw = create_password_reset_token(db, user)
             db.commit()
-            reset_url = f"{settings.app_url.rstrip('/')}/reset-password?token={raw}"
+            base = runtime_config.app_url(db).rstrip("/")
+            reset_url = f"{base}/reset-password?token={raw}"
             target_email = ident if "@" in ident else None
             if not target_email:
                 # find an associated Employee email
@@ -247,18 +248,18 @@ def forgot_password_submit(
                 target_email = emp.email if emp else None
             if target_email:
                 send_password_reset_email(
-                    target_email, user.full_name or user.username,
+                    db, target_email, user.full_name or user.username,
                     reset_url, settings.reset_token_minutes,
                 )
     msg = (
         "ถ้าบัญชีมีอยู่จริง ระบบส่งลิงก์รีเซ็ตไปทางอีเมลแล้ว — ตรวจสอบกล่องจดหมาย "
         "(ลิงก์มีอายุ {} นาที)".format(settings.reset_token_minutes)
-        if smtp_configured() else
+        if smtp_configured(db) else
         "ระบบส่งอีเมลยังไม่ได้ตั้งค่า — ติดต่อแอดมินเพื่อรีเซ็ตรหัสผ่าน"
     )
     return templates.TemplateResponse(
         "forgot_password.html",
-        ctx(request, smtp_ok=smtp_configured(), notice=msg),
+        ctx(request, smtp_ok=smtp_configured(db), notice=msg),
     )
 
 
@@ -489,6 +490,130 @@ def audit_log_view(request: Request, db: Session = Depends(get_db)):
         "audit_log.html",
         ctx(request, attempts=rows),
     )
+
+
+# --- System settings (tab=system) ------------------------------------------
+# Edit-mode-by-default-OFF: each card is read-only with greyed inputs until
+# the user clicks "แก้ไข" (the toggle is JS-side; the server still happily
+# accepts any well-formed POST -- the JS gate is the accident-prevention,
+# not security). Sensitive fields (token, smtp password) take "" to mean
+# "leave unchanged" so admins can edit other fields without re-typing them.
+
+_SYS_FLASH = "/settings?tab=system"
+
+
+def _sensitive(value: str, current_present: bool) -> str | None:
+    """Helper for password-like fields:
+        empty submit + value already in DB → keep current value (return None
+        to signal 'don't write'). Otherwise return the new value."""
+    if value == "" and current_present:
+        return None
+    return value
+
+
+@router.post("/system/save-telegram")
+def system_save_telegram(
+    db: Session = Depends(get_db),
+    token: str = Form(""),
+    apply_now: str = Form(""),
+):
+    token = (token or "").strip()
+    current = runtime_config.telegram_token(db)
+    new = _sensitive(token, bool(current))
+    if new is not None:
+        runtime_config.set_value(db, runtime_config.KEY_TELEGRAM_TOKEN, new)
+        db.commit()
+    # Hot-apply: stop the old worker (if any) and start with the new token.
+    effective = runtime_config.telegram_token(db)
+    try:
+        telegram_bot.stop()
+        if effective:
+            telegram_bot.start_in_background(effective)
+            msg = "บันทึก + รีสตาร์ทบอทแล้ว"
+        else:
+            msg = "บันทึกแล้ว — token ว่าง บอทจึงหยุดทำงาน"
+    except Exception as e:
+        return flash(_SYS_FLASH, f"บันทึกได้ แต่รีสตาร์ทบอทล้มเหลว: {e}", "warning")
+    return flash(_SYS_FLASH, msg, "success")
+
+
+@router.post("/system/telegram-stop")
+def system_telegram_stop():
+    telegram_bot.stop()
+    return flash(_SYS_FLASH, "หยุดบอทแล้ว", "warning")
+
+
+@router.post("/system/telegram-start")
+def system_telegram_start(db: Session = Depends(get_db)):
+    token = runtime_config.telegram_token(db)
+    if not token:
+        return flash(_SYS_FLASH,
+                     "ยังไม่ได้ตั้ง Telegram token — กรอกในการ์ดด้านล่างก่อน",
+                     "danger")
+    try:
+        telegram_bot.start_in_background(token)
+        return flash(_SYS_FLASH, "เริ่มบอทแล้ว", "success")
+    except Exception as e:
+        return flash(_SYS_FLASH, f"เริ่มบอทไม่สำเร็จ: {e}", "danger")
+
+
+@router.post("/system/save-smtp")
+def system_save_smtp(
+    db: Session = Depends(get_db),
+    smtp_host: str = Form(""),
+    smtp_port: str = Form("587"),
+    smtp_user: str = Form(""),
+    smtp_password: str = Form(""),
+    smtp_from: str = Form(""),
+    smtp_use_tls: str = Form(""),
+    smtp_use_ssl: str = Form(""),
+):
+    cur = runtime_config.smtp_config(db)
+    runtime_config.set_value(db, runtime_config.KEY_SMTP_HOST,
+                             smtp_host.strip())
+    runtime_config.set_value(db, runtime_config.KEY_SMTP_PORT,
+                             smtp_port.strip() or "587")
+    runtime_config.set_value(db, runtime_config.KEY_SMTP_USER,
+                             smtp_user.strip())
+    # password: empty submit keeps existing
+    new_pw = _sensitive(smtp_password, bool(cur["password"]))
+    if new_pw is not None:
+        runtime_config.set_value(db, runtime_config.KEY_SMTP_PASSWORD, new_pw)
+    runtime_config.set_value(db, runtime_config.KEY_SMTP_FROM,
+                             smtp_from.strip())
+    runtime_config.set_value(db, runtime_config.KEY_SMTP_USE_TLS,
+                             "true" if smtp_use_tls else "false")
+    runtime_config.set_value(db, runtime_config.KEY_SMTP_USE_SSL,
+                             "true" if smtp_use_ssl else "false")
+    db.commit()
+    return flash(_SYS_FLASH, "บันทึก SMTP แล้ว", "success")
+
+
+@router.post("/system/test-smtp")
+def system_test_smtp(
+    db: Session = Depends(get_db),
+    to: str = Form(...),
+):
+    from ..email_sender import send_test_email
+    to = to.strip()
+    if "@" not in to:
+        return flash(_SYS_FLASH, "อีเมลปลายทางไม่ถูกต้อง", "danger")
+    ok, err = send_test_email(db, to)
+    if ok:
+        return flash(_SYS_FLASH, f"ส่งทดสอบไปที่ {to} เรียบร้อย", "success")
+    return flash(_SYS_FLASH, f"ส่งล้มเหลว: {err}", "danger")
+
+
+@router.post("/system/save-general")
+def system_save_general(
+    db: Session = Depends(get_db),
+    app_url: str = Form(""),
+    app_name: str = Form(""),
+):
+    runtime_config.set_value(db, runtime_config.KEY_APP_URL, app_url.strip())
+    runtime_config.set_value(db, runtime_config.KEY_APP_NAME, app_name.strip())
+    db.commit()
+    return flash(_SYS_FLASH, "บันทึกการตั้งค่าทั่วไปแล้ว", "success")
 
 
 # --- เจ้าหน้าที่ดูแลระบบ (Users) — operates inside the Settings page tab ---
@@ -1434,8 +1559,24 @@ def settings_page(
               .order_by(TicketTopic.is_active.desc(),
                         TicketTopic.sort_order, TicketTopic.id).all())
     active_tab = tab if tab in (
-        "mode", "staff", "employees", "options", "topics",
+        "mode", "staff", "employees", "options", "topics", "system",
     ) else "mode"
+    # System tab data: never expose secrets back to the page. Booleans show
+    # the real current state; secret presence is just a flag.
+    smtp_cfg = runtime_config.smtp_config(db)
+    system_ctx = {
+        "telegram_token_set": bool(runtime_config.telegram_token(db)),
+        "telegram_bot_running": telegram_bot.is_running(),
+        "smtp_host": smtp_cfg["host"],
+        "smtp_port": smtp_cfg["port"],
+        "smtp_user": smtp_cfg["user"],
+        "smtp_password_set": bool(smtp_cfg["password"]),
+        "smtp_from": smtp_cfg["from"],
+        "smtp_use_tls": smtp_cfg["use_tls"],
+        "smtp_use_ssl": smtp_cfg["use_ssl"],
+        "app_url_value": runtime_config.app_url(db),
+        "app_name_value": runtime_config.app_name(db),
+    }
     return templates.TemplateResponse(
         "settings.html",
         ctx(
@@ -1450,6 +1591,7 @@ def settings_page(
             topics=topics,
             ROLES=UserRole.ALL,
             utc_now=datetime.utcnow(),
+            system=system_ctx,
             MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH,
             active_tab=active_tab,
             current_user_id=request.session.get("user_id"),

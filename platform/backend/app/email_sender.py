@@ -1,9 +1,9 @@
 """SMTP email sender — used only for the password-reset link today.
 
-When `settings.smtp_host` is empty, `send_password_reset_email` returns
-False and the caller surfaces "ระบบส่งอีเมลยังไม่ได้ตั้งค่า — ติดต่อแอดมิน"
-to the user. This keeps the rest of the app working even without an SMTP
-provider configured (TrueNAS default).
+Reads SMTP config from `runtime_config.smtp_config()` so admins can edit
+host/port/user/password from Settings → ระบบ without restarting the
+server. When `host` is empty, the caller should treat email as disabled
+and surface "ระบบส่งอีเมลยังไม่ได้ตั้งค่า — ติดต่อแอดมิน".
 
 Uses stdlib smtplib + email — no external deps.
 """
@@ -14,50 +14,54 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 
-from .config import get_settings
+from sqlalchemy.orm import Session
+
+from . import runtime_config
 
 log = logging.getLogger("email_sender")
-settings = get_settings()
 
 
-def smtp_configured() -> bool:
-    return bool(settings.smtp_host)
+def smtp_configured(db: Session) -> bool:
+    return bool(runtime_config.smtp_config(db).get("host"))
 
 
-def _send(to_addr: str, subject: str, body_plain: str, body_html: str) -> bool:
-    if not settings.smtp_host:
+def _send(db: Session, to_addr: str, subject: str,
+          body_plain: str, body_html: str) -> tuple[bool, str]:
+    """Returns (success, error_message). error_message is "" on success
+    or when host isn't configured (silent skip)."""
+    cfg = runtime_config.smtp_config(db)
+    if not cfg["host"]:
         log.info("smtp_host empty, skipping email to %s", to_addr)
-        return False
+        return False, ""
     msg = EmailMessage()
-    msg["From"] = settings.smtp_from
+    msg["From"] = cfg["from"]
     msg["To"] = to_addr
     msg["Subject"] = subject
     msg.set_content(body_plain)
     msg.add_alternative(body_html, subtype="html")
     try:
-        if settings.smtp_use_ssl:
+        if cfg["use_ssl"]:
             ctx = ssl.create_default_context()
-            with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port,
+            with smtplib.SMTP_SSL(cfg["host"], cfg["port"],
                                   context=ctx, timeout=15) as s:
-                if settings.smtp_user:
-                    s.login(settings.smtp_user, settings.smtp_password)
+                if cfg["user"]:
+                    s.login(cfg["user"], cfg["password"])
                 s.send_message(msg)
         else:
-            with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as s:
-                if settings.smtp_use_tls:
+            with smtplib.SMTP(cfg["host"], cfg["port"], timeout=15) as s:
+                if cfg["use_tls"]:
                     s.starttls(context=ssl.create_default_context())
-                if settings.smtp_user:
-                    s.login(settings.smtp_user, settings.smtp_password)
+                if cfg["user"]:
+                    s.login(cfg["user"], cfg["password"])
                 s.send_message(msg)
-        return True
-    except Exception:
-        log.exception("SMTP send failed (host=%s to=%s)",
-                      settings.smtp_host, to_addr)
-        return False
+        return True, ""
+    except Exception as e:
+        log.exception("SMTP send failed (host=%s to=%s)", cfg["host"], to_addr)
+        return False, f"{type(e).__name__}: {e}"
 
 
 def send_password_reset_email(
-    to_addr: str, username: str, reset_url: str,
+    db: Session, to_addr: str, username: str, reset_url: str,
     expires_minutes: int,
 ) -> bool:
     """Returns True if the message was handed to the SMTP server.
@@ -83,4 +87,23 @@ def send_password_reset_email(
         f"ไม่ต้องทำอะไร — ลิงก์จะหมดอายุไปเอง</p>"
         f"<p style='color:#94a3b8;font-size:.8rem'>-- IT-Tools</p>"
     )
-    return _send(to_addr, subject, plain, html)
+    ok, _err = _send(db, to_addr, subject, plain, html)
+    return ok
+
+
+def send_test_email(db: Session, to_addr: str) -> tuple[bool, str]:
+    """Used by the "ทดสอบส่ง email" button in Settings → ระบบ. Returns
+    (success, error_message) so the UI can show the exact SMTP error
+    on failure (timeout, auth fail, etc.)."""
+    subject = "[IT-Tools] ทดสอบการส่งอีเมล"
+    plain = (
+        "นี่คือข้อความทดสอบจาก IT-Tools\n"
+        "ถ้าท่านได้รับข้อความนี้ ระบบส่งอีเมลทำงานปกติ\n"
+        "-- IT-Tools"
+    )
+    html = (
+        "<p>นี่คือ<strong>ข้อความทดสอบ</strong>จาก IT-Tools</p>"
+        "<p>ถ้าท่านได้รับข้อความนี้ ระบบส่งอีเมลทำงานปกติ ✅</p>"
+        "<p style='color:#94a3b8;font-size:.8rem'>-- IT-Tools</p>"
+    )
+    return _send(db, to_addr, subject, plain, html)

@@ -38,6 +38,12 @@
       <span class="badge bg-secondary ms-1">{{ topics|length }}</span>
     </button>
   </li>
+  <li class="nav-item">
+    <button class="nav-link {% if active_tab=='system' %}active{% endif %}"
+            data-bs-toggle="tab" data-bs-target="#tab-system" type="button">
+      <i class="bi bi-sliders"></i> ระบบ
+    </button>
+  </li>
 </ul>
 
 <div class="tab-content">
@@ -495,6 +501,217 @@
       </div>
     </div>
   </div>
+
+  {# ===== 6. ระบบ (System / runtime config) ===== #}
+  {# Edit-mode-by-default-OFF: each card is read-only with greyed inputs
+     until the user clicks "แก้ไข". Cancel reloads the page so unsaved
+     changes are discarded. Sensitive fields (Telegram token, SMTP
+     password) take "" to mean "leave unchanged" so admins can edit
+     other fields without re-typing them. #}
+  <div class="tab-pane fade {% if active_tab=='system' %}show active{% endif %}" id="tab-system" role="tabpanel">
+    <p class="text-muted small">
+      ตั้งค่าระบบที่ปกติอยู่ในไฟล์ <code>.env</code> — แก้ที่นี่ใช้งานได้ทันทีไม่ต้อง restart server
+    </p>
+
+    {# --- Telegram bot card --- #}
+    <div class="card mb-3 system-card" data-card>
+      <div class="card-body">
+        <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+          <div>
+            <h5 class="card-title mb-1"><i class="bi bi-telegram"></i> Telegram bot</h5>
+            <div class="small">
+              {% if system.telegram_bot_running %}
+                <span class="badge bg-success"><i class="bi bi-check-circle-fill"></i> ทำงานอยู่</span>
+              {% elif system.telegram_token_set %}
+                <span class="badge bg-secondary"><i class="bi bi-pause-circle"></i> หยุดอยู่</span>
+              {% else %}
+                <span class="badge bg-warning text-dark"><i class="bi bi-exclamation-circle"></i> ยังไม่ตั้งค่า</span>
+              {% endif %}
+            </div>
+          </div>
+          <div class="d-flex gap-2">
+            {% if system.telegram_bot_running %}
+              <form method="post" action="/system/telegram-stop" class="d-inline"
+                    onsubmit="return confirm('หยุดบอท Telegram?')">
+                <button class="btn btn-sm btn-outline-warning" aria-label="หยุดบอท">
+                  <i class="bi bi-stop-circle" aria-hidden="true"></i> หยุดบอท
+                </button>
+              </form>
+            {% elif system.telegram_token_set %}
+              <form method="post" action="/system/telegram-start" class="d-inline">
+                <button class="btn btn-sm btn-outline-success" aria-label="เริ่มบอท">
+                  <i class="bi bi-play-circle" aria-hidden="true"></i> เริ่มบอท
+                </button>
+              </form>
+            {% endif %}
+            <button type="button" class="btn btn-sm btn-outline-primary" data-edit-toggle aria-label="แก้ไข">
+              <i class="bi bi-pencil" aria-hidden="true"></i> แก้ไข
+            </button>
+          </div>
+        </div>
+        <form method="post" action="/system/save-telegram" data-edit-form>
+          <fieldset disabled>
+            <label class="form-label" for="tg-token">Bot token</label>
+            <input class="form-control" id="tg-token" name="token" type="password"
+                   autocomplete="off"
+                   placeholder="{% if system.telegram_token_set %}••••••••• (เว้นว่าง = ไม่เปลี่ยน){% else %}123456:ABC...{% endif %}">
+            <div class="form-text">
+              สร้างบอทใหม่ทาง <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a>
+              แล้ว copy token ที่ได้มาวางที่นี่
+            </div>
+          </fieldset>
+          <div class="edit-actions mt-3 d-none">
+            <button class="btn btn-primary">
+              <i class="bi bi-check2" aria-hidden="true"></i> บันทึก + รีสตาร์ทบอท
+            </button>
+            <button type="button" class="btn btn-outline-secondary" data-edit-cancel>ยกเลิก</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    {# --- SMTP card --- #}
+    <div class="card mb-3 system-card" data-card>
+      <div class="card-body">
+        <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+          <div>
+            <h5 class="card-title mb-1"><i class="bi bi-envelope"></i> SMTP (ส่งอีเมล)</h5>
+            <div class="small">
+              {% if system.smtp_host %}
+                <span class="badge bg-success"><i class="bi bi-check-circle-fill"></i> ตั้งค่าแล้ว</span>
+                <span class="text-muted">{{ system.smtp_host }}:{{ system.smtp_port }}</span>
+              {% else %}
+                <span class="badge bg-warning text-dark"><i class="bi bi-exclamation-circle"></i> ยังไม่ตั้งค่า</span>
+                <span class="text-muted">ฟังก์ชัน "ลืมรหัสผ่าน" จะใช้ไม่ได้</span>
+              {% endif %}
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline-primary" data-edit-toggle aria-label="แก้ไข">
+            <i class="bi bi-pencil" aria-hidden="true"></i> แก้ไข
+          </button>
+        </div>
+
+        <form method="post" action="/system/save-smtp" data-edit-form>
+          <fieldset disabled>
+            <div class="row g-3">
+              <div class="col-md-8">
+                <label class="form-label" for="smtp-host">SMTP host</label>
+                <input class="form-control" id="smtp-host" name="smtp_host"
+                       value="{{ system.smtp_host or '' }}"
+                       placeholder="smtp.gmail.com">
+              </div>
+              <div class="col-md-4">
+                <label class="form-label" for="smtp-port">Port</label>
+                <input class="form-control" id="smtp-port" name="smtp_port" type="number"
+                       value="{{ system.smtp_port }}" min="1" max="65535">
+              </div>
+              <div class="col-md-6">
+                <label class="form-label" for="smtp-user">Username</label>
+                <input class="form-control" id="smtp-user" name="smtp_user"
+                       autocomplete="off"
+                       value="{{ system.smtp_user or '' }}">
+              </div>
+              <div class="col-md-6">
+                <label class="form-label" for="smtp-pw">Password</label>
+                <input class="form-control" id="smtp-pw" name="smtp_password" type="password"
+                       autocomplete="off"
+                       placeholder="{% if system.smtp_password_set %}••••••••• (เว้นว่าง = ไม่เปลี่ยน){% else %}รหัสผ่าน{% endif %}">
+              </div>
+              <div class="col-12">
+                <label class="form-label" for="smtp-from">From address</label>
+                <input class="form-control" id="smtp-from" name="smtp_from"
+                       value="{{ system.smtp_from or '' }}"
+                       placeholder="it-tools@yourcompany.com">
+              </div>
+              <div class="col-md-6">
+                <div class="form-check">
+                  <input class="form-check-input" type="checkbox" id="smtp-tls" name="smtp_use_tls"
+                         {% if system.smtp_use_tls %}checked{% endif %}>
+                  <label class="form-check-label" for="smtp-tls">
+                    STARTTLS (ปกติเปิดสำหรับ port 587)
+                  </label>
+                </div>
+              </div>
+              <div class="col-md-6">
+                <div class="form-check">
+                  <input class="form-check-input" type="checkbox" id="smtp-ssl" name="smtp_use_ssl"
+                         {% if system.smtp_use_ssl %}checked{% endif %}>
+                  <label class="form-check-label" for="smtp-ssl">
+                    Implicit SSL (port 465)
+                  </label>
+                </div>
+              </div>
+            </div>
+          </fieldset>
+          <div class="edit-actions mt-3 d-none">
+            <button class="btn btn-primary">
+              <i class="bi bi-check2" aria-hidden="true"></i> บันทึก SMTP
+            </button>
+            <button type="button" class="btn btn-outline-secondary" data-edit-cancel>ยกเลิก</button>
+          </div>
+        </form>
+
+        {% if system.smtp_host %}
+        <hr class="my-3">
+        <form method="post" action="/system/test-smtp" class="row g-2 align-items-end">
+          <div class="col-md-8">
+            <label class="form-label small mb-1" for="test-to">ทดสอบส่งอีเมลไปที่</label>
+            <input class="form-control form-control-sm" id="test-to" name="to"
+                   type="email" placeholder="me@example.com" required>
+          </div>
+          <div class="col-md-4 d-grid">
+            <button class="btn btn-outline-info btn-sm">
+              <i class="bi bi-send" aria-hidden="true"></i> ส่งทดสอบ
+            </button>
+          </div>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+
+    {# --- General card --- #}
+    <div class="card mb-3 system-card" data-card>
+      <div class="card-body">
+        <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+          <div>
+            <h5 class="card-title mb-1"><i class="bi bi-globe"></i> ทั่วไป</h5>
+            <div class="small text-muted">URL สำหรับลิงก์ใน email ทุกชนิด + ชื่อระบบที่แสดงในหัวเว็บ</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline-primary" data-edit-toggle aria-label="แก้ไข">
+            <i class="bi bi-pencil" aria-hidden="true"></i> แก้ไข
+          </button>
+        </div>
+        <form method="post" action="/system/save-general" data-edit-form>
+          <fieldset disabled>
+            <div class="row g-3">
+              <div class="col-md-7">
+                <label class="form-label" for="app-url">App URL</label>
+                <input class="form-control" id="app-url" name="app_url" type="url"
+                       value="{{ system.app_url_value or '' }}"
+                       placeholder="https://it-tools.your-company.local">
+                <div class="form-text">
+                  ใช้สร้างลิงก์ "รีเซ็ตรหัสผ่าน" ในอีเมล — ต้องเป็น URL ที่ user เปิดได้
+                </div>
+              </div>
+              <div class="col-md-5">
+                <label class="form-label" for="app-name">App name</label>
+                <input class="form-control" id="app-name" name="app_name"
+                       value="{{ system.app_name_value or '' }}"
+                       placeholder="{{ app_name }}">
+              </div>
+            </div>
+          </fieldset>
+          <div class="edit-actions mt-3 d-none">
+            <button class="btn btn-primary">
+              <i class="bi bi-check2" aria-hidden="true"></i> บันทึก
+            </button>
+            <button type="button" class="btn btn-outline-secondary" data-edit-cancel>ยกเลิก</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+  </div>{# /tab-system #}
 </div>
 
 {# === Topic modals === #}
@@ -647,4 +864,28 @@
     </form>
   </div></div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Edit-mode gate on the "ระบบ" tab cards: each card starts read-only (fieldset
+// disabled, action buttons hidden). Clicking "แก้ไข" unlocks the fieldset and
+// reveals Save/Cancel. Cancel reloads the page to discard.
+document.querySelectorAll('[data-edit-toggle]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const card = btn.closest('[data-card]');
+    if (!card) return;
+    card.classList.add('is-editing');
+    card.querySelectorAll('fieldset').forEach(f => f.disabled = false);
+    card.querySelectorAll('.edit-actions').forEach(el => el.classList.remove('d-none'));
+    btn.style.display = 'none';
+    // Focus the first input for immediate typing.
+    const first = card.querySelector('fieldset input, fieldset select, fieldset textarea');
+    if (first) first.focus();
+  });
+});
+document.querySelectorAll('[data-edit-cancel]').forEach((btn) => {
+  btn.addEventListener('click', () => { window.location.reload(); });
+});
+</script>
 {% endblock %}

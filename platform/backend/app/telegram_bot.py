@@ -566,12 +566,40 @@ def run(token: str, stop_event: threading.Event):
     log.info("Telegram bot worker stopped.")
 
 
+# Module-level singleton so the worker can be hot-stopped/started from
+# the Settings → ระบบ tab without restarting the FastAPI process. Only one
+# worker may be running at a time (the polling offset would otherwise drift).
+_bot_state: dict = {"stopper": None, "thread": None}
+
+
+def is_running() -> bool:
+    t = _bot_state.get("thread")
+    return bool(t and t.is_alive())
+
+
+def stop() -> None:
+    """Signal the running worker to exit. Idempotent."""
+    stopper = _bot_state.get("stopper")
+    if stopper:
+        stopper()
+    _bot_state["stopper"] = None
+    _bot_state["thread"] = None
+
+
 def start_in_background(token: str):
-    """Spawn the worker as a daemon thread. Returns a stop() callable."""
+    """Spawn the worker as a daemon thread. If one is already running, stops
+    it first so the new token takes effect. Returns the stop() callable
+    (also reachable via the module-level `stop()`)."""
+    if is_running():
+        stop()
+    if not token:
+        return None
     stop_event = threading.Event()
     t = threading.Thread(
         target=run, args=(token, stop_event),
         daemon=True, name="telegram-bot",
     )
     t.start()
+    _bot_state["stopper"] = stop_event.set
+    _bot_state["thread"] = t
     return stop_event.set
