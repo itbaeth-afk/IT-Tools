@@ -4,6 +4,8 @@
   <h1><i class="bi bi-speedometer2"></i> Dashboard</h1>
 </div>
 
+{% include "_first_run.html" %}
+
 {# === Alert strip — "เห็นปัญหาก่อน" === #}
 {% if urgent_count or overdue_count or av_expired_count or av_warn_count or stale_sync_count %}
 <div class="alert-strip">

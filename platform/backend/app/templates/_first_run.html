@@ -1,0 +1,59 @@
+{# First-run onboarding checklist. Renders only when context provides
+   `onboarding` (auto-hidden when all items done or admin dismissed). #}
+{% if onboarding %}
+<section class="first-run" aria-labelledby="first-run-title">
+  <div class="first-run-head">
+    <div>
+      <h2 id="first-run-title" class="first-run-title">
+        <i class="bi bi-rocket-takeoff" aria-hidden="true"></i>
+        เริ่มต้นใช้งาน IT-Tools
+      </h2>
+      <p class="first-run-sub">
+        ทำตามขั้นตอนเหล่านี้เพื่อเปิดใช้งานเต็มรูปแบบ — กดข้ามอันที่ทำทีหลังได้
+      </p>
+    </div>
+    <div class="first-run-progress">
+      <div class="first-run-progress-bar" aria-hidden="true">
+        <div class="first-run-progress-fill" style="width: {{ onboarding.pct }}%"></div>
+      </div>
+      <div class="first-run-progress-count">
+        <strong>{{ onboarding.done }}</strong> <span class="text-muted">/ {{ onboarding.total }}</span>
+      </div>
+    </div>
+  </div>
+
+  <ol class="first-run-list">
+    {% for task in onboarding.tasks %}
+    <li class="first-run-item {% if task.done %}is-done{% endif %}">
+      <span class="first-run-check" aria-hidden="true">
+        {% if task.done %}
+          <i class="bi bi-check-circle-fill"></i>
+        {% else %}
+          <i class="bi bi-circle"></i>
+        {% endif %}
+      </span>
+      <div class="first-run-body">
+        <div class="first-run-item-title">{{ task.title }}</div>
+        <div class="first-run-item-hint">{{ task.hint }}</div>
+      </div>
+      {% if not task.done %}
+      <a href="{{ task.href }}" class="btn btn-sm btn-outline-primary first-run-cta">
+        ทำเลย <i class="bi bi-arrow-right" aria-hidden="true"></i>
+      </a>
+      {% else %}
+      <span class="first-run-status text-success" aria-label="เสร็จแล้ว">
+        <i class="bi bi-check2" aria-hidden="true"></i> เสร็จแล้ว
+      </span>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+
+  <form method="post" action="/onboarding/dismiss" class="first-run-dismiss"
+        onsubmit="return confirm('ซ่อนเช็คลิสต์นี้ถาวร? — ทำงานต่อกับงานที่เหลือใน Settings ได้ตามปกติ')">
+    <button type="submit" class="btn btn-sm btn-link text-muted">
+      ไม่ต้องแสดงอีก
+    </button>
+  </form>
+</section>
+{% endif %}

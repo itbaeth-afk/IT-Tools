@@ -993,6 +993,65 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
     pending = {s: by_status.get(s, 0) for s in TicketStatus.OPEN_STATES}
     by_status_with_aliases = dict(by_status)
 
+    # --- Onboarding checklist (first-run guidance) ---
+    # Auto-detects each item from DB state. The banner renders only when
+    # the admin hasn't dismissed it AND at least one item is incomplete.
+    # Dismissal is system-wide (Setting key), so once any admin says "I'm
+    # done with setup", subsequent admins don't see it either.
+    onboarding = None
+    dismissed = assignment.get_setting(db, "onboarding_dismissed") == "1"
+    if not dismissed:
+        smtp_cfg = runtime_config.smtp_config(db)
+        current_user = db.get(User, request.session.get("user_id"))
+        tasks = [
+            {
+                "title": "ตั้งรหัสผ่านของแอดมิน",
+                "hint": "เปลี่ยนรหัสผ่านตั้งต้น (admin/admin) เป็นรหัสที่ใช้จริง",
+                "href": "/change-password",
+                "done": bool(current_user and not current_user.must_change_password),
+            },
+            {
+                "title": "เปิด 2FA บนบัญชีของคุณ",
+                "hint": "เพิ่มความปลอดภัยด้วยรหัส 6 หลักจาก Google Authenticator",
+                "href": "/totp-setup",
+                "done": bool(current_user and current_user.totp_enabled),
+            },
+            {
+                "title": "ตั้งค่า Telegram bot",
+                "hint": "ให้พนักงานแจ้งซ่อมผ่านบอท + รับแจ้งเตือนสถานะ",
+                "href": "/settings?tab=system",
+                "done": bool(runtime_config.telegram_token(db)),
+            },
+            {
+                "title": "ตั้งค่า SMTP (ส่งอีเมล)",
+                "hint": 'ใช้ในฟังก์ชัน "ลืมรหัสผ่าน" และแจ้งเตือนทาง email',
+                "href": "/settings?tab=system",
+                "done": bool(smtp_cfg["host"]),
+            },
+            {
+                "title": "เพิ่มพนักงานคนแรก",
+                "hint": "พนักงานคือผู้ใช้อุปกรณ์ + ผู้แจ้งซ่อมผ่านบอท",
+                "href": "/settings?tab=employees",
+                "done": db.query(Employee).count() > 0,
+            },
+            {
+                "title": "เพิ่มหัวข้อแจ้งซ่อม",
+                "hint": "บอทใช้หัวข้อเหล่านี้เป็นเมนูตอนพนักงานพิมพ์ /new",
+                "href": "/settings?tab=topics",
+                "done": db.query(TicketTopic).filter(TicketTopic.is_active.is_(True)).count() > 0,
+            },
+        ]
+        n_done = sum(1 for t in tasks if t["done"])
+        # Hide the banner automatically once everything is checked off,
+        # even if the admin never explicitly dismissed it.
+        if n_done < len(tasks):
+            onboarding = {
+                "tasks": tasks,    # NOT "items" — that shadows dict.items() in Jinja
+                "done": n_done,
+                "total": len(tasks),
+                "pct": int(round(n_done / len(tasks) * 100)),
+            }
+
     chart_data = {
         "trend": {
             "30d": _trend_daily(db, 30),
@@ -1035,8 +1094,18 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             antivirus_expiring=antivirus_expiring,
             today=today,
             chart_data=chart_data,
+            onboarding=onboarding,
         ),
     )
+
+
+@router.post("/onboarding/dismiss")
+def onboarding_dismiss(db: Session = Depends(get_db)):
+    """Hide the first-run checklist permanently. System-wide flag — once
+    any admin dismisses, the banner stays gone for everyone."""
+    assignment.set_setting(db, "onboarding_dismissed", "1")
+    db.commit()
+    return RedirectResponse("/", status_code=303)
 
 
 # --- tickets ---------------------------------------------------------------

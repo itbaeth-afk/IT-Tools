@@ -418,6 +418,125 @@ h3.card-title { font-size: 1rem; }
   cursor: not-allowed;
 }
 
+/* --- First-run onboarding checklist (dashboard banner) ---
+   Renders only when admin hasn't dismissed AND any item incomplete.
+   Distinct from regular .card with a soft sky-tint background so it
+   reads as "guidance, transient" rather than permanent content. */
+.first-run {
+  background: linear-gradient(135deg,
+    color-mix(in oklab, var(--accent-sky) 8%, var(--surface)) 0%,
+    var(--surface) 100%);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
+  padding: 20px 24px 16px;
+  margin-bottom: 18px;
+  position: relative;
+  box-shadow: var(--card-shadow);
+}
+.first-run-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.first-run-title {
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 0 0 4px;
+}
+.first-run-title .bi {
+  color: var(--state-info-700);
+  margin-right: 4px;
+}
+.first-run-sub {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.first-run-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 180px;
+}
+.first-run-progress-bar {
+  flex: 1;
+  height: 6px;
+  background: var(--hairline);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.first-run-progress-fill {
+  height: 100%;
+  background: var(--state-done-500);
+  border-radius: var(--radius-sm);
+  transition: width 400ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.first-run-progress-count {
+  font-size: 0.95rem;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.first-run-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 8px;
+  display: grid;
+  gap: 4px;
+}
+.first-run-item {
+  display: grid;
+  grid-template-columns: 24px 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 4px;
+  border-bottom: 1px dashed var(--hairline);
+}
+.first-run-item:last-child { border-bottom: 0; }
+
+.first-run-check { line-height: 1; font-size: 1.3rem; color: var(--hairline); }
+.first-run-item.is-done .first-run-check { color: var(--state-done-500); }
+
+.first-run-item-title {
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+.first-run-item.is-done .first-run-item-title {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in oklab, var(--muted) 40%, transparent);
+}
+.first-run-item-hint {
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.first-run-status {
+  font-size: 0.82rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.first-run-cta { white-space: nowrap; }
+
+.first-run-dismiss {
+  text-align: right;
+  margin: 0;
+  margin-top: 4px;
+}
+
+@media (max-width: 575.98px) {
+  .first-run-progress { min-width: 0; width: 100%; }
+  .first-run-item { grid-template-columns: 24px 1fr; }
+  .first-run-item .first-run-cta,
+  .first-run-item .first-run-status { grid-column: 2; justify-self: start; }
+}
+
 /* --- Error pages (404 / 403 / 500) ---
    Same shell as login so the unauthenticated state stays visually
    consistent. The large numeric code is muted (hairline) so the title
