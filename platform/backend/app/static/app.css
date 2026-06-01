@@ -418,6 +418,65 @@ h3.card-title { font-size: 1rem; }
   cursor: not-allowed;
 }
 
+/* --- Error pages (404 / 403 / 500) ---
+   Same shell as login so the unauthenticated state stays visually
+   consistent. The large numeric code is muted (hairline) so the title
+   carries the message, not the number. */
+.error-shell {
+  min-height: 100vh;
+  display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(135deg, var(--sidebar-bg) 0%, var(--sidebar-bg-deep) 100%);
+  padding: 20px;
+}
+.error-card {
+  background: var(--surface);
+  border-radius: 16px;
+  padding: 40px 32px;
+  max-width: 480px;
+  width: 100%;
+  box-shadow: 0 20px 60px rgba(0,0,0,.25);
+  text-align: center;
+}
+.error-code {
+  font-size: 4rem;
+  font-weight: 700;
+  color: var(--hairline);
+  line-height: 1;
+  letter-spacing: -0.03em;
+  margin-bottom: 8px;
+}
+.error-title {
+  font-size: 1.4rem;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 0 0 12px;
+}
+.error-msg {
+  color: var(--muted);
+  margin: 0 0 24px;
+  line-height: 1.6;
+}
+.error-actions {
+  display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;
+}
+.error-detail {
+  margin-top: 20px;
+  text-align: left;
+  font-size: 0.85rem;
+}
+.error-detail summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+.error-detail code {
+  display: block;
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: var(--surface-soft);
+  border-radius: var(--radius-sm);
+  word-break: break-all;
+}
+
 /* --- Empty states (cards with no rows) ---
    Used inside cards/tables when the underlying list is empty. A muted
    one-line message reads as "broken UI" to a new user; an icon + short

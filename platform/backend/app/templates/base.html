@@ -79,6 +79,50 @@
   {% block guest %}{% endblock %}
 {% endif %}
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+// Double-submit guard: when a form starts submitting, freeze its submit
+// buttons + show a spinner until the response arrives. Stops "I clicked
+// it twice and now there are two tickets" race conditions.
+//
+// Forms opt in by default (any non-GET form), or opt out with
+// `data-no-submit-guard`. Reset on bfcache pageshow so the back button
+// doesn't leave buttons stuck disabled.
+(function () {
+  function disable(form) {
+    const btns = form.querySelectorAll(
+      'button[type="submit"], button:not([type="button"]):not([type="reset"])'
+    );
+    btns.forEach((b) => {
+      if (b.disabled) return;
+      b.dataset.origLabel = b.innerHTML;
+      b.disabled = true;
+      b.innerHTML =
+        '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>กำลังบันทึก…';
+    });
+  }
+  function reset(form) {
+    form.querySelectorAll('button[disabled]').forEach((b) => {
+      if (b.dataset.origLabel !== undefined) {
+        b.innerHTML = b.dataset.origLabel;
+        delete b.dataset.origLabel;
+        b.disabled = false;
+      }
+    });
+  }
+  document.addEventListener('submit', (e) => {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    if (form.dataset.noSubmitGuard !== undefined) return;
+    if (form.method && form.method.toUpperCase() === 'GET') return;
+    if (!form.checkValidity()) return;  // browser blocked submit
+    disable(form);
+  });
+  window.addEventListener('pageshow', (e) => {
+    // bfcache restore: form was mid-submit when user hit back, re-enable.
+    if (e.persisted) document.querySelectorAll('form').forEach(reset);
+  });
+})();
+</script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

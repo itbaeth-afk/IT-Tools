@@ -13,10 +13,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import HTTPException
 from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.responses import RedirectResponse
+from starlette.responses import PlainTextResponse, RedirectResponse
 
 from .auth import hash_password
 from .config import get_settings
@@ -173,7 +176,7 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
     PUBLIC_PREFIXES = ("/static", "/exec", "/api", "/healthz")
     PUBLIC_PATHS = {
         "/login", "/logout", "/forgot-password", "/reset-password",
-        "/totp-challenge",
+        "/totp-challenge", "/robots.txt", "/favicon.ico",
     }
 
     async def dispatch(self, request: Request, call_next):
@@ -216,17 +219,121 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Defense-in-depth response headers.
+
+    None of these stop a determined attacker on their own; together they
+    raise the cost of common opportunistic attacks (clickjacking, MIME
+    sniffing, info leakage through referer, drive-by feature use) to the
+    point that the app is no longer the soft target on the network.
+
+    Intentionally NOT included:
+      * Strict-Transport-Security  — TrueNAS handles TLS at the reverse
+        proxy; HSTS belongs there.
+      * Content-Security-Policy    — our pages use inline scripts (chart
+        config, edit-mode toggle, carousel pause) and inline styles
+        (jinja-rendered data attrs). A CSP would either be ineffectively
+        permissive ('unsafe-inline') or break the app; revisit when the
+        front-end is refactored to no-inline.
+    """
+
+    async def dispatch(self, request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        # Lock down features we never use so a future XSS can't enable
+        # camera/mic/geo. Keep clipboard for the "copy secret" in /totp-setup.
+        response.headers["Permissions-Policy"] = (
+            "camera=(), microphone=(), geolocation=(), "
+            "payment=(), usb=(), magnetometer=(), gyroscope=(), "
+            "accelerometer=(), interest-cohort=()"
+        )
+        return response
+
+
 # Middleware order: add AuthGuard first so SessionMiddleware ends up *outer*
-# and the session is populated before AuthGuard inspects it.
+# and the session is populated before AuthGuard inspects it. Security headers
+# go on every response, including error ones, so they sit at the outermost
+# tier of our stack.
 app.add_middleware(AuthGuardMiddleware)
 app.add_middleware(SessionMiddleware, secret_key=settings.session_secret)
+app.add_middleware(SecurityHeadersMiddleware)
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+_error_templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+_ERROR_COPY = {
+    404: ("ไม่พบหน้าที่ต้องการ",
+          "หน้านี้ไม่มีอยู่ หรือถูกย้ายไปแล้ว — ลองกลับไปที่หน้าหลัก"),
+    403: ("ไม่มีสิทธิ์เข้าถึง",
+          "บัญชีของท่านไม่มีสิทธิ์เข้าถึงหน้านี้ ติดต่อแอดมินถ้าคิดว่าเป็นความผิดพลาด"),
+    401: ("กรุณาเข้าสู่ระบบ",
+          "ต้องเข้าสู่ระบบก่อนถึงจะดูหน้านี้ได้"),
+    405: ("วิธีการเรียกไม่ถูกต้อง",
+          "request method นี้ไม่รองรับสำหรับหน้านี้"),
+    500: ("ระบบขัดข้องชั่วคราว",
+          "เกิดข้อผิดพลาดที่ฝั่งระบบ — ทีม IT ได้รับการแจ้งเตือนแล้ว ลองอีกครั้งภายหลัง"),
+}
+
+
+def _render_error(request: Request, code: int, detail: str | None = None):
+    title, message = _ERROR_COPY.get(
+        code, ("เกิดข้อผิดพลาด", "request ของท่านไม่สามารถดำเนินการได้")
+    )
+    ctx_user = request.session.get("user") if hasattr(request, "session") else None
+    return _error_templates.TemplateResponse(
+        "error.html",
+        {
+            "request": request,
+            "app_name": settings.app_name,
+            "user": ctx_user,
+            "code": code,
+            "title": title,
+            "message": message,
+            "detail": detail,
+            "now": datetime.utcnow(),
+        },
+        status_code=code,
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    # /exec and /api stay JSON-shaped (collector/API clients don't want HTML).
+    path = request.url.path
+    if path.startswith("/exec") or path.startswith("/api"):
+        return PlainTextResponse(
+            f"{exc.status_code}: {exc.detail or ''}".strip(),
+            status_code=exc.status_code,
+        )
+    return _render_error(request, exc.status_code,
+                         detail=str(exc.detail) if exc.detail else None)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    logging.getLogger("uvicorn.error").exception(
+        "Unhandled exception on %s %s", request.method, request.url.path,
+    )
+    path = request.url.path
+    if path.startswith("/exec") or path.startswith("/api"):
+        return PlainTextResponse("500: internal server error", status_code=500)
+    # Don't leak stack traces to logged-in admins; the app log has them.
+    return _render_error(request, 500)
 
 
 @app.get("/healthz")
 def healthz() -> dict:
     return {"ok": True, "app": settings.app_name}
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+def robots():
+    """Internal tool — disallow indexing by any crawler. Even on a
+    reverse-proxied URL this prevents accidental Google leakage."""
+    return "User-agent: *\nDisallow: /\n"
 
 
 app.include_router(legacy.router)
