@@ -49,7 +49,13 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="6" class="text-center text-muted py-4">ยังไม่มีประวัติ</td></tr>
+        <tr><td colspan="6">
+          <div class="empty-state">
+            <i class="bi bi-shield-check empty-icon" aria-hidden="true"></i>
+            <p class="empty-title">ยังไม่มีประวัติเข้าสู่ระบบ</p>
+            <p class="empty-hint">ระบบจะเริ่มเก็บล็อกเมื่อมีผู้พยายามเข้าสู่ระบบ</p>
+          </div>
+        </td></tr>
         {% endfor %}
       </tbody>
     </table>

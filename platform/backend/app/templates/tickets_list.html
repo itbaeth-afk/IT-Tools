@@ -88,7 +88,13 @@
           <td><small class="text-muted">{{ t.created_at.strftime('%Y-%m-%d %H:%M') if t.created_at else '' }}</small></td>
         </tr>
         {% else %}
-        <tr><td colspan="9" class="text-center text-muted py-4">ไม่มีใบงานตรงเงื่อนไข</td></tr>
+        <tr><td colspan="9">
+          <div class="empty-state">
+            <i class="bi bi-ticket empty-icon" aria-hidden="true"></i>
+            <p class="empty-title">ไม่มีใบงานตรงเงื่อนไข</p>
+            <p class="empty-hint">ล้างตัวกรองเพื่อดูใบงานทั้งหมด หรือ <a href="/tickets/new">สร้างใบงานใหม่</a></p>
+          </div>
+        </td></tr>
         {% endfor %}
       </tbody>
     </table>

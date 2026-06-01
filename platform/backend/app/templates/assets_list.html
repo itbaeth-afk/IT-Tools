@@ -138,7 +138,13 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="10" class="text-center text-muted py-4">ไม่มีอุปกรณ์ตรงเงื่อนไข</td></tr>
+        <tr><td colspan="10">
+          <div class="empty-state">
+            <i class="bi bi-inbox empty-icon" aria-hidden="true"></i>
+            <p class="empty-title">ไม่มีอุปกรณ์ตรงเงื่อนไข</p>
+            <p class="empty-hint">ลองล้างตัวกรองหรือเปลี่ยนคำค้น — หรือกด <a href="/assets/new">เพิ่มอุปกรณ์</a></p>
+          </div>
+        </td></tr>
         {% endfor %}
       </tbody>
     </table>
