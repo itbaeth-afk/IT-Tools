@@ -40,11 +40,13 @@
 </div>
 {% endif %}
 
-{# === KPI tiles (3 main ticket statuses + closure rate) === #}
+{# === KPI tiles (3 main ticket statuses + closure rate) ===
+   --kpi-index drives the fade-in stagger order: index 0 lands first
+   then 1, 2, 3 at 60ms intervals (see .kpi animation in app.css). #}
 <div class="row g-3 mb-3">
   <div class="col-6 col-md-3">
-    <div class="kpi info">
-      <i class="bi bi-ticket-detailed icon"></i>
+    <div class="kpi info" style="--kpi-index: 0">
+      <i class="bi bi-ticket-detailed icon" aria-hidden="true"></i>
       <div class="label">ใบงานเปิดอยู่</div>
       <div class="value">{{ open_count }}</div>
       <div class="delta">รวมงานค้าง + กำลังทำ</div>
@@ -52,8 +54,8 @@
   </div>
   <div class="col-6 col-md-3">
     <a href="/tickets?status=stalled" class="text-decoration-none text-reset">
-    <div class="kpi {% if by_status['stalled'] %}warn{% endif %}">
-      <i class="bi bi-hourglass-split icon"></i>
+    <div class="kpi {% if by_status['stalled'] %}warn{% endif %}" style="--kpi-index: 1">
+      <i class="bi bi-hourglass-split icon" aria-hidden="true"></i>
       <div class="label">งานค้าง</div>
       <div class="value">{{ by_status['stalled'] }}</div>
       <div class="delta">{% if by_status['stalled'] %}รอรับ / รอชิ้นส่วน / รอ user{% else %}เคลียร์แล้ว ✓{% endif %}</div>
@@ -62,8 +64,8 @@
   </div>
   <div class="col-6 col-md-3">
     <a href="/tickets?status=working" class="text-decoration-none text-reset">
-    <div class="kpi">
-      <i class="bi bi-tools icon"></i>
+    <div class="kpi" style="--kpi-index: 2">
+      <i class="bi bi-tools icon" aria-hidden="true"></i>
       <div class="label">กำลังทำ</div>
       <div class="value">{{ by_status['working'] }}</div>
       <div class="delta">แอดมินกำลังดำเนินการ</div>
@@ -71,8 +73,8 @@
     </a>
   </div>
   <div class="col-6 col-md-3">
-    <div class="kpi success">
-      <i class="bi bi-check2-circle icon"></i>
+    <div class="kpi success" style="--kpi-index: 3">
+      <i class="bi bi-check2-circle icon" aria-hidden="true"></i>
       <div class="label">เสร็จแล้ว (วันนี้ / สัปดาห์นี้)</div>
       <div class="value">{{ resolved_today }} <small class="text-muted">/ {{ resolved_this_week }}</small></div>
       <div class="delta">อุปกรณ์รวม {{ total_assets }} เครื่อง</div>

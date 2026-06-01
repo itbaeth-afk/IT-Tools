@@ -90,7 +90,16 @@
         {% else %}
         <tr><td colspan="9">
           <div class="empty-state">
-            <i class="bi bi-ticket empty-icon" aria-hidden="true"></i>
+            {# Line-art ticket illustration — currentColor inherits the
+               hairline-gray via .empty-illust class so it matches the
+               neutral palette without claiming attention. #}
+            <svg class="empty-illust" viewBox="0 0 120 90" fill="none"
+                 stroke="currentColor" stroke-width="1.5"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 30v30a4 4 0 004 4h76a4 4 0 004-4V30M18 30a4 4 0 014-4h76a4 4 0 014 4M18 30v6a4 4 0 010 8v-6M102 30v6a4 4 0 000 8v-6"/>
+              <path d="M44 30v34M76 30v34" stroke-dasharray="3 3"/>
+              <path d="M52 44h16M52 50h10" opacity="0.6"/>
+            </svg>
             <p class="empty-title">ไม่มีใบงานตรงเงื่อนไข</p>
             <p class="empty-hint">ล้างตัวกรองเพื่อดูใบงานทั้งหมด หรือ <a href="/tickets/new">สร้างใบงานใหม่</a></p>
           </div>
@@ -100,4 +109,5 @@
     </table>
   </div>
 </div>
+{% include "_pagination.html" %}
 {% endblock %}

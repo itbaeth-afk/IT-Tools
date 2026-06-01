@@ -97,6 +97,33 @@ def flash(url: str, msg: str, kind: str = "success") -> RedirectResponse:
     return RedirectResponse(f"{url}{sep}msg={msg}&kind={kind}", status_code=303)
 
 
+# === Pagination helper ====================================================
+# Avoids an explicit count() (works for grouped queries) by fetching
+# `per_page + 1` items. If we got the extra item there's a next page.
+def paginate(query, page: int, per_page: int = 50):
+    page = max(int(page or 1), 1)
+    items = query.limit(per_page + 1).offset((page - 1) * per_page).all()
+    has_next = len(items) > per_page
+    items = items[:per_page]
+    return items, {
+        "page": page, "per_page": per_page,
+        "has_prev": page > 1, "has_next": has_next,
+        "prev_page": page - 1, "next_page": page + 1,
+        "showing_count": len(items),
+        "start_idx": (page - 1) * per_page + 1 if items else 0,
+        "end_idx": (page - 1) * per_page + len(items),
+    }
+
+
+def build_query_string(filters: dict, extra: dict | None = None) -> str:
+    """Re-encode current filter params with optional overrides — used so
+    pagination links keep the current filter state."""
+    merged = {k: v for k, v in (filters or {}).items() if v not in (None, "")}
+    if extra:
+        merged.update({k: v for k, v in extra.items() if v not in (None, "")})
+    return ("?" + "&".join(f"{k}={v}" for k, v in merged.items())) if merged else ""
+
+
 # --- login -----------------------------------------------------------------
 def _client_signals(request: Request) -> tuple[str, str]:
     """Best-effort IP + user-agent for the auth audit trail."""
@@ -1025,6 +1052,7 @@ def tickets_list(
     q: str | None = None,
     overdue: str | None = None,    # '1' = due_date < today + status open
     asset_id: int | None = None,
+    page: int = 1,
 ):
     today = date.today()
     query = db.query(Ticket)
@@ -1063,23 +1091,30 @@ def tickets_list(
                 Ticket.reporter_name.ilike(like),
             )
         )
-    tickets = query.order_by(Ticket.created_at.desc()).limit(500).all()
+    tickets, pagination = paginate(
+        query.order_by(Ticket.created_at.desc()),
+        page=page, per_page=50,
+    )
     staff = (
         db.query(User)
         .filter(User.is_active.is_(True), User.role.in_(UserRole.ALL))
         .order_by(User.username)
         .all()
     )
+    filters = {
+        "status": status, "category": category, "priority": priority,
+        "branch": branch, "assignee": assignee, "q": q,
+        "overdue": overdue, "asset_id": asset_id,
+    }
     return templates.TemplateResponse(
         "tickets_list.html",
         ctx(
             request,
             tickets=tickets,
             staff=staff,
-            filters={
-                "status": status, "category": category, "priority": priority,
-                "branch": branch, "assignee": assignee, "q": q,
-            },
+            filters=filters,
+            pagination=pagination,
+            page_query=build_query_string(filters),
         ),
     )
 
@@ -1240,6 +1275,7 @@ def assets_list(
     q: str | None = None,
     av: str | None = None,         # 'warn' = expires <=30 days, 'expired' = past
     stale: str | None = None,      # '1' = last_sync > 60 days ago
+    page: int = 1,
 ):
     today = date.today()
     stale_cutoff = datetime.utcnow() - timedelta(days=60)
@@ -1300,14 +1336,20 @@ def assets_list(
             )
         )
 
-    rows = query.order_by(Asset.asset_type, Asset.device_code, Asset.id).all()
+    rows, pagination = paginate(
+        query.order_by(Asset.asset_type, Asset.device_code, Asset.id),
+        page=page, per_page=50,
+    )
     departments = [d.name for d in db.query(Department).order_by(Department.name).all()]
     branches = [b.name for b in db.query(Branch).order_by(Branch.name).all()]
+    filters = {"type": type, "status": status, "department": department,
+               "branch": branch, "q": q, "av": av, "stale": stale}
     return templates.TemplateResponse(
         "assets_list.html",
         ctx(request, rows=rows, departments=departments, branches=branches,
-            filters={"type": type, "status": status, "department": department,
-                     "branch": branch, "q": q, "av": av, "stale": stale}),
+            filters=filters,
+            pagination=pagination,
+            page_query=build_query_string(filters)),
     )
 
 
