@@ -18,7 +18,7 @@
     <div class="card mb-3">
       <div class="card-body">
         <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
-          <h5 class="card-title mb-0"><i class="bi bi-person-circle"></i> ผู้ใช้ปัจจุบัน</h5>
+          <h2 class="card-title mb-0"><i class="bi bi-person-circle"></i> ผู้ใช้ปัจจุบัน</h5>
           {% if asset.employee %}
           <a href="/settings?tab=employees" class="small text-decoration-none">
             <i class="bi bi-pencil-square"></i> แก้ที่ tab พนักงาน
@@ -72,7 +72,7 @@
     {# === ข้อมูลอุปกรณ์ === #}
     <div class="card mb-3">
       <div class="card-body">
-        <h5 class="card-title">ข้อมูลอุปกรณ์</h5>
+        <h2 class="card-title">ข้อมูลอุปกรณ์</h2>
         <div class="kv">
           <div class="k">Device Code</div><div class="v">{{ asset.device_code or '—' }}</div>
           <div class="k">Serial Number</div><div class="v"><code>{{ asset.serial_number or '—' }}</code></div>
@@ -85,7 +85,7 @@
     {# === สเปก === #}
     <div class="card mb-3">
       <div class="card-body">
-        <h5 class="card-title">สเปก</h5>
+        <h2 class="card-title">สเปก</h2>
         <div class="kv">
           <div class="k">CPU</div><div class="v">{{ asset.cpu or '—' }} {% if asset.cpu_gen %}({{ asset.cpu_gen }}){% endif %}</div>
           <div class="k">GPU</div><div class="v">{{ asset.gpu or '—' }}</div>
@@ -109,7 +109,7 @@
     {# === การดูแล === #}
     <div class="card mb-3">
       <div class="card-body">
-        <h5 class="card-title">การดูแล</h5>
+        <h2 class="card-title">การดูแล</h2>
         <div class="kv">
           <div class="k">Antivirus</div><div class="v">{{ asset.antivirus or '—' }}</div>
           <div class="k">Antivirus หมดอายุ</div><div class="v">{{ asset.antivirus_expiry or '—' }}</div>
@@ -127,7 +127,7 @@
     {% if asset.employee and asset.employee.assets|length > 1 %}
     <div class="card mb-3">
       <div class="card-body">
-        <h6 class="card-title">
+        <h3 class="card-title">
           <i class="bi bi-collection"></i>
           เครื่องอื่นของ {{ asset.employee.name }}
         </h6>
@@ -152,7 +152,7 @@
     {% set av_events = history | selectattr('type', 'equalto', 'av_renewal') | list %}
     <div class="card mb-3">
       <div class="card-body">
-        <h6 class="card-title">
+        <h3 class="card-title">
           <i class="bi bi-shield-check text-success"></i>
           ประวัติต่ออายุ Antivirus
           <span class="badge bg-success-subtle text-success ms-1">
@@ -178,7 +178,7 @@
     {# === ประวัติการใช้งาน (ทั้งหมด ยกเว้น av_renewal — แสดงด้านบนแล้ว) === #}
     <div class="card mb-3">
       <div class="card-body">
-        <h5 class="card-title"><i class="bi bi-clock-history"></i> ประวัติการใช้งาน</h5>
+        <h2 class="card-title"><i class="bi bi-clock-history"></i> ประวัติการใช้งาน</h5>
         {% set other_events = history | rejectattr('type', 'equalto', 'av_renewal') | list %}
         {% if other_events %}
         {% set history = other_events %}
@@ -206,7 +206,7 @@
     {# === ใบงาน === #}
     <div class="card mb-3">
       <div class="card-body">
-        <h5 class="card-title">ใบงานที่เกี่ยวข้อง</h5>
+        <h2 class="card-title">ใบงานที่เกี่ยวข้อง</h5>
         {% if asset.tickets %}
         <ul class="list-unstyled mb-0">
           {% for t in asset.tickets|reverse %}
@@ -236,7 +236,7 @@
     <div class="modal-content">
       <form method="post" action="/assets/{{ asset.id }}/release">
         <div class="modal-header">
-          <h5 class="modal-title">ปลดออกจากผู้ใช้</h5>
+          <h2 class="modal-title">ปลดออกจากผู้ใช้</h2>
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body">
@@ -265,9 +265,9 @@
     <div class="modal-content">
       <form method="post" action="/assets/{{ asset.id }}/transfer">
         <div class="modal-header">
-          <h5 class="modal-title">
+          <h2 class="modal-title">
             {% if asset.employee %}ย้ายเครื่อง{% else %}มอบหมายอุปกรณ์{% endif %}
-          </h5>
+          </h2>
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body">

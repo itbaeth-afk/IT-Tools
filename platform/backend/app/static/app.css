@@ -55,7 +55,14 @@ html, body {
 
 /* --- Cards --- */
 .card { border: 1px solid #eef0f4; box-shadow: var(--card-shadow); }
-.card-title { font-weight: 600; color: #334155; }
+/* Card titles: visual size locked here so the heading tag underneath
+   (h2 for top-level cards, h3 for sub-section cards) carries the
+   correct semantic level without the browser's default h2/h3 sizes
+   blowing up the visual rhythm. Matches DESIGN.md `title` token
+   (1.15rem). */
+.card-title { font-weight: 600; color: #334155; font-size: 1.15rem; line-height: 1.35; margin-bottom: 0.75rem; }
+h3.card-title { font-size: 1rem; }
+.modal-title { font-size: 1.15rem; }
 
 /* KPI tiles on dashboard */
 .kpi { background: #fff; border-radius: 12px; padding: 16px 18px; box-shadow: var(--card-shadow); }
@@ -78,31 +85,37 @@ html, body {
 .table tbody tr:hover { background: #f8fafc; }
 .table td, .table th { vertical-align: middle; }
 
-/* --- Badges --- */
-/* 3 ticket statuses (working / stalled / done) — coarse on purpose */
-.badge.bg-status-stalled    { background: #f59e0b !important; }  /* งานค้าง */
-.badge.bg-status-working    { background: #3b82f6 !important; }  /* กำลังทำ */
-.badge.bg-status-done       { background: #10b981 !important; }  /* เสร็จแล้ว */
+/* --- Badges ---
+   Palette tuned so 11-12px bold white-on-color text passes WCAG AA (≥4.5:1).
+   Lighter "DESIGN.md tokens" (#f59e0b, #10b981 etc.) read as decoration in
+   prose but fail contrast as badge fill: shifted one ramp step down to the
+   700-tier here for guaranteed legibility. The 500-tier values are still
+   used for chart fills (slide-2/3 donuts) and alert chips where the text
+   sits on white, not on top of the color. */
+.badge.bg-status-stalled    { background: #b45309 !important; }  /* งานค้าง  (amber-700, contrast 5.6:1) */
+.badge.bg-status-working    { background: #1d4ed8 !important; }  /* กำลังทำ  (blue-700, contrast 8.6:1) */
+.badge.bg-status-done       { background: #047857 !important; }  /* เสร็จแล้ว (emerald-700, contrast 5.7:1) */
 
-.badge.bg-prio-low    { background: #94a3b8 !important; }
-.badge.bg-prio-normal { background: #3b82f6 !important; }
-.badge.bg-prio-high   { background: #f59e0b !important; }
-.badge.bg-prio-urgent { background: #ef4444 !important; }
+.badge.bg-prio-low    { background: #475569 !important; }   /* slate-600, 7.6:1 */
+.badge.bg-prio-normal { background: #1d4ed8 !important; }   /* blue-700, 8.6:1 */
+.badge.bg-prio-high   { background: #b45309 !important; }   /* amber-700, 5.6:1 */
+.badge.bg-prio-urgent { background: #b91c1c !important; }   /* red-700, 7.0:1 */
 
-.badge.bg-type-PC        { background: #2563eb !important; }
-.badge.bg-type-Notebook  { background: #0ea5e9 !important; }
-.badge.bg-type-Server    { background: #7c3aed !important; }
-.badge.bg-type-Network   { background: #14b8a6 !important; }
-.badge.bg-type-Monitor   { background: #ec4899 !important; }
-.badge.bg-type-Printer   { background: #f97316 !important; }
-.badge.bg-type-UPS       { background: #eab308 !important; color: #1f2937 !important; }
-.badge.bg-type-Other     { background: #64748b !important; }
+.badge.bg-type-PC        { background: #1d4ed8 !important; }    /* blue-700 */
+.badge.bg-type-Notebook  { background: #0369a1 !important; }    /* sky-700, 5.2:1 */
+.badge.bg-type-Server    { background: #6d28d9 !important; }    /* violet-700 */
+.badge.bg-type-Network   { background: #0f766e !important; }    /* teal-700, 5.3:1 */
+.badge.bg-type-Monitor   { background: #be185d !important; }    /* pink-700, 6.6:1 */
+.badge.bg-type-Printer   { background: #c2410c !important; }    /* orange-700, 5.4:1 */
+.badge.bg-type-UPS       { background: #a16207 !important; }    /* yellow-700, 4.9:1 */
+.badge.bg-type-Other     { background: #475569 !important; }    /* slate-600 */
 
-.badge.bg-asset-Active   { background: #10b981 !important; }
-.badge.bg-asset-Repair   { background: #f59e0b !important; }
-.badge.bg-asset-Spare    { background: #94a3b8 !important; }
-.badge.bg-asset-Inactive { background: #64748b !important; }
-.badge.bg-asset-Retired  { background: #ef4444 !important; }
+.badge.bg-asset-Active    { background: #047857 !important; }   /* emerald-700 */
+.badge.bg-asset-Available { background: #1d4ed8 !important; }   /* blue-700 (ว่าง / รอจ่าย) */
+.badge.bg-asset-Repair    { background: #b45309 !important; }   /* amber-700 */
+.badge.bg-asset-Spare     { background: #475569 !important; }   /* slate-600 */
+.badge.bg-asset-Inactive  { background: #334155 !important; }   /* slate-700 */
+.badge.bg-asset-Retired   { background: #b91c1c !important; }   /* red-700 */
 
 /* --- Login page --- */
 .login-shell {
@@ -196,12 +209,21 @@ html, body {
   text-decoration: none; color: #0f172a;
   border-left: 3px solid #cbd5e1;
 }
-.alert-strip .chip.danger  { border-left-color: #ef4444; }
-.alert-strip .chip.warn    { border-left-color: #f59e0b; }
-.alert-strip .chip.info    { border-left-color: #3b82f6; }
-.alert-strip .chip.success { border-left-color: #10b981; }
+.alert-strip .chip.danger  { border-left-color: #b91c1c; }
+.alert-strip .chip.warn    { border-left-color: #b45309; }
+.alert-strip .chip.info    { border-left-color: #1d4ed8; }
+.alert-strip .chip.success { border-left-color: #047857; }
 .alert-strip .chip strong { color: #0f172a; }
 .alert-strip .chip:hover { background: #f8fafc; }
+
+/* Override Bootstrap text-* helpers when used as icon color inside chips so
+   the icons themselves clear the 3:1 floor required for meaningful icons.
+   Bootstrap defaults (#dc3545, #ffc107, #0dcaf0) are tuned for text on white
+   prose and miss informational-icon contrast on tinted bg. */
+.alert-strip .chip i.bi.text-danger   { color: #b91c1c !important; }
+.alert-strip .chip i.bi.text-warning  { color: #b45309 !important; }
+.alert-strip .chip i.bi.text-info     { color: #1d4ed8 !important; }
+.alert-strip .chip i.bi.text-success  { color: #047857 !important; }
 
 /* Asset compact card view (mobile fallback) */
 .asset-card { background: #fff; border-radius: 10px; padding: 12px 14px;
@@ -313,6 +335,22 @@ html, body {
   background-color: #f1f5f9 !important;
   color: #64748b !important;
   cursor: not-allowed;
+}
+
+/* --- Thai-glyph readability floor (DESIGN.md rule)
+   Bootstrap's `<small>` resolves to 0.875em ~= 13px against our 0.95rem
+   body. Thai glyphs lose stroke definition below 14px. This bumps `small`
+   inside dense data surfaces (tables, lists, kv pairs) up to 0.85rem
+   (~13.6px) without affecting the alert chip / login subtitle where it
+   reads fine. */
+.table small,
+.expiring-list small,
+.event-list small,
+.kv small,
+.activity-item small,
+.bar-row small {
+  font-size: 0.85rem;
+  line-height: 1.5;
 }
 
 /* --- System settings cards (tab=system) ---

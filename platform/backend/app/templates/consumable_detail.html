@@ -11,7 +11,7 @@
   <div class="col-12 col-md-4">
     <div class="card">
       <div class="card-body">
-        <h5 class="card-title">{{ item.brand or '' }} {{ item.model or '' }}</h5>
+        <h2 class="card-title">{{ item.brand or '' }} {{ item.model or '' }}</h2>
         <div class="kv">
           <div class="k">หมวด</div><div class="v"><span class="badge bg-secondary">{{ item.category }}</span></div>
           <div class="k">สต็อก</div><div class="v"><strong>{{ item.stock_qty }} {{ item.unit }}</strong>
@@ -29,7 +29,7 @@
   <div class="col-12 col-md-8">
     <div class="card">
       <div class="card-body">
-        <h5 class="card-title"><i class="bi bi-clock-history"></i> ประวัติการเบิก ({{ issues|length }} รายการ)</h5>
+        <h2 class="card-title"><i class="bi bi-clock-history"></i> ประวัติการเบิก ({{ issues|length }} รายการ)</h5>
         {% if issues %}
         <div class="table-responsive">
           <table class="table table-sm align-middle">

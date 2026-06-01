@@ -18,7 +18,7 @@
   <div class="col-12 col-lg-7">
     <div class="card mb-3">
       <div class="card-body">
-        <h5 class="card-title">{{ ticket.title }}</h5>
+        <h2 class="card-title">{{ ticket.title }}</h5>
         {% if ticket.description %}
         <p class="mb-3" style="white-space:pre-wrap">{{ ticket.description }}</p>
         {% endif %}
@@ -50,7 +50,7 @@
     {% if ticket.resolution or ticket.result %}
     <div class="card mb-3 border-success">
       <div class="card-body">
-        <h6 class="card-title text-success"><i class="bi bi-check2-circle"></i> ผลการแก้ไข</h6>
+        <h3 class="card-title text-success"><i class="bi bi-check2-circle"></i> ผลการแก้ไข</h6>
         {% if ticket.resolution %}<p style="white-space:pre-wrap">{{ ticket.resolution }}</p>{% endif %}
         {% if ticket.result %}<p class="mb-1"><strong>ผล:</strong>
           {% if ticket.result == 'resolved' %}ระบบกลับมาใช้งานได้{% else %}Break Down{% endif %}
@@ -62,7 +62,7 @@
 
     <div class="card">
       <div class="card-body">
-        <h6 class="card-title"><i class="bi bi-clock-history"></i> ประวัติ</h6>
+        <h3 class="card-title"><i class="bi bi-clock-history"></i> ประวัติ</h6>
         <ul class="event-list">
           {% for e in ticket.events %}
           <li>
@@ -85,27 +85,30 @@
   <div class="col-12 col-lg-5">
     <div class="card mb-3">
       <div class="card-body">
-        <h6 class="card-title">มอบหมาย / เปลี่ยนผู้รับผิดชอบ</h6>
+        <h3 class="card-title">มอบหมาย / เปลี่ยนผู้รับผิดชอบ</h3>
         <p class="mb-2">
-          ปัจจุบัน: <strong>{{ ticket.assignee.name if ticket.assignee else 'ยังไม่มอบหมาย' }}</strong>
+          ปัจจุบัน: <strong>{{ (ticket.assignee.full_name or ticket.assignee.username) if ticket.assignee else 'ยังไม่มอบหมาย' }}</strong>
         </p>
         <form method="post" action="/tickets/{{ ticket.id }}/assign" class="d-flex gap-2">
           <select class="form-select" name="staff_id" required>
             <option value="">-- เลือกแอดมิน --</option>
             {% for s in staff %}
-            <option value="{{ s.id }}" {% if ticket.assigned_staff_id == s.id %}selected{% endif %}>
+            <option value="{{ s.id }}" {% if ticket.assigned_user_id == s.id %}selected{% endif %}>
               {{ s.full_name or s.username }} ({{ s.role }}){% if not s.is_available %} · ไม่ว่าง{% endif %}
             </option>
             {% endfor %}
           </select>
-          <button class="btn btn-primary"><i class="bi bi-person-plus"></i></button>
+          <button class="btn btn-primary" aria-label="มอบหมาย">
+            <i class="bi bi-person-plus" aria-hidden="true"></i>
+            <span class="visually-hidden">มอบหมาย</span>
+          </button>
         </form>
       </div>
     </div>
 
     <div class="card mb-3">
       <div class="card-body">
-        <h6 class="card-title">เปลี่ยนสถานะ</h6>
+        <h3 class="card-title">เปลี่ยนสถานะ</h3>
         <form method="post" action="/tickets/{{ ticket.id }}/status" class="row g-2">
           <div class="col-sm-5">
             <select class="form-select" name="status" required>
@@ -122,7 +125,7 @@
 
     <div class="card mb-3 border-success">
       <div class="card-body">
-        <h6 class="card-title text-success">ปิดงาน / บันทึกผลการแก้ไข</h6>
+        <h3 class="card-title text-success">ปิดงาน / บันทึกผลการแก้ไข</h3>
         <form method="post" action="/tickets/{{ ticket.id }}/resolve">
           <div class="mb-2">
             <label class="form-label">ได้ดำเนินการแก้ไข</label>
@@ -152,7 +155,7 @@
 
     <div class="card">
       <div class="card-body">
-        <h6 class="card-title">เพิ่มความเห็น</h6>
+        <h3 class="card-title">เพิ่มความเห็น</h3>
         <form method="post" action="/tickets/{{ ticket.id }}/note">
           <textarea class="form-control mb-2" name="note" rows="3" required></textarea>
           <button class="btn btn-outline-primary w-100"><i class="bi bi-chat-left-text"></i> บันทึก</button>

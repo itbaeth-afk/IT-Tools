@@ -69,19 +69,23 @@
               <td class="text-end">
                 <div class="btn-group btn-group-sm">
                   <button class="btn btn-success" data-bs-toggle="modal"
-                          data-bs-target="#issueModal-{{ it.id }}" title="เบิก">
-                    <i class="bi bi-box-arrow-right"></i> เบิก
+                          data-bs-target="#issueModal-{{ it.id }}" aria-label="เบิก {{ it.name }}">
+                    <i class="bi bi-box-arrow-right" aria-hidden="true"></i> เบิก
                   </button>
                   <button class="btn btn-outline-primary" data-bs-toggle="modal"
-                          data-bs-target="#restockModal-{{ it.id }}" title="เพิ่มสต็อก">
-                    <i class="bi bi-plus-circle"></i>
+                          data-bs-target="#restockModal-{{ it.id }}" aria-label="เพิ่มสต็อก {{ it.name }}">
+                    <i class="bi bi-plus-circle" aria-hidden="true"></i>
+                    <span class="visually-hidden">เพิ่มสต็อก</span>
                   </button>
-                  <a href="/consumables/{{ it.id }}" class="btn btn-outline-secondary" title="ประวัติ">
-                    <i class="bi bi-clock-history"></i>
+                  <a href="/consumables/{{ it.id }}" class="btn btn-outline-secondary"
+                     aria-label="ดูประวัติ {{ it.name }}" title="ประวัติ">
+                    <i class="bi bi-clock-history" aria-hidden="true"></i>
                   </a>
                   <form method="post" action="/consumables/{{ it.id }}/delete" class="d-inline"
                         onsubmit="return confirm('ลบ {{ it.name }}?')">
-                    <button class="btn btn-outline-danger" title="ลบ"><i class="bi bi-trash"></i></button>
+                    <button class="btn btn-outline-danger" aria-label="ลบ {{ it.name }}">
+                      <i class="bi bi-trash" aria-hidden="true"></i>
+                    </button>
                   </form>
                 </div>
               </td>
@@ -93,7 +97,7 @@
                 <div class="modal-content">
                   <form method="post" action="/consumables/{{ it.id }}/issue">
                     <div class="modal-header">
-                      <h5 class="modal-title">เบิก: {{ it.name }}</h5>
+                      <h2 class="modal-title">เบิก: {{ it.name }}</h2>
                       <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                     </div>
                     <div class="modal-body">
@@ -135,7 +139,7 @@
                 <div class="modal-content">
                   <form method="post" action="/consumables/{{ it.id }}/restock">
                     <div class="modal-header">
-                      <h5 class="modal-title">เพิ่มสต็อก: {{ it.name }}</h5>
+                      <h2 class="modal-title">เพิ่มสต็อก: {{ it.name }}</h2>
                       <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                     </div>
                     <div class="modal-body">
@@ -166,7 +170,7 @@
   <div class="col-12 col-xl-4">
     <div class="card">
       <div class="card-body">
-        <h5 class="card-title"><i class="bi bi-people"></i> เบิกบ่อยที่สุด (Top 20)</h5>
+        <h2 class="card-title"><i class="bi bi-people"></i> เบิกบ่อยที่สุด (Top 20)</h5>
         {% if by_user %}
         <table class="table table-sm align-middle mb-0">
           <thead><tr><th>ผู้รับ</th><th class="text-end">รวม</th></tr></thead>
@@ -193,7 +197,7 @@
     <div class="modal-content">
       <form method="post" action="/consumables/new">
         <div class="modal-header">
-          <h5 class="modal-title">เพิ่มรายการวัสดุสิ้นเปลือง</h5>
+          <h2 class="modal-title">เพิ่มรายการวัสดุสิ้นเปลือง</h2>
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body">

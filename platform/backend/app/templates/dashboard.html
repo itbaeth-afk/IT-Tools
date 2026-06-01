@@ -9,31 +9,31 @@
 <div class="alert-strip">
   {% if urgent_count %}
   <a class="chip danger" href="/tickets?priority=urgent">
-    <i class="bi bi-lightning-charge-fill text-danger"></i>
+    <i class="bi bi-lightning-charge-fill text-danger" aria-hidden="true"></i>
     <span>งานเร่งด่วน <strong>{{ urgent_count }}</strong></span>
   </a>
   {% endif %}
   {% if overdue_count %}
   <a class="chip danger" href="/tickets?overdue=1">
-    <i class="bi bi-alarm-fill text-danger"></i>
+    <i class="bi bi-alarm-fill text-danger" aria-hidden="true"></i>
     <span>เลยกำหนด <strong>{{ overdue_count }}</strong></span>
   </a>
   {% endif %}
   {% if av_expired_count %}
   <a class="chip warn" href="/assets?av=expired">
-    <i class="bi bi-shield-x text-warning"></i>
+    <i class="bi bi-shield-x text-warning" aria-hidden="true"></i>
     <span>Antivirus หมดอายุ <strong>{{ av_expired_count }}</strong></span>
   </a>
   {% endif %}
   {% if av_warn_count %}
   <a class="chip warn" href="/assets?av=warn">
-    <i class="bi bi-shield-exclamation text-warning"></i>
+    <i class="bi bi-shield-exclamation text-warning" aria-hidden="true"></i>
     <span>Antivirus ใกล้หมด (30 วัน) <strong>{{ av_warn_count }}</strong></span>
   </a>
   {% endif %}
   {% if stale_sync_count %}
   <a class="chip info" href="/assets?stale=1">
-    <i class="bi bi-broadcast-pin text-info"></i>
+    <i class="bi bi-broadcast-pin text-info" aria-hidden="true"></i>
     <span>ไม่ sync &gt; 60 วัน <strong>{{ stale_sync_count }}</strong></span>
   </a>
   {% endif %}
@@ -94,7 +94,7 @@
         <div class="chart-slide">
           <div class="chart-head">
             <div>
-              <h5><i class="bi bi-ticket-detailed text-primary"></i> ข้อมูลใบแจ้งซ่อม</h5>
+              <h2><i class="bi bi-ticket-detailed text-primary"></i> ข้อมูลใบแจ้งซ่อม</h2>
               <small class="text-muted">สร้างใหม่ <span class="dot dot-blue"></span> &nbsp;
                 ปิดงาน <span class="dot dot-green"></span> &nbsp;
                 <i class="bi bi-zoom-in"></i> ลากเลือกช่วงในกราฟเพื่อ zoom</small>
@@ -113,7 +113,7 @@
       <div class="carousel-item">
         <div class="chart-slide">
           <div class="chart-head">
-            <h5><i class="bi bi-pie-chart-fill text-primary"></i> สถานะอุปกรณ์</h5>
+            <h2><i class="bi bi-pie-chart-fill text-primary"></i> สถานะอุปกรณ์</h2>
             <small class="text-muted">รวม {{ total_assets }} เครื่อง</small>
           </div>
           <div id="chart-asset-status"></div>
@@ -124,7 +124,7 @@
       <div class="carousel-item">
         <div class="chart-slide">
           <div class="chart-head">
-            <h5><i class="bi bi-bar-chart-fill text-primary"></i> อุปกรณ์ตามประเภท</h5>
+            <h2><i class="bi bi-bar-chart-fill text-primary"></i> อุปกรณ์ตามประเภท</h2>
             <small class="text-muted">PC · Notebook · Monitor · Printer · UPS · Network</small>
           </div>
           <div id="chart-asset-type"></div>
@@ -135,7 +135,7 @@
       <div class="carousel-item">
         <div class="chart-slide">
           <div class="chart-head">
-            <h5><i class="bi bi-shield-check text-primary"></i> ประกัน &amp; Antivirus ใกล้/หมดอายุ</h5>
+            <h2><i class="bi bi-shield-check text-primary"></i> ประกัน &amp; Antivirus ใกล้/หมดอายุ</h2>
             <small class="text-muted">คลิกรายการเพื่อดูข้อมูลเครื่อง</small>
           </div>
           <div class="row g-3">
@@ -232,7 +232,7 @@
     <div class="card mb-3">
       <div class="card-body">
         <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-          <h5 class="card-title mb-0"><i class="bi bi-clock-history"></i> ใบงานล่าสุด</h5>
+          <h2 class="card-title mb-0"><i class="bi bi-clock-history"></i> ใบงานล่าสุด</h2>
           <a href="/tickets" class="btn btn-sm btn-outline-secondary">ดูทั้งหมด</a>
         </div>
         {% if recent_tickets %}
@@ -272,7 +272,7 @@
     {% if recent_events %}
     <div class="card">
       <div class="card-body">
-        <h5 class="card-title mb-3"><i class="bi bi-activity"></i> กิจกรรมล่าสุด</h5>
+        <h2 class="card-title mb-3"><i class="bi bi-activity"></i> กิจกรรมล่าสุด</h5>
         {% for e in recent_events %}
         <div class="activity-item">
           <small class="time float-end">{{ e.created_at.strftime('%d/%m %H:%M') if e.created_at else '' }}</small>
@@ -297,7 +297,7 @@
   <div class="col-12 col-xl-5">
     <div class="card">
       <div class="card-body">
-        <h5 class="card-title mb-3"><i class="bi bi-people"></i> งานในมือเจ้าหน้าที่</h5>
+        <h2 class="card-title mb-3"><i class="bi bi-people"></i> งานในมือเจ้าหน้าที่</h5>
         {% if workload %}
           {% for u, n in workload %}
           <div class="bar-row {% if n >= workload_max and workload_max > 0 %}warn{% endif %}">

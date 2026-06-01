@@ -51,7 +51,7 @@
   <div class="tab-pane fade {% if active_tab=='mode' %}show active{% endif %}" id="tab-mode" role="tabpanel">
     <div class="card" style="max-width: 720px">
       <div class="card-body">
-        <h5 class="card-title">โหมดรับงาน</h5>
+        <h2 class="card-title">โหมดรับงาน</h2>
         <p class="text-muted small">
           เลือกวิธีกระจายงานให้แอดมินเมื่อมีใบงานใหม่ — หัวหน้าสามารถมอบหมายใหม่ได้ตลอดเวลาโดยไม่ขึ้นกับโหมดนี้
         </p>
@@ -194,7 +194,7 @@
             {# Reset password modal #}
             <div class="modal fade" id="resetModal-{{ u.id }}" tabindex="-1">
               <div class="modal-dialog"><div class="modal-content"><form method="post" action="/users/{{ u.id }}/reset-password">
-                <div class="modal-header"><h5 class="modal-title">รีเซ็ตรหัสผ่าน — {{ u.username }}</h5>
+                <div class="modal-header"><h2 class="modal-title">รีเซ็ตรหัสผ่าน — {{ u.username }}</h2>
                   <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
                 <div class="modal-body">
                   <p class="text-muted small">รหัสผ่านชั่วคราว — ผู้ใช้จะถูกบังคับเปลี่ยนตอน login</p>
@@ -211,7 +211,7 @@
             {# Telegram chat id edit modal #}
             <div class="modal fade" id="tgModal-{{ u.id }}" tabindex="-1">
               <div class="modal-dialog"><div class="modal-content"><form method="post" action="/users/{{ u.id }}/telegram">
-                <div class="modal-header"><h5 class="modal-title">Telegram chat ID — {{ u.username }}</h5>
+                <div class="modal-header"><h2 class="modal-title">Telegram chat ID — {{ u.username }}</h2>
                   <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
                 <div class="modal-body">
                   <input class="form-control" name="telegram_chat_id"
@@ -304,7 +304,7 @@
               <div class="modal-dialog modal-lg"><div class="modal-content">
                 <form method="post" action="/employees/{{ emp.id }}/edit">
                   <div class="modal-header">
-                    <h5 class="modal-title">แก้ไขพนักงาน — {{ emp.name }}</h5>
+                    <h2 class="modal-title">แก้ไขพนักงาน — {{ emp.name }}</h2>
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                   </div>
                   <div class="modal-body">
@@ -368,7 +368,7 @@
       <div class="col-md-4">
         <div class="card h-100">
           <div class="card-body">
-            <h5 class="card-title">แผนก (Department)</h5>
+            <h2 class="card-title">แผนก (Department)</h2>
             <form method="post" action="/options/department/new" class="d-flex gap-2 mb-3">
               <input class="form-control" name="name" required>
               <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
@@ -392,7 +392,7 @@
       <div class="col-md-4">
         <div class="card h-100">
           <div class="card-body">
-            <h5 class="card-title">สาขา (Branch)</h5>
+            <h2 class="card-title">สาขา (Branch)</h2>
             <form method="post" action="/options/branch/new" class="d-flex gap-2 mb-3">
               <input class="form-control" name="name" required>
               <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
@@ -416,7 +416,7 @@
       <div class="col-md-4">
         <div class="card h-100">
           <div class="card-body">
-            <h5 class="card-title">Antivirus</h5>
+            <h2 class="card-title">Antivirus</h2>
             <form method="post" action="/options/antivirus/new" class="d-flex gap-2 mb-3">
               <input class="form-control" name="name" required>
               <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
@@ -446,7 +446,7 @@
       <div class="card-body">
         <div class="d-flex justify-content-between align-items-center mb-3">
           <div>
-            <h5 class="card-title mb-1">หัวข้อแจ้งซ่อม</h5>
+            <h2 class="card-title mb-1">หัวข้อแจ้งซ่อม</h2>
             <small class="text-muted">บอท Telegram จะแสดงหัวข้อเหล่านี้ให้ผู้แจ้งเลือก — ไม่อนุญาตให้พิมพ์ฟรี ๆ</small>
           </div>
           <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newTopicModal">
@@ -518,7 +518,7 @@
       <div class="card-body">
         <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
           <div>
-            <h5 class="card-title mb-1"><i class="bi bi-telegram"></i> Telegram bot</h5>
+            <h2 class="card-title mb-1"><i class="bi bi-telegram"></i> Telegram bot</h2>
             <div class="small">
               {% if system.telegram_bot_running %}
                 <span class="badge bg-success"><i class="bi bi-check-circle-fill"></i> ทำงานอยู่</span>
@@ -575,7 +575,7 @@
       <div class="card-body">
         <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
           <div>
-            <h5 class="card-title mb-1"><i class="bi bi-envelope"></i> SMTP (ส่งอีเมล)</h5>
+            <h2 class="card-title mb-1"><i class="bi bi-envelope"></i> SMTP (ส่งอีเมล)</h2>
             <div class="small">
               {% if system.smtp_host %}
                 <span class="badge bg-success"><i class="bi bi-check-circle-fill"></i> ตั้งค่าแล้ว</span>
@@ -674,7 +674,7 @@
       <div class="card-body">
         <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
           <div>
-            <h5 class="card-title mb-1"><i class="bi bi-globe"></i> ทั่วไป</h5>
+            <h2 class="card-title mb-1"><i class="bi bi-globe"></i> ทั่วไป</h2>
             <div class="small text-muted">URL สำหรับลิงก์ใน email ทุกชนิด + ชื่อระบบที่แสดงในหัวเว็บ</div>
           </div>
           <button type="button" class="btn btn-sm btn-outline-primary" data-edit-toggle aria-label="แก้ไข">
@@ -719,7 +719,7 @@
   <div class="modal-dialog"><div class="modal-content">
     <form method="post" action="/topics/new">
       <div class="modal-header">
-        <h5 class="modal-title">เพิ่มหัวข้อแจ้งซ่อม</h5>
+        <h2 class="modal-title">เพิ่มหัวข้อแจ้งซ่อม</h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">
@@ -759,7 +759,7 @@
   <div class="modal-dialog"><div class="modal-content">
     <form method="post" action="/topics/{{ t.id }}/edit">
       <div class="modal-header">
-        <h5 class="modal-title">แก้ไขหัวข้อ</h5>
+        <h2 class="modal-title">แก้ไขหัวข้อ</h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">
@@ -800,7 +800,7 @@
   <div class="modal-dialog modal-lg"><div class="modal-content">
     <form method="post" action="/employees/new">
       <div class="modal-header">
-        <h5 class="modal-title">เพิ่มพนักงาน</h5>
+        <h2 class="modal-title">เพิ่มพนักงาน</h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">
@@ -838,7 +838,7 @@
   <div class="modal-dialog"><div class="modal-content">
     <form method="post" action="/users/new">
       <div class="modal-header">
-        <h5 class="modal-title">เพิ่มเจ้าหน้าที่ดูแลระบบ</h5>
+        <h2 class="modal-title">เพิ่มเจ้าหน้าที่ดูแลระบบ</h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">

@@ -37,7 +37,7 @@
     </select>
   </div>
   <div class="col-6 col-md-2 d-grid">
-    <button class="btn btn-primary"><i class="bi bi-funnel"></i> Filter</button>
+    <button class="btn btn-primary"><i class="bi bi-funnel" aria-hidden="true"></i> กรอง</button>
   </div>
 </form>
 
@@ -80,8 +80,9 @@
             <a href="/assets/{{ asset.id }}" class="text-decoration-none fw-semibold">
               {{ asset.pc_name or asset.device_code or ('#%d' % asset.id) }}
             </a>
-            <a href="/assets/{{ asset.id }}/edit" class="ms-1 text-muted text-decoration-none" title="แก้ไข">
-              <i class="bi bi-pencil-square"></i>
+            <a href="/assets/{{ asset.id }}/edit" class="ms-1 text-muted text-decoration-none"
+               aria-label="แก้ไขอุปกรณ์ {{ asset.pc_name or asset.serial_number }}" title="แก้ไข">
+              <i class="bi bi-pencil-square" aria-hidden="true"></i>
             </a>
             <div class="small text-muted">
               <code>{{ asset.serial_number or '—' }}</code>
@@ -130,8 +131,9 @@
             {% endif %}
           </td>
           <td class="text-end">
-            <a href="/assets/{{ asset.id }}" class="btn btn-sm btn-outline-secondary" title="ดู">
-              <i class="bi bi-chevron-right"></i>
+            <a href="/assets/{{ asset.id }}" class="btn btn-sm btn-outline-secondary"
+               aria-label="ดูรายละเอียดอุปกรณ์ {{ asset.pc_name or asset.serial_number }}" title="ดู">
+              <i class="bi bi-chevron-right" aria-hidden="true"></i>
             </a>
           </td>
         </tr>
