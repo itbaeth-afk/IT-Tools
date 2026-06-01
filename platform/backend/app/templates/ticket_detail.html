@@ -18,7 +18,7 @@
   <div class="col-12 col-lg-7">
     <div class="card mb-3">
       <div class="card-body">
-        <h2 class="card-title">{{ ticket.title }}</h5>
+        <h2 class="card-title">{{ ticket.title }}</h2>
         {% if ticket.description %}
         <p class="mb-3" style="white-space:pre-wrap">{{ ticket.description }}</p>
         {% endif %}
@@ -50,7 +50,7 @@
     {% if ticket.resolution or ticket.result %}
     <div class="card mb-3 border-success">
       <div class="card-body">
-        <h3 class="card-title text-success"><i class="bi bi-check2-circle"></i> ผลการแก้ไข</h6>
+        <h3 class="card-title text-success"><i class="bi bi-check2-circle"></i> ผลการแก้ไข</h3>
         {% if ticket.resolution %}<p style="white-space:pre-wrap">{{ ticket.resolution }}</p>{% endif %}
         {% if ticket.result %}<p class="mb-1"><strong>ผล:</strong>
           {% if ticket.result == 'resolved' %}ระบบกลับมาใช้งานได้{% else %}Break Down{% endif %}
@@ -62,7 +62,7 @@
 
     <div class="card">
       <div class="card-body">
-        <h3 class="card-title"><i class="bi bi-clock-history"></i> ประวัติ</h6>
+        <h3 class="card-title"><i class="bi bi-clock-history"></i> ประวัติ</h3>
         <ul class="event-list">
           {% for e in ticket.events %}
           <li>

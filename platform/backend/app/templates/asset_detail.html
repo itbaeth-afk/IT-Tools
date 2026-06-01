@@ -18,7 +18,7 @@
     <div class="card mb-3">
       <div class="card-body">
         <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
-          <h2 class="card-title mb-0"><i class="bi bi-person-circle"></i> ผู้ใช้ปัจจุบัน</h5>
+          <h2 class="card-title mb-0"><i class="bi bi-person-circle"></i> ผู้ใช้ปัจจุบัน</h2>
           {% if asset.employee %}
           <a href="/settings?tab=employees" class="small text-decoration-none">
             <i class="bi bi-pencil-square"></i> แก้ที่ tab พนักงาน
@@ -130,7 +130,7 @@
         <h3 class="card-title">
           <i class="bi bi-collection"></i>
           เครื่องอื่นของ {{ asset.employee.name }}
-        </h6>
+        </h3>
         <ul class="list-unstyled mb-0">
           {% for a in asset.employee.assets %}
             {% if a.id != asset.id %}
@@ -158,7 +158,7 @@
           <span class="badge bg-success-subtle text-success ms-1">
             {{ asset.antivirus_renewal_count or 0 }} ครั้ง
           </span>
-        </h6>
+        </h3>
         {% if av_events %}
         <ul class="event-list">
           {% for h in av_events %}
@@ -178,7 +178,7 @@
     {# === ประวัติการใช้งาน (ทั้งหมด ยกเว้น av_renewal — แสดงด้านบนแล้ว) === #}
     <div class="card mb-3">
       <div class="card-body">
-        <h2 class="card-title"><i class="bi bi-clock-history"></i> ประวัติการใช้งาน</h5>
+        <h2 class="card-title"><i class="bi bi-clock-history"></i> ประวัติการใช้งาน</h2>
         {% set other_events = history | rejectattr('type', 'equalto', 'av_renewal') | list %}
         {% if other_events %}
         {% set history = other_events %}
@@ -206,7 +206,7 @@
     {# === ใบงาน === #}
     <div class="card mb-3">
       <div class="card-body">
-        <h2 class="card-title">ใบงานที่เกี่ยวข้อง</h5>
+        <h2 class="card-title">ใบงานที่เกี่ยวข้อง</h2>
         {% if asset.tickets %}
         <ul class="list-unstyled mb-0">
           {% for t in asset.tickets|reverse %}

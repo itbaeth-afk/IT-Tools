@@ -147,6 +147,12 @@ h3.card-title { font-size: 1rem; }
 }
 .table tbody tr:hover { background: var(--surface-hover); }
 .table td, .table th { vertical-align: middle; }
+/* Touch-target floor for icon-button groups inside tables. Bootstrap
+   btn-sm defaults to ~31px; under 44 is the iOS / Android minimum but
+   we're a desktop tool, so 36px is the practical compromise (cleaner
+   spacing in dense CRUD rows, still better than 31). */
+.table .btn-group-sm .btn,
+.table .btn-sm { min-height: 36px; min-width: 36px; }
 
 /* --- Badges ---
    Palette tuned so 11-12px bold white-on-color text passes WCAG AA (≥4.5:1).

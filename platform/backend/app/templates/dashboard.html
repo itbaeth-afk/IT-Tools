@@ -272,7 +272,7 @@
     {% if recent_events %}
     <div class="card">
       <div class="card-body">
-        <h2 class="card-title mb-3"><i class="bi bi-activity"></i> กิจกรรมล่าสุด</h5>
+        <h2 class="card-title mb-3"><i class="bi bi-activity"></i> กิจกรรมล่าสุด</h2>
         {% for e in recent_events %}
         <div class="activity-item">
           <small class="time float-end">{{ e.created_at.strftime('%d/%m %H:%M') if e.created_at else '' }}</small>
@@ -297,7 +297,7 @@
   <div class="col-12 col-xl-5">
     <div class="card">
       <div class="card-body">
-        <h2 class="card-title mb-3"><i class="bi bi-people"></i> งานในมือเจ้าหน้าที่</h5>
+        <h2 class="card-title mb-3"><i class="bi bi-people"></i> งานในมือเจ้าหน้าที่</h2>
         {% if workload %}
           {% for u, n in workload %}
           <div class="bar-row {% if n >= workload_max and workload_max > 0 %}warn{% endif %}">
@@ -324,6 +324,24 @@
 <script>
 const CHART = {{ chart_data | tojson }};
 
+// ---- Resolve design tokens at runtime so charts always match the live CSS
+// var values (single source of truth: :root in app.css). Falls back to a
+// hex if a var isn't defined (defensive). ----
+const cssVar = (name, fallback = '') => {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fallback;
+};
+const TOK = {
+  info500:    cssVar('--state-info-500',    '#3b82f6'),
+  done500:    cssVar('--state-done-500',    '#10b981'),
+  stalled500: cssVar('--state-stalled-500', '#f59e0b'),
+  danger500:  cssVar('--state-danger-500',  '#ef4444'),
+  muted:      cssVar('--muted',             '#64748b'),
+  hairline:   cssVar('--hairline',          '#e2e8f0'),
+  surfaceSoft:cssVar('--surface-soft',      '#f1f5f9'),
+  ink:        cssVar('--ink',               '#0f172a'),
+};
+
 // ---- Slide 1: Ticket trend (area chart, switchable range, zoom enabled) ----
 const trendOpts = (range) => {
   const d = CHART.trend[range];
@@ -347,11 +365,11 @@ const trendOpts = (range) => {
     ],
     xaxis: {
       type: 'datetime',
-      labels: { format: isMonthly ? 'MMM yy' : 'd MMM', style: { colors: '#64748b' } },
-      axisBorder: { color: '#e2e8f0' }, axisTicks: { color: '#e2e8f0' },
+      labels: { format: isMonthly ? 'MMM yy' : 'd MMM', style: { colors: TOK.muted } },
+      axisBorder: { color: TOK.hairline }, axisTicks: { color: TOK.hairline },
     },
-    yaxis: { labels: { style: { colors: '#64748b' }, formatter: (v) => Math.round(v) } },
-    colors: ['#3b82f6', '#10b981'],
+    yaxis: { labels: { style: { colors: TOK.muted }, formatter: (v) => Math.round(v) } },
+    colors: [TOK.info500, TOK.done500],
     stroke: { curve: 'smooth', width: 2.5 },
     fill: {
       type: 'gradient',
@@ -359,7 +377,7 @@ const trendOpts = (range) => {
     },
     dataLabels: { enabled: false },
     legend: { show: false },
-    grid: { borderColor: '#eef2f7', strokeDashArray: 4, padding: { left: 4, right: 8 } },
+    grid: { borderColor: TOK.hairline, strokeDashArray: 4, padding: { left: 4, right: 8 } },
     tooltip: {
       shared: true,
       x: { format: isMonthly ? 'MMM yyyy' : 'd MMM yyyy' },
@@ -378,13 +396,16 @@ document.querySelectorAll('#trendRangeBtns [data-range]').forEach(btn => {
 });
 
 // ---- Slide 2: Asset status donut ----
+// State-tied colors pull from CSS vars; the categorical "Spare" / "Inactive"
+// hues use the slate scale (not state-band) — kept as literal hex since
+// they don't carry state semantics.
 const STATUS_COLORS = {
-  'Active':    '#10b981',
-  'Available': '#3b82f6',
-  'Repair':    '#f59e0b',
+  'Active':    TOK.done500,
+  'Available': TOK.info500,
+  'Repair':    TOK.stalled500,
   'Spare':     '#a78bfa',
-  'Inactive':  '#64748b',
-  'Retired':   '#ef4444',
+  'Inactive':  TOK.muted,
+  'Retired':   TOK.danger500,
   'Unknown':   '#cbd5e1',
 };
 const statusData = CHART.asset_status.filter(d => d.value > 0);
@@ -427,14 +448,14 @@ new ApexCharts(document.getElementById('chart-asset-type'), {
            animations: { speed: 500 } },
   series: [{ name: 'จำนวน', data: typeData.map(d => d.value) }],
   xaxis: { categories: typeData.map(d => d.name),
-           labels: { style: { colors: '#64748b' } },
-           axisBorder: { color: '#e2e8f0' }, axisTicks: { color: '#e2e8f0' } },
-  yaxis: { labels: { style: { colors: '#64748b' }, formatter: (v) => Math.round(v) } },
+           labels: { style: { colors: TOK.muted } },
+           axisBorder: { color: TOK.hairline }, axisTicks: { color: TOK.hairline } },
+  yaxis: { labels: { style: { colors: TOK.muted }, formatter: (v) => Math.round(v) } },
   plotOptions: { bar: { borderRadius: 8, columnWidth: '55%', distributed: true } },
   colors: typeData.map(d => TYPE_COLORS[d.name] || '#94a3b8'),
-  dataLabels: { enabled: true, style: { fontSize: '13px', fontWeight: 600, colors: ['#0f172a'] }, offsetY: -20 },
+  dataLabels: { enabled: true, style: { fontSize: '13px', fontWeight: 600, colors: [TOK.ink] }, offsetY: -20 },
   legend: { show: false },
-  grid: { borderColor: '#eef2f7', strokeDashArray: 4 },
+  grid: { borderColor: TOK.hairline, strokeDashArray: 4 },
   tooltip: { y: { formatter: (v) => v + ' เครื่อง' } },
 }).render();
 
