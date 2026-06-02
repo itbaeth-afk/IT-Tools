@@ -1321,24 +1321,20 @@ def ticket_new_submit(
     request: Request,
     db: Session = Depends(get_db),
     asset_id: int | None = Form(None),
-    title: str = Form(""),
     description: str = Form(""),
     category: str = Form(TicketCategory.OTHER),
     priority: str = Form(Priority.NORMAL),
     branch: str = Form(""),
     due_date: str = Form(""),
     reporter_name: str = Form(""),
-    reporter_contact: str = Form(""),
     department: str = Form(""),
 ):
-    # F-IT-01 doesn't have a "title" field — the system needs one for the
-    # ticket list, so if blank, generate from category + first line of
-    # description. Cap at ~80 chars to fit the list table column.
-    final_title = title.strip()
-    if not final_title:
-        desc_head = description.strip().splitlines()[0] if description.strip() else ""
-        cat_label = _CATEGORY_LABEL.get(category, category)
-        final_title = f"แจ้งปัญหา {cat_label}" if not desc_head else desc_head[:80]
+    # F-IT-01 has no "title" field — derive one for the list view from the
+    # first line of description, capped at 80 chars. Fallback to category
+    # label when description is also empty.
+    desc_head = description.strip().splitlines()[0] if description.strip() else ""
+    cat_label = _CATEGORY_LABEL.get(category, category)
+    final_title = desc_head[:80] if desc_head else f"แจ้งปัญหา {cat_label}"
 
     ticket = Ticket(
         code=gen_ticket_code(db, settings.ticket_prefix),
@@ -1350,7 +1346,6 @@ def ticket_new_submit(
         branch=branch.strip() or None,
         due_date=parse_date(due_date),
         reporter_name=reporter_name.strip() or None,
-        reporter_contact=reporter_contact.strip() or None,
         department=department.strip() or None,
         status=TicketStatus.STALLED,
     )

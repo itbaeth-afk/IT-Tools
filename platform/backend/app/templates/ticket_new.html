@@ -1,15 +1,18 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="page-header">
-  <h1><i class="bi bi-plus-lg"></i> สร้างใบงานใหม่</h1>
-  <div class="actions"><a href="/tickets" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a></div>
+  <h1><i class="bi bi-plus-lg"></i> สร้างใบแจ้งปัญหา IT</h1>
+  <div class="actions">
+    <a href="/tickets" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a>
+  </div>
 </div>
 
-<div class="card">
+<div class="card" style="max-width: 880px">
   <div class="card-body">
     <form method="post" action="/tickets/new" class="row g-3">
-      {# === ส่วนผู้แจ้ง (F-IT-01) === #}
-      <div class="col-md-4">
+
+      {# === แผนก / สาขา / วันที่ (F-IT-01 บรรทัดแรก) === #}
+      <div class="col-md-5">
         <label class="form-label" for="t-dept">แผนก / ฝ่าย</label>
         <select class="form-select" id="t-dept" name="department">
           <option value="">-- ไม่ระบุ --</option>
@@ -23,69 +26,80 @@
           {% for b in branches %}<option value="{{ b.name }}">{{ b.name }}</option>{% endfor %}
         </select>
       </div>
-      <div class="col-md-4">
-        <label class="form-label" for="t-asset">อุปกรณ์ที่เกี่ยวข้อง</label>
+      <div class="col-md-3">
+        <label class="form-label">วันที่แจ้ง</label>
+        <input class="form-control" type="text" value="{{ now.strftime('%d/%m/%Y') }}" readonly>
+      </div>
+
+      {# === Brand/Model + Serial (F-IT-01) — มาจาก asset ที่เลือก === #}
+      <div class="col-12">
+        <label class="form-label" for="t-asset">อุปกรณ์ที่มีปัญหา <small class="text-muted">(Brand / Model / Serial มาจากเครื่องที่เลือก)</small></label>
         <select class="form-select" id="t-asset" name="asset_id">
-          <option value="">-- ไม่ระบุ --</option>
+          <option value="">-- ไม่ระบุอุปกรณ์ --</option>
           {% for a in assets %}
           <option value="{{ a.id }}">
             {{ a.device_code or a.pc_name or a.serial_number or ('#%d' % a.id) }}
+            {% if a.brand or a.model %} · {{ a.brand or '' }} {{ a.model or '' }}{% endif %}
             {% if a.employee %} · {{ a.employee.name }}{% endif %}
           </option>
           {% endfor %}
         </select>
       </div>
 
-      <div class="col-md-6">
-        <label class="form-label" for="t-reporter">ชื่อผู้แจ้ง</label>
-        <input class="form-control" id="t-reporter" name="reporter_name">
-      </div>
-      <div class="col-md-6">
-        <label class="form-label" for="t-contact">ติดต่อผู้แจ้ง</label>
-        <input class="form-control" id="t-contact" name="reporter_contact" placeholder="เบอร์ / อีเมล / Telegram">
+      {# === ลักษณะปัญหา (F-IT-01 4 ติ๊ก) === #}
+      <div class="col-12">
+        <label class="form-label">ลักษณะปัญหา</label>
+        <div class="row g-2">
+          {% for c in TICKET_CATEGORIES %}
+          <div class="col-md-6">
+            <div class="form-check">
+              <input class="form-check-input" type="radio" name="category" value="{{ c }}"
+                     id="cat-{{ c }}" {% if c == 'hardware' %}checked{% endif %}>
+              <label class="form-check-label" for="cat-{{ c }}">
+                {% if c == 'network' %}Internet หรือ Network down
+                {% elif c == 'hardware' %}คอมพิวเตอร์และอุปกรณ์ต่อพ่วง (Hardware)
+                {% elif c == 'software' %}โปรแกรมต่างๆ (Software)
+                {% else %}อื่น ๆ
+                {% endif %}
+              </label>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
       </div>
 
-      {# === ลักษณะปัญหา (F-IT-01) === #}
-      <div class="col-md-6">
-        <label class="form-label" for="t-cat">ลักษณะปัญหา</label>
-        <select class="form-select" id="t-cat" name="category">
-          {% for c in TICKET_CATEGORIES %}
-          <option value="{{ c }}">
-            {% if c == 'network' %}Internet หรือ Network down
-            {% elif c == 'hardware' %}คอมพิวเตอร์และอุปกรณ์ต่อพ่วง (Hardware)
-            {% elif c == 'software' %}โปรแกรมต่างๆ (Software)
-            {% else %}อื่น ๆ
-            {% endif %}
-          </option>
-          {% endfor %}
-        </select>
+      {# === ความจำเป็น (F-IT-01 ปกติ / ด่วน + วันที่) === #}
+      <div class="col-md-4">
+        <label class="form-label">ความจำเป็น</label>
+        <div class="form-check">
+          <input class="form-check-input" type="radio" name="priority" value="normal" id="p-normal" checked>
+          <label class="form-check-label" for="p-normal">ปกติ</label>
+        </div>
+        <div class="form-check">
+          <input class="form-check-input" type="radio" name="priority" value="high" id="p-high">
+          <label class="form-check-label" for="p-high">ด่วน</label>
+        </div>
       </div>
-      <div class="col-md-3">
-        <label class="form-label" for="t-prio">ความสำคัญ</label>
-        <select class="form-select" id="t-prio" name="priority">
-          {% for p in PRIORITIES %}<option value="{{ p }}" {% if p=='normal' %}selected{% endif %}>{{ p }}</option>{% endfor %}
-        </select>
-      </div>
-      <div class="col-md-3">
+      <div class="col-md-4">
         <label class="form-label" for="t-due">ด่วน ภายในวันที่</label>
         <input class="form-control" id="t-due" type="date" name="due_date">
       </div>
 
       {# === รายละเอียด (F-IT-01) === #}
       <div class="col-12">
-        <label class="form-label" for="t-desc">รายละเอียดปัญหา</label>
-        <textarea class="form-control" id="t-desc" name="description" rows="5"
-                  placeholder="อธิบายอาการที่พบ"></textarea>
+        <label class="form-label" for="t-desc">รายละเอียดหรือลักษณะปัญหาที่ขัดข้อง</label>
+        <textarea class="form-control" id="t-desc" name="description" rows="6"
+                  placeholder="อธิบายอาการที่พบ (บรรทัดแรกจะใช้เป็นชื่อใบงานในตาราง)"></textarea>
       </div>
 
-      {# Title: optional — auto-fills from description if blank #}
-      <div class="col-12">
-        <label class="form-label" for="t-title">เรื่อง (ถ้าเว้นว่างจะใช้รายละเอียดบรรทัดแรก)</label>
-        <input class="form-control" id="t-title" name="title">
+      {# === ลงชื่อผู้แจ้ง (F-IT-01) === #}
+      <div class="col-md-6">
+        <label class="form-label" for="t-reporter">ลงชื่อผู้แจ้ง</label>
+        <input class="form-control" id="t-reporter" name="reporter_name">
       </div>
 
       <div class="col-12 d-flex gap-2">
-        <button class="btn btn-primary" type="submit"><i class="bi bi-check2"></i> สร้างใบงาน</button>
+        <button class="btn btn-primary" type="submit"><i class="bi bi-check2"></i> สร้างใบแจ้งปัญหา</button>
         <a href="/tickets" class="btn btn-outline-secondary">ยกเลิก</a>
       </div>
     </form>
