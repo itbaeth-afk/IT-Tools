@@ -7,7 +7,7 @@
 <div class="page-header">
   <h1><i class="bi bi-clipboard-plus"></i> สร้างใบแจ้งปัญหา IT</h1>
   <div class="actions">
-    <a href="/tickets" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a>
+    <a href="/tickets" class="btn btn-outline-secondary" data-cancel><i class="bi bi-arrow-left"></i> กลับ</a>
   </div>
 </div>
 
@@ -24,7 +24,7 @@
           class="{% if fe %}was-validated{% endif %}" novalidate>
 
       {# === Section 1: ผู้แจ้ง ============================================ #}
-      <fieldset class="form-section">
+      <fieldset class="form-section" data-section="reporter">
         <legend>ผู้แจ้ง</legend>
         <div class="row g-3">
           <div class="col-12">
@@ -37,7 +37,8 @@
                      placeholder="พิมพ์ชื่อ / อีเมล / เบอร์โทร เพื่อค้นหา…"
                      role="combobox" aria-expanded="false"
                      aria-controls="reporter-results" aria-autocomplete="list"
-                     aria-haspopup="listbox">
+                     aria-haspopup="listbox"
+                     aria-describedby="reporter-help{% if 'reporter_name' in fe %} reporter-err{% endif %}">
               <input type="hidden" name="reporter_name" id="reporter-name"
                      value="{{ fv.reporter_name or '' }}">
               <input type="hidden" name="reporter_employee_id" id="reporter-id"
@@ -46,8 +47,8 @@
                    role="listbox" aria-label="พนักงานที่ค้นพบ"
                    style="max-height:280px;overflow-y:auto"></div>
             </div>
-            <small class="form-help">พิมพ์เพื่อค้นหา หรือกรอกชื่อใหม่ก็ได้ — แผนก/สาขา/อุปกรณ์จะเติมให้อัตโนมัติเมื่อเลือกจากรายการ</small>
-            {% if 'reporter_name' in fe %}<div class="invalid-feedback">{{ fe.reporter_name }}</div>{% endif %}
+            <small class="form-help" id="reporter-help">พิมพ์เพื่อค้นหา หรือกรอกชื่อใหม่ก็ได้ — แผนก/สาขา/อุปกรณ์จะเติมให้อัตโนมัติเมื่อเลือกจากรายการ</small>
+            {% if 'reporter_name' in fe %}<div class="invalid-feedback" id="reporter-err">{{ fe.reporter_name }}</div>{% endif %}
           </div>
           <div class="col-md-6">
             <label class="form-label" for="t-dept">แผนก / ฝ่าย</label>
@@ -67,14 +68,11 @@
               {% endfor %}
             </select>
           </div>
-          <div class="col-12">
-            <small class="text-muted"><i class="bi bi-calendar3"></i> วันที่แจ้ง {{ now.strftime('%d/%m/%Y') }} (บันทึกอัตโนมัติ)</small>
-          </div>
         </div>
       </fieldset>
 
       {# === Section 2: ปัญหา ============================================== #}
-      <fieldset class="form-section">
+      <fieldset class="form-section" data-section="problem">
         <legend>ปัญหา</legend>
         <div class="row g-3">
           <div class="col-12">
@@ -84,9 +82,11 @@
             </select>
             <input type="hidden" name="asset_id" id="asset-id" value="{{ fv.asset_id or '' }}">
             <small class="form-help">รายการนี้แสดงอุปกรณ์ของผู้แจ้งที่เลือก — ถ้าไม่ใช่อุปกรณ์ที่ผูกไว้ เลือก “อื่น ๆ (ระบุเอง)”</small>
-            <div class="mt-2" id="asset-note-box" {% if not fv.asset_note %}style="display:none"{% endif %}>
+            <div class="mt-2 {% if not fv.asset_note %}d-none{% endif %}"
+                 id="asset-note-box" aria-live="polite">
               <input class="form-control" name="asset_note" id="asset-note"
                      value="{{ fv.asset_note or '' }}"
+                     aria-label="ระบุอุปกรณ์ที่ไม่ได้ผูกกับพนักงาน"
                      placeholder="ระบุอุปกรณ์ / Brand / Model / S/N">
             </div>
           </div>
@@ -126,15 +126,16 @@
             <textarea class="form-control {% if 'description' in fe %}is-invalid{% endif %}"
                       id="t-desc" name="description" rows="6"
                       required minlength="10"
+                      aria-describedby="t-desc-help{% if 'description' in fe %} t-desc-err{% endif %}"
                       placeholder="อธิบายอาการที่พบ เช่น “เปิดเครื่องแล้วจอเป็นสีฟ้า ขึ้นข้อความ stop code”">{{ fv.description or '' }}</textarea>
-            <small class="form-help">บรรทัดแรกจะใช้เป็นชื่อใบงานในตาราง (ไม่ต้องตั้งชื่อแยก)</small>
-            {% if 'description' in fe %}<div class="invalid-feedback">{{ fe.description }}</div>{% endif %}
+            <small class="form-help" id="t-desc-help">บรรทัดแรกจะใช้เป็นชื่อใบงานในตาราง (ไม่ต้องตั้งชื่อแยก)</small>
+            {% if 'description' in fe %}<div class="invalid-feedback" id="t-desc-err">{{ fe.description }}</div>{% endif %}
           </div>
         </div>
       </fieldset>
 
       {# === Section 3: ความเร่งด่วน ======================================= #}
-      <fieldset class="form-section">
+      <fieldset class="form-section" data-section="urgency">
         <legend>ความเร่งด่วน</legend>
         <div class="row g-3 align-items-end">
           <div class="col-md-5">
@@ -150,21 +151,21 @@
               <label class="form-check-label" for="p-high">ด่วน</label>
             </div>
           </div>
-          <div class="col-md-7" id="due-date-col"
-               {% if fv.priority != 'high' %}style="display:none"{% endif %}>
+          <div class="col-md-7 {% if fv.priority != 'high' %}d-none{% endif %}" id="due-date-col">
             <label class="form-label" for="t-due">ต้องเสร็จภายในวันที่</label>
             <input class="form-control {% if 'due_date' in fe %}is-invalid{% endif %}"
                    id="t-due" type="date" name="due_date"
                    min="{{ now.strftime('%Y-%m-%d') }}"
-                   value="{{ fv.due_date or '' }}">
-            {% if 'due_date' in fe %}<div class="invalid-feedback">{{ fe.due_date }}</div>{% endif %}
+                   value="{{ fv.due_date or '' }}"
+                   aria-describedby="{% if 'due_date' in fe %}t-due-err{% endif %}">
+            {% if 'due_date' in fe %}<div class="invalid-feedback" id="t-due-err">{{ fe.due_date }}</div>{% endif %}
           </div>
         </div>
       </fieldset>
 
       <div class="d-flex flex-wrap gap-2 align-items-center pt-1">
         <button class="btn btn-primary" type="submit"><i class="bi bi-check2"></i> บันทึกข้อมูล</button>
-        <a href="/tickets" class="btn btn-outline-secondary">ยกเลิก</a>
+        <a href="/tickets" class="btn btn-outline-secondary" data-cancel>ยกเลิก</a>
         <span class="text-muted small ms-auto"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> เพื่อบันทึก</span>
       </div>
     </form>
@@ -192,11 +193,12 @@
       c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   }
 
-  // --- Typeahead state -----------------------------------------------------
+  // --- State (declared up-front so closures below see initialised values) -
   let timer = null;
   let lastQuery = null;
   let highlighted = -1;
   let currentList = [];
+  let formDirty = false;
 
   function setExpanded(open) { inp.setAttribute('aria-expanded', open ? 'true' : 'false'); }
   function closeDropdown() {
@@ -299,7 +301,7 @@
       aSelect.innerHTML = opts.join('');
       aSelect.disabled  = false;
       aIdH.value = '';
-      aBox.style.display = 'none';
+      aBox.classList.add('d-none');
       aNote.value = '';
     } catch (_) {
       aSelect.innerHTML = '<option value="">-- โหลดอุปกรณ์ไม่สำเร็จ --</option>';
@@ -318,12 +320,25 @@
   inp.addEventListener('keydown', e => {
     const visible = dd.style.display === 'block';
     if (!visible) return;
+    const last = currentList.length - 1;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setHighlight(Math.min(highlighted + 1, currentList.length - 1));
+      setHighlight(Math.min(highlighted + 1, last));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setHighlight(Math.max(highlighted - 1, 0));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      if (currentList.length) setHighlight(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      if (currentList.length) setHighlight(last);
+    } else if (e.key === 'PageDown') {
+      e.preventDefault();
+      setHighlight(Math.min(highlighted + 5, last));
+    } else if (e.key === 'PageUp') {
+      e.preventDefault();
+      setHighlight(Math.max(highlighted - 5, 0));
     } else if (e.key === 'Enter') {
       if (highlighted >= 0 && currentList.length) {
         e.preventDefault();
@@ -362,11 +377,11 @@
     const v = aSelect.value;
     if (v === '__other__') {
       aIdH.value = '';
-      aBox.style.display = '';
+      aBox.classList.remove('d-none');
       aNote.focus();
     } else {
       aIdH.value = v;
-      aBox.style.display = 'none';
+      aBox.classList.add('d-none');
       aNote.value = '';
     }
   });
@@ -376,24 +391,50 @@
   document.querySelectorAll('input[name="priority"]').forEach(r => {
     r.addEventListener('change', () => {
       const high = document.getElementById('p-high').checked;
-      dueCol.style.display = high ? '' : 'none';
+      dueCol.classList.toggle('d-none', !high);
       if (!high) dueInp.value = '';
     });
   });
 
-  // Ctrl+Enter (or Cmd+Enter) submits — power-user accelerator. requestSubmit
-  // triggers the same validation path as the button click.
+  // Ctrl+Enter (or Cmd+Enter) submits — power-user accelerator.
+  // reportValidity() surfaces native browser tooltips for blank required
+  // fields instead of a wasted server roundtrip.
   form.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
+      if (!form.reportValidity()) return;
       if (typeof form.requestSubmit === 'function') form.requestSubmit();
       else form.submit();
     }
   });
 
-  // Toggle `was-validated` so Bootstrap's invalid styling appears only after
-  // the first submit attempt (avoids red borders on initial render).
-  form.addEventListener('submit', () => form.classList.add('was-validated'));
+  // Bridge novalidate ↔ HTML validation on the regular submit button too:
+  // call reportValidity() before submission so blank required → native
+  // tooltip instead of server roundtrip.
+  form.addEventListener('submit', e => {
+    if (!form.reportValidity()) {
+      e.preventDefault();
+      return;
+    }
+    form.classList.add('was-validated');
+    formDirty = false;  // user is intentionally submitting; cancel guard
+  });
+
+  // Dirty-form guard — warn when admin clicks "ยกเลิก" or navigates away
+  // after typing real content. beforeunload covers tab close + back button;
+  // the data-cancel listener covers in-app navigation where beforeunload
+  // doesn't fire on link clicks in all browsers.
+  form.addEventListener('input', () => { formDirty = true; });
+  window.addEventListener('beforeunload', e => {
+    if (formDirty) { e.preventDefault(); e.returnValue = ''; }
+  });
+  document.querySelectorAll('[data-cancel]').forEach(a => {
+    a.addEventListener('click', e => {
+      if (!formDirty) return;
+      if (!confirm('ออกจากหน้านี้? ข้อมูลที่กรอกจะหาย')) e.preventDefault();
+      else formDirty = false;
+    });
+  });
 })();
 </script>
 {% endblock %}

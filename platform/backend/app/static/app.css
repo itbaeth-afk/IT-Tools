@@ -798,6 +798,11 @@ h3.card-title { font-size: 1rem; }
   margin-right: 0.55rem;
   vertical-align: -0.075em;
 }
+/* Subtle per-section accent — communicates section meaning without adding
+   a text badge. Three colours: identity / issue / urgency. */
+.form-section[data-section="reporter"] > legend::before { background: var(--accent-sky,    #38bdf8); }
+.form-section[data-section="problem"]  > legend::before { background: var(--state-stalled, #f59e0b); }
+.form-section[data-section="urgency"]  > legend::before { background: var(--state-danger,  #ef4444); }
 
 /* Inline form helper text — for the "บรรทัดแรกจะใช้เป็นชื่อใบงาน"-style
    captions that should not be placeholders. Smaller + muted. */
