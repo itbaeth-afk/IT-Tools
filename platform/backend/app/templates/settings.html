@@ -52,22 +52,19 @@
     <div class="card" style="max-width: 720px">
       <div class="card-body">
         <h2 class="card-title">โหมดรับงาน</h2>
-        <p class="text-muted small">
-          เลือกวิธีกระจายงานให้แอดมินเมื่อมีใบงานใหม่ — หัวหน้าสามารถมอบหมายใหม่ได้ตลอดเวลาโดยไม่ขึ้นกับโหมดนี้
-        </p>
         <form method="post" action="/settings">
           <div class="form-check mb-2">
             <input class="form-check-input" type="radio" name="assignment_mode" id="m1"
                    value="round_robin" {% if assignment_mode=='round_robin' %}checked{% endif %}>
             <label class="form-check-label" for="m1">
-              <strong>ตามลำดับ (Round-robin)</strong> — งานใหม่จ่ายให้แอดมินถัดไปอัตโนมัติ ข้ามคนที่ตั้ง "ไม่ว่าง"
+              ตามลำดับ (Round-robin)
             </label>
           </div>
           <div class="form-check mb-3">
             <input class="form-check-input" type="radio" name="assignment_mode" id="m2"
                    value="self_pull" {% if assignment_mode=='self_pull' %}checked{% endif %}>
             <label class="form-check-label" for="m2">
-              <strong>ดึงเอง (Self-pull)</strong> — งานใหม่เข้า pool, แอดมินกดรับเอง คนแรกที่กดได้งาน
+              ดึงเอง (Self-pull)
             </label>
           </div>
           <button class="btn btn-primary"><i class="bi bi-check2"></i> บันทึก</button>
@@ -78,18 +75,13 @@
 
   {# ===== 2. เจ้าหน้าที่ดูแลระบบ (Users) ===== #}
   <div class="tab-pane fade {% if active_tab=='staff' %}show active{% endif %}" id="tab-staff" role="tabpanel">
-    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-      <p class="text-muted small mb-0">
-        เจ้าหน้าที่ที่ login เข้าเว็บ + รับใบงาน — รวม admin / supervisor
-      </p>
-      <div class="d-flex gap-2">
-        <a href="/settings/audit" class="btn btn-outline-secondary">
-          <i class="bi bi-shield-shaded" aria-hidden="true"></i> ประวัติเข้าสู่ระบบ
-        </a>
-        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newUserModal">
-          <i class="bi bi-person-plus" aria-hidden="true"></i> เพิ่มเจ้าหน้าที่
-        </button>
-      </div>
+    <div class="d-flex justify-content-end mb-3 flex-wrap gap-2">
+      <a href="/settings/audit" class="btn btn-outline-secondary">
+        <i class="bi bi-shield-shaded" aria-hidden="true"></i> ประวัติเข้าสู่ระบบ
+      </a>
+      <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newUserModal">
+        <i class="bi bi-person-plus" aria-hidden="true"></i> เพิ่มเจ้าหน้าที่
+      </button>
     </div>
     <div class="table-wrap">
       <div class="table-responsive">
@@ -101,7 +93,6 @@
               <th class="d-none d-lg-table-cell">Telegram</th>
               <th class="text-center">สถานะ</th>
               <th class="text-center d-none d-md-table-cell">ใช้งาน</th>
-              <th class="text-center d-none d-md-table-cell">ว่าง</th>
               <th class="text-end" style="min-width: 200px">จัดการ</th>
             </tr>
           </thead>
@@ -150,13 +141,6 @@
                   <button class="btn btn-sm {% if u.is_active %}btn-outline-secondary{% else %}btn-outline-success{% endif %}"
                           {% if u.id == current_user_id %}disabled{% endif %}>
                     <i class="bi {{ 'bi-toggle-on' if u.is_active else 'bi-toggle-off' }}"></i>
-                  </button>
-                </form>
-              </td>
-              <td class="text-center d-none d-md-table-cell">
-                <form method="post" action="/users/{{ u.id }}/toggle-available" class="d-inline">
-                  <button class="btn btn-sm {% if u.is_available %}btn-success{% else %}btn-outline-warning{% endif %}">
-                    {{ '✓' if u.is_available else '×' }}
                   </button>
                 </form>
               </td>
@@ -232,11 +216,7 @@
 
   {# ===== 3. พนักงาน (Employees) — single source of truth ===== #}
   <div class="tab-pane fade {% if active_tab=='employees' %}show active{% endif %}" id="tab-employees" role="tabpanel">
-    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-      <p class="text-muted small mb-0">
-        ข้อมูลพนักงาน (ผู้ใช้อุปกรณ์ + ผู้แจ้งซ่อมผ่านบอท) — แก้ที่นี่ที่เดียว
-        ทุกอุปกรณ์ที่ผูกกับพนักงานคนนี้จะเห็นการเปลี่ยนแปลงทันที
-      </p>
+    <div class="d-flex justify-content-end mb-3 flex-wrap gap-2">
       <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newEmpModal">
         <i class="bi bi-person-plus"></i> เพิ่มพนักงาน
       </button>
@@ -445,10 +425,7 @@
     <div class="card">
       <div class="card-body">
         <div class="d-flex justify-content-between align-items-center mb-3">
-          <div>
-            <h2 class="card-title mb-1">หัวข้อแจ้งซ่อม</h2>
-            <small class="text-muted">บอท Telegram จะแสดงหัวข้อเหล่านี้ให้ผู้แจ้งเลือก — ไม่อนุญาตให้พิมพ์ฟรี ๆ</small>
-          </div>
+          <h2 class="card-title mb-0">หัวข้อแจ้งซ่อม</h2>
           <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newTopicModal">
             <i class="bi bi-plus-lg"></i> เพิ่มหัวข้อ
           </button>
@@ -509,9 +486,6 @@
      password) take "" to mean "leave unchanged" so admins can edit
      other fields without re-typing them. #}
   <div class="tab-pane fade {% if active_tab=='system' %}show active{% endif %}" id="tab-system" role="tabpanel">
-    <p class="text-muted small">
-      ตั้งค่าระบบที่ปกติอยู่ในไฟล์ <code>.env</code> — แก้ที่นี่ใช้งานได้ทันทีไม่ต้อง restart server
-    </p>
 
     {# --- Telegram bot card --- #}
     <div class="card mb-3 system-card" data-card>
@@ -555,10 +529,6 @@
             <input class="form-control" id="tg-token" name="token" type="password"
                    autocomplete="off"
                    placeholder="{% if system.telegram_token_set %}••••••••• (เว้นว่าง = ไม่เปลี่ยน){% else %}123456:ABC...{% endif %}">
-            <div class="form-text">
-              สร้างบอทใหม่ทาง <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a>
-              แล้ว copy token ที่ได้มาวางที่นี่
-            </div>
           </fieldset>
           <div class="edit-actions mt-3 d-none">
             <button class="btn btn-primary">
@@ -672,11 +642,8 @@
     {# --- General card --- #}
     <div class="card mb-3 system-card" data-card>
       <div class="card-body">
-        <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
-          <div>
-            <h2 class="card-title mb-1"><i class="bi bi-globe"></i> ทั่วไป</h2>
-            <div class="small text-muted">URL สำหรับลิงก์ใน email ทุกชนิด + ชื่อระบบที่แสดงในหัวเว็บ</div>
-          </div>
+        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+          <h2 class="card-title mb-0"><i class="bi bi-globe"></i> ทั่วไป</h2>
           <button type="button" class="btn btn-sm btn-outline-primary" data-edit-toggle aria-label="แก้ไข">
             <i class="bi bi-pencil" aria-hidden="true"></i> แก้ไข
           </button>
@@ -689,9 +656,6 @@
                 <input class="form-control" id="app-url" name="app_url" type="url"
                        value="{{ system.app_url_value or '' }}"
                        placeholder="https://it-tools.your-company.local">
-                <div class="form-text">
-                  ใช้สร้างลิงก์ "รีเซ็ตรหัสผ่าน" ในอีเมล — ต้องเป็น URL ที่ user เปิดได้
-                </div>
               </div>
               <div class="col-md-5">
                 <label class="form-label" for="app-name">App name</label>

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from .models import (
     AssignmentMode,
     EventType,
+    Notification,
     NotificationKind,
     NotificationOutbox,
     Setting,
@@ -24,7 +25,24 @@ from .models import (
     TicketStatus,
     User,
     UserRole,
+    WebNotificationKind,
 )
+
+
+def web_notify(
+    db: Session, user_id: int | None, kind: str, title: str,
+    *, body: str | None = None, link: str | None = None,
+) -> None:
+    """Drop a row into the in-app notifications table. The user sees it
+    in the topbar bell dropdown on their next page load. No-op if
+    user_id is None (don't notify when no recipient is set).
+    """
+    if not user_id:
+        return
+    db.add(Notification(
+        user_id=user_id, kind=kind,
+        title=title, body=body, link=link,
+    ))
 
 
 # --- settings helpers -------------------------------------------------------
@@ -122,6 +140,12 @@ def assign_new_ticket(db: Session, ticket: Ticket) -> User | None:
                 db, ticket, EventType.ASSIGNED, actor="system",
                 note=f"Auto-assigned (round-robin) to {_display_name(user)}",
             )
+            web_notify(
+                db, user.id, WebNotificationKind.TICKET_ASSIGNED,
+                title=f"งานใหม่ {ticket.code}",
+                body=ticket.title,
+                link=f"/tickets/{ticket.id}",
+            )
             return user
     return None
 
@@ -146,6 +170,12 @@ def reassign_ticket(db: Session, ticket: Ticket, user: User, by: str) -> None:
         ticket.assigned_at = datetime.utcnow()
     add_event(db, ticket, EventType.REASSIGNED, actor=by,
               note=f"มอบหมายให้ {_display_name(user)}")
+    web_notify(
+        db, user.id, WebNotificationKind.TICKET_ASSIGNED,
+        title=f"คุณได้รับมอบหมายงาน {ticket.code}",
+        body=ticket.title,
+        link=f"/tickets/{ticket.id}",
+    )
 
 
 def change_status(
@@ -169,6 +199,19 @@ def change_status(
     add_event(db, ticket, EventType.STATUS_CHANGED, actor=by, note=note,
               from_status=old, to_status=new_status)
     enqueue_status_notification(db, ticket, old, new_status, note)
+    # In-app web notification to the assignee (if they didn't make the
+    # change themselves — no point notifying someone of their own action).
+    if ticket.assigned_user_id:
+        assignee = db.get(User, ticket.assigned_user_id)
+        if assignee and (assignee.full_name or assignee.username) != by:
+            status_label = {"stalled": "งานค้าง", "working": "กำลังทำ",
+                            "done": "เสร็จแล้ว"}.get(new_status, new_status)
+            web_notify(
+                db, assignee.id, WebNotificationKind.TICKET_STATUS,
+                title=f"{ticket.code} เปลี่ยนสถานะเป็น {status_label}",
+                body=(note or ticket.title)[:200],
+                link=f"/tickets/{ticket.id}",
+            )
 
 
 def enqueue_status_notification(

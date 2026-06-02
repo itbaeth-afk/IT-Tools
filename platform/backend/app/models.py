@@ -421,6 +421,36 @@ class NotificationKind:
     ALL = (TICKET_STATUS, TICKET_CREATED_ADMIN, TICKET_ASSIGNED)
 
 
+class WebNotificationKind:
+    """Kinds for in-app notifications shown in the topbar bell."""
+    TICKET_ASSIGNED = "ticket_assigned"   # งานถูกมอบหมายให้คุณ
+    TICKET_STATUS = "ticket_status"       # งานที่คุณดูแลเปลี่ยนสถานะ
+    TICKET_COMMENT = "ticket_comment"     # มีความเห็นใหม่บนใบงานของคุณ
+    SYSTEM = "system"                     # account locked, security event ฯลฯ
+    ALL = (TICKET_ASSIGNED, TICKET_STATUS, TICKET_COMMENT, SYSTEM)
+
+
+class Notification(Base):
+    """Per-user in-app notification. Lives in the topbar bell dropdown
+    and the /notifications page. Distinct from NotificationOutbox which
+    is the queue for Telegram messages going out to employees.
+    """
+    __tablename__ = "notifications"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    kind = Column(String(30), nullable=False)
+    title = Column(String(200), nullable=False)
+    body = Column(Text)
+    # Where clicking the notification should take the user. NULL = no link.
+    link = Column(String(300))
+    # NULL = unread. Stamping it marks as read. Indexed for the "unread
+    # count" badge query on every authenticated request.
+    read_at = Column(DateTime, index=True)
+    created_at = Column(DateTime, server_default=func.now(), index=True)
+
+    user = relationship("User")
+
+
 class NotificationOutbox(Base):
     """Append-only queue of Telegram notifications.
 

@@ -418,6 +418,252 @@ h3.card-title { font-size: 1rem; }
   cursor: not-allowed;
 }
 
+/* === Topbar (bell + user menu) =============================================
+   Slim strip at the very top of the `.content` area, above any page-header.
+   Right-aligned controls: notification bell, then user avatar+name dropdown.
+   On mobile it merges visually with the existing .mobile-topbar.
+*/
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 12px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--hairline);
+}
+.app-header-spacer { flex: 1 1 auto; }
+.app-header-item { position: relative; }
+
+/* --- Bell button --- */
+.app-bell {
+  position: relative;
+  width: 40px; height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 1.1rem;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.app-bell:hover { background: var(--surface-hover); }
+.app-bell:focus-visible {
+  outline: 2px solid var(--state-info-500);
+  outline-offset: 2px;
+}
+.app-bell-badge {
+  position: absolute;
+  top: -2px; right: -2px;
+  background: var(--state-danger-700);
+  color: var(--surface);
+  font-size: 0.66rem;
+  font-weight: 700;
+  min-width: 18px; height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  border: 2px solid var(--surface);
+  display: inline-flex; align-items: center; justify-content: center;
+  line-height: 1;
+}
+
+/* --- Bell dropdown panel --- */
+.app-bell-panel {
+  min-width: 340px; max-width: 380px;
+  padding: 0;
+  border-color: var(--hairline);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, .15);
+}
+.app-bell-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+.app-bell-list {
+  list-style: none; padding: 0; margin: 0;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.app-bell-list li + li {
+  border-top: 1px solid var(--surface-soft);
+}
+.app-bell-list .notif-item {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  padding: 10px 14px;
+  display: grid;
+  grid-template-columns: 8px 1fr;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.app-bell-list .notif-item:hover { background: var(--surface-hover); }
+.app-bell-list .notif-item.is-unread { background: color-mix(in oklab, var(--state-info-500) 6%, var(--surface)); }
+
+.notif-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: transparent;
+  margin-top: 8px;
+}
+.notif-item.is-unread .notif-dot { background: var(--state-info-700); }
+
+.notif-body {
+  display: flex; flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.notif-title { font-weight: 600; color: var(--ink); font-size: 0.92rem; }
+.notif-text {
+  color: var(--muted); font-size: 0.85rem; line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.notif-time { color: var(--muted); font-size: 0.75rem; margin-top: 2px; }
+
+.app-bell-foot {
+  padding: 8px 14px;
+  text-align: center;
+  border-top: 1px solid var(--hairline);
+}
+.app-bell-empty {
+  padding: 28px 14px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.app-bell-empty .bi {
+  display: block;
+  font-size: 1.8rem;
+  color: var(--hairline);
+  margin-bottom: 8px;
+}
+
+/* --- User menu button --- */
+.app-user {
+  display: inline-flex; align-items: center; gap: 10px;
+  padding: 4px 12px 4px 4px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  border-radius: 22px;
+  cursor: pointer;
+  color: var(--ink);
+  transition: background-color 120ms ease;
+}
+.app-user:hover { background: var(--surface-hover); }
+.app-user:focus-visible {
+  outline: 2px solid var(--state-info-500);
+  outline-offset: 2px;
+}
+.app-avatar {
+  width: 32px; height: 32px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--state-info-500), var(--accent-sky));
+  color: var(--surface);
+  font-weight: 700;
+  font-size: 0.85rem;
+  display: inline-flex; align-items: center; justify-content: center;
+  letter-spacing: -0.02em;
+}
+.app-user-name {
+  font-weight: 500;
+  font-size: 0.9rem;
+  max-width: 160px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.app-user-chev { font-size: 0.7rem; color: var(--muted); }
+
+@media (max-width: 575.98px) {
+  .app-user-name, .app-user-chev { display: none; }
+  .app-user { padding: 2px; border-radius: 50%; }
+}
+
+/* --- User dropdown menu --- */
+.app-user-menu {
+  min-width: 260px;
+  padding: 0;
+  border-color: var(--hairline);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, .15);
+}
+.app-user-head {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--hairline);
+}
+.app-user-fullname {
+  font-weight: 600; color: var(--ink);
+}
+.app-user-role {
+  color: var(--muted); font-size: 0.82rem; margin-top: 2px;
+}
+
+/* Availability toggle as a row inside the dropdown */
+.app-user-availability { padding: 6px 8px; margin: 0; }
+.app-availability-btn {
+  width: 100%;
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 0;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-size: 0.9rem;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.app-availability-btn:hover { background: var(--hairline); }
+.app-availability-btn .availability-dot {
+  width: 10px; height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+.app-availability-btn.is-on { background: color-mix(in oklab, var(--state-done-500) 12%, var(--surface)); }
+.app-availability-btn.is-on .availability-dot { background: var(--state-done-500); }
+
+.app-user-menu .dropdown-item {
+  padding: 10px 16px;
+  font-size: 0.92rem;
+  color: var(--ink);
+  display: flex; align-items: center; gap: 10px;
+}
+.app-user-menu .dropdown-item .bi {
+  width: 18px; color: var(--muted); flex-shrink: 0;
+}
+.app-user-menu .dropdown-item:hover {
+  background: var(--surface-hover);
+}
+.app-user-menu .dropdown-item.text-danger .bi { color: var(--state-danger-700); }
+
+/* === Notifications full page ============================================ */
+.notif-list {
+  list-style: none; padding: 0; margin: 0;
+}
+.notif-row + .notif-row { border-top: 1px solid var(--surface-soft); }
+.notif-row.is-unread { background: color-mix(in oklab, var(--state-info-500) 5%, var(--surface)); }
+.notif-row-form { margin: 0; }
+.notif-row-btn {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 12px 1fr auto;
+  gap: 14px;
+  align-items: start;
+  padding: 14px 18px;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.notif-row-btn:hover { background: var(--surface-hover); }
+.notif-row-btn .notif-dot { margin-top: 6px; }
+.notif-row-title { font-weight: 600; color: var(--ink); font-size: 0.95rem; }
+.notif-row-text { color: var(--muted); font-size: 0.88rem; margin-top: 2px; }
+.notif-row-time { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+
 /* --- First-run onboarding checklist (dashboard banner) ---
    Renders only when admin hasn't dismissed AND any item incomplete.
    Distinct from regular .card with a soft sky-tint background so it

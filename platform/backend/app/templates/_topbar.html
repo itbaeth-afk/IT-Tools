@@ -1,0 +1,108 @@
+{# Topbar (bell + user menu). Renders only when user is authenticated.
+   Expected from ctx():
+     - topbar.me (User row)
+     - topbar.unread_count (int)
+     - topbar.recent (list of Notification, up to 8) #}
+{% if topbar %}
+<header class="app-header" role="banner">
+  <div class="app-header-spacer"></div>
+
+  {# Bell — dropdown showing latest 8 notifications #}
+  <div class="dropdown app-header-item">
+    <button class="app-bell" type="button" data-bs-toggle="dropdown"
+            data-bs-auto-close="outside" aria-expanded="false"
+            aria-label="กล่องจดหมาย ({{ topbar.unread_count }} อันใหม่)">
+      <i class="bi bi-bell" aria-hidden="true"></i>
+      {% if topbar.unread_count %}
+      <span class="app-bell-badge">{{ topbar.unread_count if topbar.unread_count < 100 else '99+' }}</span>
+      {% endif %}
+    </button>
+    <div class="dropdown-menu dropdown-menu-end app-bell-panel">
+      <div class="app-bell-head">
+        <strong>กล่องจดหมาย</strong>
+        {% if topbar.unread_count %}
+        <form method="post" action="/notifications/read-all" class="m-0">
+          <button class="btn btn-link btn-sm p-0">อ่านทั้งหมด</button>
+        </form>
+        {% endif %}
+      </div>
+      {% if topbar.recent %}
+      <ul class="app-bell-list">
+        {% for n in topbar.recent %}
+        <li>
+          <form method="post" action="/notifications/{{ n.id }}/read" class="m-0">
+            <button class="notif-item {% if not n.read_at %}is-unread{% endif %}" type="submit">
+              <span class="notif-dot" aria-hidden="true"></span>
+              <span class="notif-body">
+                <span class="notif-title">{{ n.title }}</span>
+                {% if n.body %}<span class="notif-text">{{ n.body }}</span>{% endif %}
+                <span class="notif-time">
+                  {{ n.created_at.strftime('%d/%m %H:%M') if n.created_at else '' }}
+                </span>
+              </span>
+            </button>
+          </form>
+        </li>
+        {% endfor %}
+      </ul>
+      <div class="app-bell-foot">
+        <a href="/notifications" class="small">ดูทั้งหมด</a>
+      </div>
+      {% else %}
+      <div class="app-bell-empty">
+        <i class="bi bi-inbox" aria-hidden="true"></i>
+        ยังไม่มีแจ้งเตือน
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  {# User menu — avatar + dropdown #}
+  <div class="dropdown app-header-item">
+    <button class="app-user" type="button" data-bs-toggle="dropdown"
+            aria-expanded="false" aria-label="เมนูผู้ใช้">
+      {% set initials = (topbar.me.full_name or topbar.me.username)|truncate(2, true, '') %}
+      <span class="app-avatar" aria-hidden="true">{{ initials|upper }}</span>
+      <span class="app-user-name">{{ topbar.me.full_name or topbar.me.username }}</span>
+      <i class="bi bi-chevron-down app-user-chev" aria-hidden="true"></i>
+    </button>
+    <div class="dropdown-menu dropdown-menu-end app-user-menu">
+      <div class="app-user-head">
+        <div class="app-user-fullname">{{ topbar.me.full_name or topbar.me.username }}</div>
+        <div class="app-user-role">
+          {% if topbar.me.role == 'supervisor' %}หัวหน้า{% else %}แอดมิน{% endif %}
+        </div>
+      </div>
+
+      <form method="post" action="/me/toggle-available" class="app-user-availability">
+        <button class="app-availability-btn {% if topbar.me.is_available %}is-on{% endif %}">
+          <span class="availability-dot" aria-hidden="true"></span>
+          <span class="flex-grow-1 text-start">
+            {% if topbar.me.is_available %}ว่างรับงาน{% else %}ไม่ว่าง{% endif %}
+          </span>
+          <small class="text-muted">แตะเพื่อสลับ</small>
+        </button>
+      </form>
+
+      <div class="dropdown-divider"></div>
+      <a class="dropdown-item" href="/tickets?assignee={{ topbar.me.id }}&status=open">
+        <i class="bi bi-clipboard-check" aria-hidden="true"></i> งานของฉัน
+      </a>
+      <a class="dropdown-item" href="/notifications">
+        <i class="bi bi-bell" aria-hidden="true"></i> กล่องจดหมาย
+      </a>
+      <div class="dropdown-divider"></div>
+      <a class="dropdown-item" href="/change-password">
+        <i class="bi bi-key" aria-hidden="true"></i> เปลี่ยนรหัสผ่าน
+      </a>
+      <a class="dropdown-item" href="/totp-setup">
+        <i class="bi bi-shield-check" aria-hidden="true"></i> จัดการ 2FA
+      </a>
+      <div class="dropdown-divider"></div>
+      <a class="dropdown-item text-danger" href="/logout">
+        <i class="bi bi-box-arrow-right" aria-hidden="true"></i> ออกจากระบบ
+      </a>
+    </div>
+  </div>
+</header>
+{% endif %}

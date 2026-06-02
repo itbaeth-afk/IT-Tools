@@ -240,15 +240,9 @@
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body">
-          <p class="small text-muted">
-            จะตั้งสถานะอุปกรณ์เป็น <strong>Available</strong> (ว่าง) และเอาออกจาก
-            {% if asset.employee %}<strong>{{ asset.employee.name }}</strong>{% endif %} —
-            จากนั้นรันโปรแกรมดึงข้อมูลกับ user คนใหม่ก็จะผูกอัตโนมัติ
-          </p>
           <label class="form-label">หมายเหตุ (เหตุผลที่ปลด)</label>
           <textarea class="form-control" name="note" rows="3"
                     placeholder="เช่น พนักงานลาออก, ย้ายแผนก, เปลี่ยนเครื่องให้ใหม่"></textarea>
-          <small class="text-muted">หมายเหตุนี้จะถูกบันทึกใน "ประวัติการใช้งาน" ของอุปกรณ์</small>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>

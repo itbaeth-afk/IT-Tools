@@ -108,7 +108,10 @@ def _create_schema_and_seed() -> None:
                 username=settings.admin_username,
                 password_hash=hash_password(settings.admin_password),
                 full_name="ผู้ดูแลระบบ (ตั้งต้น)",
-                role=UserRole.ADMIN,
+                # First user is supervisor so they can access Settings on
+                # day one. They can demote themselves or promote others
+                # via the Settings → staff tab later.
+                role=UserRole.SUPERVISOR,
                 is_active=True,
                 is_locked=False,
                 must_change_password=True,
@@ -178,6 +181,13 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
         "/login", "/logout", "/forgot-password", "/reset-password",
         "/totp-challenge", "/robots.txt", "/favicon.ico",
     }
+    # Anything under these URL prefixes requires role=supervisor. Admins
+    # who try to hit these get the 403 branded error page. The Settings
+    # nav link is also hidden from non-supervisors (defense in depth).
+    SUPERVISOR_PREFIXES = (
+        "/settings", "/users/", "/employees/", "/options/",
+        "/topics/", "/system/",
+    )
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
@@ -216,6 +226,17 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
             and path != "/change-password"
         ):
             return RedirectResponse(url="/change-password", status_code=303)
+
+        # Supervisor-only paths. HTTPException raised from middleware
+        # bypasses FastAPI's global exception_handler, so we render the
+        # 403 page directly here.
+        if any(path.startswith(p) for p in self.SUPERVISOR_PREFIXES):
+            if request.session.get("role") != "supervisor":
+                return _render_error(
+                    request, 403,
+                    detail="หน้านี้สำหรับหัวหน้าเท่านั้น",
+                )
+
         return await call_next(request)
 
 

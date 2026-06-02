@@ -34,6 +34,8 @@ from ..models import (
     MIN_PASSWORD_LENGTH,
     Antivirus,
     AuthAttempt,
+    Notification,
+    WebNotificationKind,
     AssignmentMode,
     Asset,
     AssetHistory,
@@ -67,12 +69,21 @@ TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 # --- helpers ---------------------------------------------------------------
-def ctx(request: Request, **extra) -> dict:
-    """Common template context."""
+def ctx(request: Request, db: Session | None = None, **extra) -> dict:
+    """Common template context.
+
+    Pass `db` when the surface needs topbar data (bell badge + user menu
+    info). Pages rendered to unauthenticated users (login, forgot, reset)
+    don't need it.
+    """
+    user_id = request.session.get("user_id")
     base = {
         "request": request,
         "app_name": settings.app_name,
         "user": request.session.get("user"),
+        "user_id": user_id,
+        "user_role": request.session.get("role"),
+        "is_supervisor": request.session.get("role") == UserRole.SUPERVISOR,
         "now": datetime.now(),
         "ASSET_TYPES": AssetType.ALL,
         "ASSET_STATUSES": AssetStatus.ALL,
@@ -87,9 +98,41 @@ def ctx(request: Request, **extra) -> dict:
             "working": "กำลังทำ",
             "done":    "เสร็จแล้ว",
         },
+        # Topbar payload — defaults when no db / no auth
+        "topbar": None,
     }
+    if db is not None and user_id:
+        me = db.get(User, user_id)
+        if me:
+            unread = (db.query(func.count(Notification.id))
+                      .filter(Notification.user_id == user_id,
+                              Notification.read_at.is_(None))
+                      .scalar()) or 0
+            recent = (db.query(Notification)
+                      .filter(Notification.user_id == user_id)
+                      .order_by(Notification.created_at.desc())
+                      .limit(8).all())
+            base["topbar"] = {
+                "me": me,
+                "unread_count": int(unread),
+                "recent": recent,
+            }
     base.update(extra)
     return base
+
+
+def require_supervisor(request: Request, db: Session) -> User:
+    """Dependency-style guard for supervisor-only routes. Raises 403 (which
+    our error handler renders as the branded error page) when the current
+    user isn't a supervisor. Returns the User row on success.
+    """
+    uid = request.session.get("user_id")
+    me = db.get(User, uid) if uid else None
+    if not me or me.role != UserRole.SUPERVISOR:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403,
+                            detail="หน้านี้สำหรับหัวหน้าเท่านั้น")
+    return me
 
 
 def flash(url: str, msg: str, kind: str = "success") -> RedirectResponse:
@@ -359,11 +402,11 @@ def reset_password_submit(
 
 # --- change password (self-service + post-reset forced flow) ---------------
 @router.get("/change-password", response_class=HTMLResponse)
-def change_password_form(request: Request):
+def change_password_form(request: Request, db: Session = Depends(get_db)):
     forced = bool(request.session.get("must_change_password"))
     return templates.TemplateResponse(
         "change_password.html",
-        ctx(request, forced=forced,
+        ctx(request, db, forced=forced,
             MIN_PASSWORD_LENGTH=settings.min_password_length),
     )
 
@@ -383,7 +426,7 @@ def change_password_submit(
     def render_error(msg: str):
         return templates.TemplateResponse(
             "change_password.html",
-            ctx(request, forced=forced, error=msg,
+            ctx(request, db, forced=forced, error=msg,
                 MIN_PASSWORD_LENGTH=settings.min_password_length),
             status_code=400,
         )
@@ -421,7 +464,7 @@ def totp_setup_form(request: Request, db: Session = Depends(get_db)):
         # Already on -- show the disable card instead.
         return templates.TemplateResponse(
             "totp_setup.html",
-            ctx(request, already_enabled=True),
+            ctx(request, db, already_enabled=True),
         )
 
     # Issue a fresh provisional secret each visit. The secret is only
@@ -442,7 +485,7 @@ def totp_setup_form(request: Request, db: Session = Depends(get_db)):
     qr_svg = buf.getvalue().decode("utf-8")
     return templates.TemplateResponse(
         "totp_setup.html",
-        ctx(request, already_enabled=False,
+        ctx(request, db, already_enabled=False,
             secret=secret, qr_svg=qr_svg, uri=uri),
     )
 
@@ -460,7 +503,7 @@ def totp_setup_submit(
     if not verify_totp_code(secret, code):
         return templates.TemplateResponse(
             "totp_setup.html",
-            ctx(request, already_enabled=False, secret=secret,
+            ctx(request, db, already_enabled=False, secret=secret,
                 # re-render the QR
                 qr_svg=_qr_svg_for(secret, user.username),
                 uri=totp_provisioning_uri(secret, user.username, settings.app_name),
@@ -515,7 +558,68 @@ def audit_log_view(request: Request, db: Session = Depends(get_db)):
             .limit(200).all())
     return templates.TemplateResponse(
         "audit_log.html",
-        ctx(request, attempts=rows),
+        ctx(request, db, attempts=rows),
+    )
+
+
+# --- /me (self-service for the logged-in user) -----------------------------
+@router.post("/me/toggle-available")
+def me_toggle_available(request: Request, db: Session = Depends(get_db)):
+    """Flip the current user's `is_available` flag. Used by the topbar
+    user menu — the operator marks themselves as 'busy' so round-robin
+    skips them and the workload bar shows them as unavailable."""
+    user = db.get(User, request.session.get("user_id"))
+    if user:
+        user.is_available = not user.is_available
+        db.commit()
+    # Bounce back to wherever they came from (Referer) or fall back to /.
+    return RedirectResponse(
+        request.headers.get("referer") or "/", status_code=303,
+    )
+
+
+# --- Notifications (topbar bell + full list page) --------------------------
+@router.get("/notifications", response_class=HTMLResponse)
+def notifications_list(request: Request, db: Session = Depends(get_db),
+                       page: int = 1):
+    uid = request.session.get("user_id")
+    query = (db.query(Notification)
+             .filter(Notification.user_id == uid)
+             .order_by(Notification.created_at.desc()))
+    items, pagination = paginate(query, page=page, per_page=50)
+    return templates.TemplateResponse(
+        "notifications.html",
+        ctx(request, db, notifications=items,
+            pagination=pagination, page_query=""),
+    )
+
+
+@router.post("/notifications/{notif_id}/read")
+def notification_read(notif_id: int, request: Request,
+                      db: Session = Depends(get_db)):
+    uid = request.session.get("user_id")
+    n = db.get(Notification, notif_id)
+    if n and n.user_id == uid:
+        if not n.read_at:
+            n.read_at = datetime.utcnow()
+            db.commit()
+        if n.link:
+            return RedirectResponse(n.link, status_code=303)
+    return RedirectResponse("/notifications", status_code=303)
+
+
+@router.post("/notifications/read-all")
+def notifications_read_all(request: Request, db: Session = Depends(get_db)):
+    uid = request.session.get("user_id")
+    now = datetime.utcnow()
+    (db.query(Notification)
+       .filter(Notification.user_id == uid,
+               Notification.read_at.is_(None))
+       .update({"read_at": now}, synchronize_session=False))
+    db.commit()
+    return RedirectResponse(
+        request.headers.get("referer") or "/notifications",
+        status_code=303,
     )
 
 
@@ -1075,6 +1179,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
         "dashboard.html",
         ctx(
             request,
+            db,
             by_status=by_status,
             open_count=open_count,
             urgent_count=urgent_count,
@@ -1179,6 +1284,7 @@ def tickets_list(
         "tickets_list.html",
         ctx(
             request,
+            db,
             tickets=tickets,
             staff=staff,
             filters=filters,
@@ -1191,7 +1297,7 @@ def tickets_list(
 @router.get("/tickets/new", response_class=HTMLResponse)
 def ticket_new_form(request: Request, db: Session = Depends(get_db)):
     assets = db.query(Asset).order_by(Asset.device_code, Asset.pc_name).all()
-    return templates.TemplateResponse("ticket_new.html", ctx(request, assets=assets))
+    return templates.TemplateResponse("ticket_new.html", ctx(request, db, assets=assets))
 
 
 @router.post("/tickets/new")
@@ -1247,7 +1353,7 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
     )
     return templates.TemplateResponse(
         "ticket_detail.html",
-        ctx(request, ticket=ticket, staff=staff,
+        ctx(request, db, ticket=ticket, staff=staff,
             TICKET_RESULTS=TicketResult.ALL),
     )
 
@@ -1264,7 +1370,7 @@ def ticket_print(ticket_id: int, request: Request, db: Session = Depends(get_db)
         return RedirectResponse("/tickets?msg=ไม่พบใบงาน&kind=danger", status_code=303)
     return templates.TemplateResponse(
         "ticket_print.html",
-        ctx(request, ticket=ticket, form_effective_date="6 มกราคม 2564"),
+        ctx(request, db, ticket=ticket, form_effective_date="6 มกราคม 2564"),
     )
 
 
@@ -1415,7 +1521,7 @@ def assets_list(
                "branch": branch, "q": q, "av": av, "stale": stale}
     return templates.TemplateResponse(
         "assets_list.html",
-        ctx(request, rows=rows, departments=departments, branches=branches,
+        ctx(request, db, rows=rows, departments=departments, branches=branches,
             filters=filters,
             pagination=pagination,
             page_query=build_query_string(filters)),
@@ -1432,7 +1538,7 @@ def _employees_for_picker(db: Session):
 def asset_new_form(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(
         "asset_form.html",
-        ctx(request, asset=None, mode="new",
+        ctx(request, db, asset=None, mode="new",
             employees=_employees_for_picker(db)),
     )
 
@@ -1450,7 +1556,7 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
     )
     return templates.TemplateResponse(
         "asset_detail.html",
-        ctx(request, asset=asset, history=history,
+        ctx(request, db, asset=asset, history=history,
             employees=_employees_for_picker(db)),
     )
 
@@ -1462,7 +1568,7 @@ def asset_edit_form(asset_id: int, request: Request, db: Session = Depends(get_d
         return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
     return templates.TemplateResponse(
         "asset_form.html",
-        ctx(request, asset=asset, mode="edit",
+        ctx(request, db, asset=asset, mode="edit",
             employees=_employees_for_picker(db)),
     )
 
@@ -1692,6 +1798,7 @@ def settings_page(
         "settings.html",
         ctx(
             request,
+            db,
             assignment_mode=mode,
             ASSIGNMENT_MODES=AssignmentMode.ALL,
             users=users,
@@ -2003,7 +2110,7 @@ def consumables_list(request: Request, db: Session = Depends(get_db),
 
     return templates.TemplateResponse(
         "consumables.html",
-        ctx(request, items=items, by_user=by_user,
+        ctx(request, db, items=items, by_user=by_user,
             CATEGORIES=ConsumableCategory.ALL,
             filters={"category": category, "q": q, "low": low}),
     )
@@ -2022,7 +2129,7 @@ def consumable_detail(cid: int, request: Request, db: Session = Depends(get_db))
     )
     return templates.TemplateResponse(
         "consumable_detail.html",
-        ctx(request, item=item, issues=issues),
+        ctx(request, db, item=item, issues=issues),
     )
 
 

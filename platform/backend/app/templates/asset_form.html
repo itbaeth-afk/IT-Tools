@@ -18,14 +18,6 @@
   </div>
 </div>
 
-{% if collector_touched %}
-<div class="alert alert-info">
-  <i class="bi bi-info-circle"></i>
-  เครื่องนี้ <strong>ดึงข้อมูลผ่านโปรแกรมแล้ว</strong> — ส่วน "ฮาร์ดแวร์ที่ดึงอัตโนมัติ" ด้านล่างเป็น
-  <strong>read-only</strong> (แก้ที่เครื่องจริงแล้วรัน .exe ใหม่ระบบจะอัปเดตให้)
-</div>
-{% endif %}
-
 <form method="post"
       action="{% if mode=='new' %}/assets/new{% else %}/assets/{{ asset.id }}/edit{% endif %}">
 
@@ -60,11 +52,6 @@
 <div class="card mb-3">
   <div class="card-body">
     <h3 class="card-title">ผู้ใช้ปัจจุบัน</h3>
-    <p class="small text-muted">
-      ข้อมูลชื่อ/แผนก/อีเมล/โทร อยู่ที่ตาราง <strong>พนักงาน</strong>
-      (Settings → tab พนักงาน) — ที่นี่เลือกแค่ว่าจะผูกอุปกรณ์กับใคร
-      <br>เลือก "ว่าง / ไม่ผูก" สำหรับอุปกรณ์ในสต็อก (status ควรเป็น Available)
-    </p>
     <div class="row g-3">
       <div class="col-md-8">
         <label class="form-label">พนักงาน</label>
