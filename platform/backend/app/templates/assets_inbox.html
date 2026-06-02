@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1><i class="bi bi-inbox"></i> อนุมัติอุปกรณ์ใหม่ <span class="badge text-bg-warning">{{ rows|length }}</span></h1>
+  <div class="actions">
+    <a href="/assets" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> รายการอุปกรณ์</a>
+  </div>
+</div>
+
+{% if not rows %}
+<div class="card"><div class="card-body text-center text-muted py-5">
+  <i class="bi bi-inbox" style="font-size:3rem;opacity:.3"></i>
+  <p class="mt-3 mb-0">ไม่มีอุปกรณ์รออนุมัติ — เครื่องที่ collector ส่งมาใหม่จะปรากฏที่นี่</p>
+</div></div>
+{% else %}
+
+<form method="post" action="/assets/inbox/action" id="inbox-form">
+  <div class="card mb-3">
+    <div class="card-body d-flex flex-wrap gap-2 align-items-end">
+      <div class="flex-grow-1" style="min-width:240px">
+        <label class="form-label small text-muted mb-1">ผู้ใช้ที่จะผูก (ถ้าเลือก ‘อนุมัติ + ผูกกับคนนี้’)</label>
+        <select class="form-select" name="bulk_employee_id" id="bulk-emp">
+          <option value="">-- ใช้ผู้ใช้ที่ collector แจ้งมา --</option>
+          {% for e in employees %}
+          <option value="{{ e.id }}">{{ e.name }}{% if e.email %} · {{ e.email }}{% endif %}{% if e.asset_count %} · ⚠ มี {{ e.asset_count }} เครื่อง{% endif %}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="submit" name="action" value="approve" class="btn btn-success">
+        <i class="bi bi-check2-square"></i> อนุมัติที่เลือก
+      </button>
+      <button type="submit" name="action" value="stock" class="btn btn-outline-primary">
+        <i class="bi bi-box-seam"></i> เก็บเป็น Stock
+      </button>
+      <button type="submit" name="action" value="reject" class="btn btn-outline-danger"
+              onclick="return confirm('ลบอุปกรณ์ที่เลือกออกถาวร? — ใช้กรณีที่เข้ามาผิด (เช่น เครื่อง demo)');">
+        <i class="bi bi-trash"></i> ปฏิเสธ (ลบ)
+      </button>
+    </div>
+  </div>
+
+  <div class="card"><div class="card-body p-0">
+    <div class="table-responsive">
+      <table class="table table-hover mb-0 align-middle">
+        <thead class="table-light">
+          <tr>
+            <th style="width:36px"><input type="checkbox" class="form-check-input" id="select-all"></th>
+            <th>เครื่อง</th>
+            <th>Brand / Model / Serial</th>
+            <th>ผู้ใช้ที่ collector แจ้ง</th>
+            <th>แผนก / สาขา</th>
+            <th>วันที่ส่ง</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for a in rows %}
+          <tr>
+            <td><input type="checkbox" class="form-check-input row-check" name="ids" value="{{ a.id }}"></td>
+            <td>
+              <strong>{{ a.device_code or a.pc_name or '—' }}</strong>
+              {% if a.pc_name and a.device_code %}<div class="small text-muted">{{ a.pc_name }}</div>{% endif %}
+            </td>
+            <td>
+              {{ a.brand or '' }} {{ a.model or '' }}
+              {% if a.serial_number %}<div class="small text-muted">S/N {{ a.serial_number }}</div>{% endif %}
+            </td>
+            <td>
+              {% if a.employee %}
+                <strong>{{ a.employee.name }}</strong>
+                {% if a.employee.email %}<div class="small text-muted">{{ a.employee.email }}</div>{% endif %}
+              {% else %}
+                <span class="text-muted">— ไม่ระบุ —</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if a.employee %}
+                {{ a.employee.department or '—' }}
+                {% if a.employee.branch %}<span class="text-muted"> · {{ a.employee.branch }}</span>{% endif %}
+              {% else %}
+                <span class="text-muted">—</span>
+              {% endif %}
+            </td>
+            <td class="small">
+              {% if a.last_sync %}{{ a.last_sync.strftime('%d/%m/%Y %H:%M') }}{% else %}—{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div></div>
+</form>
+
+<script>
+(function () {
+  const all = document.getElementById('select-all');
+  const checks = document.querySelectorAll('.row-check');
+  all.addEventListener('change', () => {
+    checks.forEach(c => { c.checked = all.checked; });
+  });
+  // Block submit if no rows ticked — server flashes the same message, but
+  // catching it client-side avoids the round-trip + scroll-reset.
+  document.getElementById('inbox-form').addEventListener('submit', e => {
+    const any = Array.from(checks).some(c => c.checked);
+    if (!any) {
+      e.preventDefault();
+      alert('กรุณาเลือกอุปกรณ์อย่างน้อย 1 เครื่อง');
+    }
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}

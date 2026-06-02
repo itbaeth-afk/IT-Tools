@@ -230,7 +230,7 @@ function Show-MainWindow {
     # --- Build the form ---
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'IT Asset Sync'
-    $form.Size = New-Object System.Drawing.Size(560, 800)
+    $form.Size = New-Object System.Drawing.Size(560, 905)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
@@ -497,6 +497,7 @@ function Show-MainWindow {
         $form.Refresh()
         Sync-FromServer | Out-Null
         Update-FormState
+        Update-Preview
         $btnRefresh.Text = $oldText; $btnRefresh.Enabled = $true
     })
 
@@ -515,6 +516,55 @@ function Show-MainWindow {
     $btnClose.Location = New-Object System.Drawing.Point(450, $script:y)
     $btnClose.Size = New-Object System.Drawing.Size(85, 38)
     $form.Controls.Add($btnClose)
+    $script:y += 46
+
+    # Preview pane: read-only summary of what *will* be sent on submit.
+    # Keeps the user from accidentally submitting the wrong branch/dept
+    # (especially right after the Stock checkbox flips fields on/off).
+    $lblPrevHeader = New-Object System.Windows.Forms.Label
+    $lblPrevHeader.Text = 'ตัวอย่างข้อมูลที่จะส่ง:'
+    $lblPrevHeader.Location = New-Object System.Drawing.Point($labelX, $script:y)
+    $lblPrevHeader.Size = New-Object System.Drawing.Size(515, 18)
+    $lblPrevHeader.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
+    $form.Controls.Add($lblPrevHeader)
+    $script:y += 20
+
+    $tbPreview = New-Object System.Windows.Forms.TextBox
+    $tbPreview.Multiline = $true
+    $tbPreview.ReadOnly = $true
+    $tbPreview.ScrollBars = 'Vertical'
+    $tbPreview.BackColor = [System.Drawing.Color]::FromArgb(248, 249, 250)
+    $tbPreview.Location = New-Object System.Drawing.Point($labelX, $script:y)
+    $tbPreview.Size = New-Object System.Drawing.Size(515, 70)
+    $form.Controls.Add($tbPreview)
+    $script:y += 75
+
+    function Update-Preview {
+        $lines = New-Object System.Collections.Generic.List[string]
+        if ($cbStock.Checked) {
+            $lines.Add('Mode: 📦 Stock (เก็บไว้ ไม่ผูกกับ user)')
+        } else {
+            $u  = $tbUser.Text.Trim()
+            $d  = if ($cbDept.SelectedItem)   { [string]$cbDept.SelectedItem }   else { '—' }
+            $br = if ($cbBranch.SelectedItem) { [string]$cbBranch.SelectedItem } else { '—' }
+            $em = $tbEmail.Text.Trim(); if (-not $em) { $em = '—' }
+            $av = if ($cbAV.SelectedItem) { [string]$cbAV.SelectedItem } else { '—' }
+            $lines.Add("User: $u   |   Dept: $d   |   Branch: $br")
+            $lines.Add("Email: $em")
+            $lines.Add("AV: $av  หมดอายุ $($dtExpire.Value.ToString('dd/MM/yyyy'))")
+        }
+        $lines.Add("PC: $($SysInfo.PCName)   |   S/N: $($SysInfo.SerialNumber)")
+        $tbPreview.Lines = $lines.ToArray()
+    }
+
+    # Wire preview updates to every input that contributes to the payload.
+    $tbUser.Add_TextChanged({ Update-Preview })
+    $cbDept.Add_SelectedIndexChanged({ Update-Preview })
+    $cbBranch.Add_SelectedIndexChanged({ Update-Preview })
+    $tbEmail.Add_TextChanged({ Update-Preview })
+    $cbAV.Add_SelectedIndexChanged({ Update-Preview })
+    $dtExpire.Add_ValueChanged({ Update-Preview })
+    $cbStock.Add_CheckedChanged({ Update-Preview })
 
     # --- Populate dropdowns + update UI state based on config validity ---
     function Update-FormState {
@@ -575,6 +625,7 @@ function Show-MainWindow {
         }
     }
     Update-FormState
+    Update-Preview
 
     # --- Button handlers ---
     # All four go through the server -- a single source of truth across

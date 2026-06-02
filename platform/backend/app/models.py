@@ -34,13 +34,14 @@ class Role:
 
 
 class AssetStatus:
+    PENDING = "Pending"       # เพิ่งส่งจาก collector ครั้งแรก รอ admin อนุมัติ
     ACTIVE = "Active"
     AVAILABLE = "Available"   # ว่าง / เหลือในสต็อก รอจ่ายให้ผู้ใช้
     REPAIR = "Repair"
     SPARE = "Spare"           # สำรอง (เก็บไว้, อาจยังไม่พร้อมจ่าย)
     INACTIVE = "Inactive"
     RETIRED = "Retired"
-    ALL = (ACTIVE, AVAILABLE, REPAIR, SPARE, INACTIVE, RETIRED)
+    ALL = (PENDING, ACTIVE, AVAILABLE, REPAIR, SPARE, INACTIVE, RETIRED)
 
 
 class AssetEventType:

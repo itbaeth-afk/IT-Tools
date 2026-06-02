@@ -117,6 +117,12 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
                 "unread_count": int(unread),
                 "recent": recent,
             }
+        # Badge on the Assets nav for PENDING items waiting for admin approval.
+        # Cheap COUNT — index on Asset.status keeps this <1ms even at 10k+.
+        pending_count = (db.query(func.count(Asset.id))
+                         .filter(Asset.status == AssetStatus.PENDING)
+                         .scalar()) or 0
+        base["pending_asset_count"] = int(pending_count)
     base.update(extra)
     return base
 
@@ -1563,6 +1569,11 @@ def assets_list(
         query = query.filter(Asset.asset_type == type)
     if status:
         query = query.filter(Asset.status == status)
+    else:
+        # PENDING assets live in the inbox until admin approves them, so
+        # they shouldn't clutter the default list. Explicit status filter
+        # (?status=Pending) still works.
+        query = query.filter(Asset.status != AssetStatus.PENDING)
     if department or branch:
         # Department / branch live on Employee now, so we need a join.
         query = query.join(Employee, Asset.employee_id == Employee.id)
@@ -1618,9 +1629,25 @@ def assets_list(
 
 
 def _employees_for_picker(db: Session):
-    return (db.query(Employee)
+    """Active employees + how many assets they already own.
+
+    The asset_form / inbox templates show this count next to each name so
+    the admin sees ‘⚠ มี 3 เครื่องอยู่แล้ว’ before silently piling another
+    asset onto the same person.
+    """
+    asset_count = func.count(Asset.id).label("asset_count")
+    rows = (db.query(Employee, asset_count)
+            .outerjoin(Asset, (Asset.employee_id == Employee.id)
+                              & (Asset.status != AssetStatus.PENDING))
             .filter(Employee.is_active.is_(True))
-            .order_by(Employee.name).all())
+            .group_by(Employee.id)
+            .order_by(Employee.name)
+            .all())
+    out = []
+    for emp, n in rows:
+        emp.asset_count = int(n or 0)   # transient attr, template-only
+        out.append(emp)
+    return out
 
 
 @router.get("/assets/new", response_class=HTMLResponse)
@@ -1630,6 +1657,68 @@ def asset_new_form(request: Request, db: Session = Depends(get_db)):
         ctx(request, db, asset=None, mode="new",
             employees=_employees_for_picker(db)),
     )
+
+
+# --- Pending-assets inbox -------------------------------------------------
+# Collector-created assets land in PENDING. Admin clears the inbox by
+# approving (keep current assignment) / marking-as-stock (clear employee,
+# set Available) / rejecting (delete). Until approved they don't appear
+# in the main /assets list.
+@router.get("/assets/inbox", response_class=HTMLResponse)
+def assets_inbox(request: Request, db: Session = Depends(get_db)):
+    rows = (
+        db.query(Asset)
+        .filter(Asset.status == AssetStatus.PENDING)
+        .order_by(Asset.last_sync.desc().nullslast(), Asset.id.desc())
+        .all()
+    )
+    return templates.TemplateResponse(
+        "assets_inbox.html",
+        ctx(request, db, rows=rows,
+            employees=_employees_for_picker(db)),
+    )
+
+
+@router.post("/assets/inbox/action")
+async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
+    form = await request.form()
+    action = (form.get("action") or "").strip()
+    ids_raw = form.getlist("ids")
+    ids = [int(x) for x in ids_raw if str(x).strip().isdigit()]
+    if not ids:
+        return flash("/assets/inbox", "ไม่ได้เลือกอุปกรณ์", "warning")
+
+    # Optional bulk assignment: admin picked a single employee in the
+    # bulk-action bar and clicked "Approve & assign to X".
+    bulk_eid_raw = (form.get("bulk_employee_id") or "").strip()
+    bulk_eid = int(bulk_eid_raw) if bulk_eid_raw.isdigit() else None
+
+    actor = request.session.get("user", "web")
+    n = 0
+    for aid in ids:
+        a = db.get(Asset, aid)
+        if not a or a.status != AssetStatus.PENDING:
+            continue  # ignore race / not-pending rows silently
+        if action == "reject":
+            db.delete(a)
+            n += 1
+            continue
+        before = asset_snapshot(a)
+        if action == "approve":
+            if bulk_eid:
+                a.employee_id = bulk_eid
+            a.status = AssetStatus.ACTIVE if a.employee_id else AssetStatus.AVAILABLE
+        elif action == "stock":
+            a.employee_id = None
+            a.status = AssetStatus.AVAILABLE
+        else:
+            continue
+        log_asset_changes(db, a, before, actor=actor)
+        n += 1
+    db.commit()
+    label = {"approve": "อนุมัติ", "stock": "เก็บเป็น stock",
+             "reject":  "ปฏิเสธและลบ"}.get(action, "ดำเนินการ")
+    return flash("/assets/inbox", f"{label} {n} เครื่อง", "success")
 
 
 @router.get("/assets/{asset_id}", response_class=HTMLResponse)

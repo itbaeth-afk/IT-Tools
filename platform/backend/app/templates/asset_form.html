@@ -59,7 +59,7 @@
           <option value="">-- ว่าง / ไม่ผูกกับใคร (Stock) --</option>
           {% for e in employees %}
           <option value="{{ e.id }}" {% if a and a.employee_id == e.id %}selected{% endif %}>
-            {{ e.name }}{% if e.department %} · {{ e.department }}{% endif %}
+            {{ e.name }}{% if e.department %} · {{ e.department }}{% endif %}{% if e.asset_count %} · ⚠ มี {{ e.asset_count }} เครื่อง{% endif %}
           </option>
           {% endfor %}
         </select>

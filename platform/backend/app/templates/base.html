@@ -45,6 +45,7 @@
       </a>
       <a class="nav-link {% if request.url.path.startswith('/assets') %}active{% endif %}" href="/assets">
         <i class="bi bi-hdd-stack"></i> <span>อุปกรณ์ (Assets)</span>
+        {% if pending_asset_count %}<span class="badge text-bg-warning ms-auto">{{ pending_asset_count }}</span>{% endif %}
       </a>
       <a class="nav-link {% if request.url.path.startswith('/consumables') %}active{% endif %}" href="/consumables">
         <i class="bi bi-box-seam"></i> <span>วัสดุสิ้นเปลือง</span>

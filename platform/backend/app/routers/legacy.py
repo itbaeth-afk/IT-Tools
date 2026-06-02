@@ -185,7 +185,11 @@ def _submit(db: Session, data) -> dict:
     a = db.query(Asset).filter(Asset.serial_number == serial).first()
     is_new = a is None
     if is_new:
-        a = Asset(serial_number=serial, status=AssetStatus.ACTIVE, asset_type=AssetType.PC)
+        # New collector submissions land in PENDING so admin can review
+        # them in the "อนุมัติอุปกรณ์" inbox before they hit the live list.
+        # Re-submits of an existing asset (admin already approved) keep
+        # their current status.
+        a = Asset(serial_number=serial, status=AssetStatus.PENDING, asset_type=AssetType.PC)
         db.add(a)
         db.flush()  # so AssetHistory rows can reference a.id
         before = None
