@@ -9,9 +9,22 @@
 
 <div class="card" style="max-width: 880px">
   <div class="card-body">
-    <form method="post" action="/tickets/new" class="row g-3">
+    <form method="post" action="/tickets/new" class="row g-3" id="ticket-new-form">
 
-      {# === แผนก / สาขา / วันที่ (F-IT-01 บรรทัดแรก) === #}
+      {# === ลงชื่อผู้แจ้ง — typeahead ค้นหาพนักงาน === #}
+      <div class="col-12">
+        <label class="form-label" for="reporter-search">ลงชื่อผู้แจ้ง</label>
+        <div class="position-relative" id="reporter-box">
+          <input class="form-control" type="text" id="reporter-search"
+                 autocomplete="off" placeholder="พิมพ์ชื่อ / อีเมล / เบอร์โทร เพื่อค้นหา…">
+          <input type="hidden" name="reporter_name" id="reporter-name">
+          <input type="hidden" name="reporter_employee_id" id="reporter-id">
+          <div class="dropdown-menu w-100 shadow-sm" id="reporter-results"
+               style="max-height:280px;overflow-y:auto"></div>
+        </div>
+      </div>
+
+      {# === แผนก / สาขา / วันที่ (auto-fill จาก employee แต่แก้เองได้) === #}
       <div class="col-md-5">
         <label class="form-label" for="t-dept">แผนก / ฝ่าย</label>
         <select class="form-select" id="t-dept" name="department">
@@ -31,19 +44,19 @@
         <input class="form-control" type="text" value="{{ now.strftime('%d/%m/%Y') }}" readonly>
       </div>
 
-      {# === Brand/Model + Serial (F-IT-01) — มาจาก asset ที่เลือก === #}
+      {# === อุปกรณ์ที่มีปัญหา — filter ตามพนักงานที่เลือก === #}
       <div class="col-12">
-        <label class="form-label" for="t-asset">อุปกรณ์ที่มีปัญหา <small class="text-muted">(Brand / Model / Serial มาจากเครื่องที่เลือก)</small></label>
-        <select class="form-select" id="t-asset" name="asset_id">
-          <option value="">-- ไม่ระบุอุปกรณ์ --</option>
-          {% for a in assets %}
-          <option value="{{ a.id }}">
-            {{ a.device_code or a.pc_name or a.serial_number or ('#%d' % a.id) }}
-            {% if a.brand or a.model %} · {{ a.brand or '' }} {{ a.model or '' }}{% endif %}
-            {% if a.employee %} · {{ a.employee.name }}{% endif %}
-          </option>
-          {% endfor %}
+        <label class="form-label" for="asset-select">อุปกรณ์ที่มีปัญหา
+          <small class="text-muted">(เลือกผู้แจ้งก่อน จะแสดงอุปกรณ์ของผู้แจ้ง)</small>
+        </label>
+        <select class="form-select" id="asset-select" disabled>
+          <option value="">-- เลือกผู้แจ้งก่อน --</option>
         </select>
+        <input type="hidden" name="asset_id" id="asset-id">
+        <div class="mt-2" id="asset-note-box" style="display:none">
+          <input class="form-control" name="asset_note" id="asset-note"
+                 placeholder="ระบุอุปกรณ์ / Brand / Model / S/N (ถ้าไม่เกี่ยวข้องกับอุปกรณ์ปล่อยว่าง)">
+        </div>
       </div>
 
       {# === ลักษณะปัญหา (F-IT-01 4 ติ๊ก) === #}
@@ -68,7 +81,7 @@
         </div>
       </div>
 
-      {# === ความจำเป็น (F-IT-01 ปกติ / ด่วน + วันที่) === #}
+      {# === ความจำเป็น (F-IT-01) === #}
       <div class="col-md-4">
         <label class="form-label">ความจำเป็น</label>
         <div class="form-check">
@@ -92,17 +105,134 @@
                   placeholder="อธิบายอาการที่พบ (บรรทัดแรกจะใช้เป็นชื่อใบงานในตาราง)"></textarea>
       </div>
 
-      {# === ลงชื่อผู้แจ้ง (F-IT-01) === #}
-      <div class="col-md-6">
-        <label class="form-label" for="t-reporter">ลงชื่อผู้แจ้ง</label>
-        <input class="form-control" id="t-reporter" name="reporter_name">
-      </div>
-
       <div class="col-12 d-flex gap-2">
-        <button class="btn btn-primary" type="submit"><i class="bi bi-check2"></i> สร้างใบแจ้งปัญหา</button>
+        <button class="btn btn-primary" type="submit"><i class="bi bi-check2"></i> บันทึกข้อมูล</button>
         <a href="/tickets" class="btn btn-outline-secondary">ยกเลิก</a>
       </div>
     </form>
   </div>
 </div>
+
+<script>
+(function () {
+  const inp     = document.getElementById('reporter-search');
+  const idH     = document.getElementById('reporter-id');
+  const nameH   = document.getElementById('reporter-name');
+  const dd      = document.getElementById('reporter-results');
+  const dept    = document.getElementById('t-dept');
+  const branch  = document.getElementById('t-branch');
+  const aSelect = document.getElementById('asset-select');
+  const aIdH    = document.getElementById('asset-id');
+  const aNote   = document.getElementById('asset-note');
+  const aBox    = document.getElementById('asset-note-box');
+
+  function esc(s) {
+    return String(s || '').replace(/[&<>"]/g,
+      c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  }
+
+  let timer = null;
+  let lastQuery = null;
+  async function runSearch(q) {
+    if (q === lastQuery) return;
+    lastQuery = q;
+    try {
+      const r = await fetch('/api/employees/search?q=' + encodeURIComponent(q));
+      if (!r.ok) return;
+      const list = await r.json();
+      if (!list.length) {
+        dd.innerHTML = '<span class="dropdown-item-text text-muted small">ไม่พบพนักงาน</span>';
+      } else {
+        dd.innerHTML = list.map(e =>
+          `<a class="dropdown-item d-flex justify-content-between" href="#" `
+          + `data-id="${e.id}" data-name="${esc(e.name)}" `
+          + `data-dept="${esc(e.department)}" data-branch="${esc(e.branch)}">`
+          + `<span><strong>${esc(e.name)}</strong>`
+          + (e.email ? ` <small class="text-muted">${esc(e.email)}</small>` : '')
+          + `</span>`
+          + (e.department ? `<small class="text-muted">${esc(e.department)}</small>` : '')
+          + `</a>`).join('');
+      }
+      dd.classList.add('show');
+      dd.style.display = 'block';
+    } catch (_) { /* ignore */ }
+  }
+  function debouncedSearch(q) {
+    clearTimeout(timer);
+    timer = setTimeout(() => runSearch(q), 180);
+  }
+
+  inp.addEventListener('focus', () => debouncedSearch(inp.value.trim()));
+  inp.addEventListener('input', () => {
+    // free-text: keep typed name as reporter_name in case no pick is made
+    nameH.value = inp.value;
+    // clear employee binding when user edits
+    idH.value = '';
+    debouncedSearch(inp.value.trim());
+  });
+  document.addEventListener('click', e => {
+    if (!document.getElementById('reporter-box').contains(e.target)) {
+      dd.classList.remove('show'); dd.style.display = 'none';
+    }
+  });
+
+  dd.addEventListener('click', async e => {
+    const el = e.target.closest('[data-id]');
+    if (!el) return;
+    e.preventDefault();
+    inp.value      = el.dataset.name;
+    nameH.value    = el.dataset.name;
+    idH.value      = el.dataset.id;
+    dd.classList.remove('show'); dd.style.display = 'none';
+
+    // Always overwrite dept + branch from the picked employee so admin
+    // doesn't have to clear the previous pick first. If the employee's
+    // value isn't a known option (e.g. legacy data), add it inline so it
+    // shows up selected rather than silently failing to set.
+    function setSelectValue(sel, val) {
+      if (!val) return;
+      const exists = Array.from(sel.options).some(o => o.value === val);
+      if (!exists) {
+        const opt = document.createElement('option');
+        opt.value = val; opt.text = val + ' (จากข้อมูลพนักงาน)';
+        sel.appendChild(opt);
+      }
+      sel.value = val;
+    }
+    setSelectValue(dept,   el.dataset.dept);
+    setSelectValue(branch, el.dataset.branch);
+
+    // load this employee's assets
+    aSelect.disabled = true;
+    aSelect.innerHTML = '<option>กำลังโหลด…</option>';
+    try {
+      const r = await fetch('/api/employees/' + el.dataset.id + '/assets');
+      const list = await r.json();
+      const opts = ['<option value="">-- ไม่ระบุอุปกรณ์ --</option>']
+        .concat(list.map(a => `<option value="${a.id}">${esc(a.label)}</option>`))
+        .concat(['<option value="__other__">— อื่น ๆ (ระบุเอง) —</option>']);
+      aSelect.innerHTML = opts.join('');
+      aSelect.disabled  = false;
+      aIdH.value = '';
+      aBox.style.display = 'none';
+      aNote.value = '';
+    } catch (_) {
+      aSelect.innerHTML = '<option value="">-- โหลดอุปกรณ์ไม่สำเร็จ --</option>';
+    }
+  });
+
+  aSelect.addEventListener('change', () => {
+    const v = aSelect.value;
+    if (v === '__other__') {
+      aIdH.value = '';
+      aBox.style.display = '';
+      aNote.focus();
+    } else {
+      aIdH.value = v;
+      aBox.style.display = 'none';
+      aNote.value = '';
+    }
+  });
+})();
+</script>
 {% endblock %}

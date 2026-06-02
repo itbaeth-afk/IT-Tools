@@ -1296,14 +1296,64 @@ def tickets_list(
 
 @router.get("/tickets/new", response_class=HTMLResponse)
 def ticket_new_form(request: Request, db: Session = Depends(get_db)):
-    assets = db.query(Asset).order_by(Asset.device_code, Asset.pc_name).all()
     departments = db.query(Department).order_by(Department.name).all()
     branches = db.query(Branch).order_by(Branch.name).all()
     return templates.TemplateResponse(
         "ticket_new.html",
-        ctx(request, db, assets=assets,
-            departments=departments, branches=branches),
+        ctx(request, db, departments=departments, branches=branches),
     )
+
+
+# --- typeahead API for the "ลงชื่อผู้แจ้ง" field --------------------------
+# Loaded async by ticket_new.html. Keep payload small and capped at 20 rows
+# so the dropdown stays snappy even with thousands of employees.
+@router.get("/api/employees/search")
+def api_employee_search(
+    q: str = "",
+    limit: int = 20,
+    db: Session = Depends(get_db),
+):
+    qs = db.query(Employee).filter(Employee.is_active.is_(True))
+    q = (q or "").strip()
+    if q:
+        like = f"%{q}%"
+        qs = qs.filter(or_(
+            Employee.name.ilike(like),
+            Employee.email.ilike(like),
+            Employee.phone.ilike(like),
+        ))
+    rows = qs.order_by(Employee.name).limit(min(max(limit, 1), 50)).all()
+    return [
+        {
+            "id": e.id,
+            "name": e.name,
+            "email": e.email or "",
+            "department": e.department or "",
+            "branch": e.branch or "",
+        }
+        for e in rows
+    ]
+
+
+@router.get("/api/employees/{emp_id}/assets")
+def api_employee_assets(emp_id: int, db: Session = Depends(get_db)):
+    """Return assets belonging to a single employee — used by ticket_new
+    to filter the อุปกรณ์ dropdown after the reporter is picked."""
+    rows = (
+        db.query(Asset)
+        .filter(Asset.employee_id == emp_id)
+        .order_by(Asset.device_code, Asset.pc_name)
+        .all()
+    )
+    out = []
+    for a in rows:
+        label = a.device_code or a.pc_name or a.serial_number or f"#{a.id}"
+        if a.brand or a.model:
+            label += f" · {(a.brand or '').strip()} {(a.model or '').strip()}".rstrip()
+        if a.serial_number and a.device_code:
+            label += f" · S/N {a.serial_number}"
+        out.append({"id": a.id, "label": label})
+    return out
 
 
 # F-IT-01 Thai labels for the 4 problem categories — used to auto-generate
@@ -1320,27 +1370,46 @@ _CATEGORY_LABEL = {
 def ticket_new_submit(
     request: Request,
     db: Session = Depends(get_db),
-    asset_id: int | None = Form(None),
+    asset_id: str = Form(""),
+    asset_note: str = Form(""),
     description: str = Form(""),
     category: str = Form(TicketCategory.OTHER),
     priority: str = Form(Priority.NORMAL),
     branch: str = Form(""),
     due_date: str = Form(""),
     reporter_name: str = Form(""),
+    reporter_employee_id: str = Form(""),
     department: str = Form(""),
 ):
-    # F-IT-01 has no "title" field — derive one for the list view from the
-    # first line of description, capped at 80 chars. Fallback to category
-    # label when description is also empty.
-    desc_head = description.strip().splitlines()[0] if description.strip() else ""
+    # Normalise the two id fields that arrive as strings (empty-form-field
+    # → "" which FastAPI can't coerce to int automatically).
+    asset_id_int = int(asset_id) if asset_id.strip().isdigit() else None
+    reporter_emp_int = (
+        int(reporter_employee_id) if reporter_employee_id.strip().isdigit() else None
+    )
+
+    # F-IT-01 has no "title" field — derive one for the list view from
+    # the first line of *description* (not the asset-note prefix below),
+    # capped at 80 chars. Fallback to category label when blank.
+    desc_clean = description.strip()
+    desc_head = desc_clean.splitlines()[0] if desc_clean else ""
     cat_label = _CATEGORY_LABEL.get(category, category)
     final_title = desc_head[:80] if desc_head else f"แจ้งปัญหา {cat_label}"
 
+    # If the reporter picked "อื่น ๆ (ระบุเอง)" for the asset and typed
+    # something into asset_note, prepend it to the description body so the
+    # context is captured even without an Asset row to link to.
+    desc_body = desc_clean
+    note = asset_note.strip()
+    if note:
+        desc_body = f"[อุปกรณ์: {note}]\n{desc_body}" if desc_body else f"[อุปกรณ์: {note}]"
+
     ticket = Ticket(
         code=gen_ticket_code(db, settings.ticket_prefix),
-        asset_id=asset_id or None,
+        asset_id=asset_id_int,
+        employee_id=reporter_emp_int,
         title=final_title,
-        description=description.strip() or None,
+        description=desc_body or None,
         category=category,
         priority=priority,
         branch=branch.strip() or None,
