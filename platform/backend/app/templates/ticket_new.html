@@ -1,113 +1,171 @@
 {% extends "base.html" %}
 {% block content %}
+{# Server-side validation re-renders this template with form_values + form_errors
+   populated. On a clean GET both are {}, so the `or ''` fallbacks render empty. #}
+{% set fv = form_values or {} %}
+{% set fe = form_errors or {} %}
 <div class="page-header">
-  <h1><i class="bi bi-plus-lg"></i> สร้างใบแจ้งปัญหา IT</h1>
+  <h1><i class="bi bi-clipboard-plus"></i> สร้างใบแจ้งปัญหา IT</h1>
   <div class="actions">
     <a href="/tickets" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a>
   </div>
 </div>
 
-<div class="card" style="max-width: 880px">
+{% if fe %}
+<div class="alert alert-warning form-narrow" role="alert">
+  <i class="bi bi-exclamation-triangle"></i> กรอกข้อมูลยังไม่ครบ —
+  ตรวจช่องที่มีกรอบสีแดงด้านล่าง ข้อมูลที่พิมพ์ไว้ยังอยู่ครบ
+</div>
+{% endif %}
+
+<div class="card form-narrow">
   <div class="card-body">
-    <form method="post" action="/tickets/new" class="row g-3" id="ticket-new-form">
+    <form method="post" action="/tickets/new" id="ticket-new-form"
+          class="{% if fe %}was-validated{% endif %}" novalidate>
 
-      {# === ลงชื่อผู้แจ้ง — typeahead ค้นหาพนักงาน === #}
-      <div class="col-12">
-        <label class="form-label" for="reporter-search">ลงชื่อผู้แจ้ง</label>
-        <div class="position-relative" id="reporter-box">
-          <input class="form-control" type="text" id="reporter-search"
-                 autocomplete="off" placeholder="พิมพ์ชื่อ / อีเมล / เบอร์โทร เพื่อค้นหา…">
-          <input type="hidden" name="reporter_name" id="reporter-name">
-          <input type="hidden" name="reporter_employee_id" id="reporter-id">
-          <div class="dropdown-menu w-100 shadow-sm" id="reporter-results"
-               style="max-height:280px;overflow-y:auto"></div>
-        </div>
-      </div>
-
-      {# === แผนก / สาขา / วันที่ (auto-fill จาก employee แต่แก้เองได้) === #}
-      <div class="col-md-5">
-        <label class="form-label" for="t-dept">แผนก / ฝ่าย</label>
-        <select class="form-select" id="t-dept" name="department">
-          <option value="">-- ไม่ระบุ --</option>
-          {% for d in departments %}<option value="{{ d.name }}">{{ d.name }}</option>{% endfor %}
-        </select>
-      </div>
-      <div class="col-md-4">
-        <label class="form-label" for="t-branch">สาขา</label>
-        <select class="form-select" id="t-branch" name="branch">
-          <option value="">-- ไม่ระบุ --</option>
-          {% for b in branches %}<option value="{{ b.name }}">{{ b.name }}</option>{% endfor %}
-        </select>
-      </div>
-      <div class="col-md-3">
-        <label class="form-label">วันที่แจ้ง</label>
-        <input class="form-control" type="text" value="{{ now.strftime('%d/%m/%Y') }}" readonly>
-      </div>
-
-      {# === อุปกรณ์ที่มีปัญหา — filter ตามพนักงานที่เลือก === #}
-      <div class="col-12">
-        <label class="form-label" for="asset-select">อุปกรณ์ที่มีปัญหา
-          <small class="text-muted">(เลือกผู้แจ้งก่อน จะแสดงอุปกรณ์ของผู้แจ้ง)</small>
-        </label>
-        <select class="form-select" id="asset-select" disabled>
-          <option value="">-- เลือกผู้แจ้งก่อน --</option>
-        </select>
-        <input type="hidden" name="asset_id" id="asset-id">
-        <div class="mt-2" id="asset-note-box" style="display:none">
-          <input class="form-control" name="asset_note" id="asset-note"
-                 placeholder="ระบุอุปกรณ์ / Brand / Model / S/N (ถ้าไม่เกี่ยวข้องกับอุปกรณ์ปล่อยว่าง)">
-        </div>
-      </div>
-
-      {# === ลักษณะปัญหา (F-IT-01 4 ติ๊ก) === #}
-      <div class="col-12">
-        <label class="form-label">ลักษณะปัญหา</label>
-        <div class="row g-2">
-          {% for c in TICKET_CATEGORIES %}
+      {# === Section 1: ผู้แจ้ง ============================================ #}
+      <fieldset class="form-section">
+        <legend>ผู้แจ้ง</legend>
+        <div class="row g-3">
+          <div class="col-12">
+            <label class="form-label" for="reporter-search">ผู้แจ้ง <span class="text-danger" aria-hidden="true">*</span></label>
+            <div class="position-relative" id="reporter-box">
+              <input class="form-control {% if 'reporter_name' in fe %}is-invalid{% endif %}"
+                     type="text" id="reporter-search" required
+                     value="{{ fv.reporter_name or '' }}"
+                     autocomplete="off"
+                     placeholder="พิมพ์ชื่อ / อีเมล / เบอร์โทร เพื่อค้นหา…"
+                     role="combobox" aria-expanded="false"
+                     aria-controls="reporter-results" aria-autocomplete="list"
+                     aria-haspopup="listbox">
+              <input type="hidden" name="reporter_name" id="reporter-name"
+                     value="{{ fv.reporter_name or '' }}">
+              <input type="hidden" name="reporter_employee_id" id="reporter-id"
+                     value="{{ fv.reporter_employee_id or '' }}">
+              <div class="dropdown-menu w-100 shadow-sm" id="reporter-results"
+                   role="listbox" aria-label="พนักงานที่ค้นพบ"
+                   style="max-height:280px;overflow-y:auto"></div>
+            </div>
+            <small class="form-help">พิมพ์เพื่อค้นหา หรือกรอกชื่อใหม่ก็ได้ — แผนก/สาขา/อุปกรณ์จะเติมให้อัตโนมัติเมื่อเลือกจากรายการ</small>
+            {% if 'reporter_name' in fe %}<div class="invalid-feedback">{{ fe.reporter_name }}</div>{% endif %}
+          </div>
           <div class="col-md-6">
-            <div class="form-check">
-              <input class="form-check-input" type="radio" name="category" value="{{ c }}"
-                     id="cat-{{ c }}" {% if c == 'hardware' %}checked{% endif %}>
-              <label class="form-check-label" for="cat-{{ c }}">
-                {% if c == 'network' %}Internet หรือ Network down
-                {% elif c == 'hardware' %}คอมพิวเตอร์และอุปกรณ์ต่อพ่วง (Hardware)
-                {% elif c == 'software' %}โปรแกรมต่างๆ (Software)
-                {% else %}อื่น ๆ
-                {% endif %}
-              </label>
+            <label class="form-label" for="t-dept">แผนก / ฝ่าย</label>
+            <select class="form-select" id="t-dept" name="department">
+              <option value="">-- ไม่ระบุ --</option>
+              {% for d in departments %}
+              <option value="{{ d.name }}" {% if fv.department == d.name %}selected{% endif %}>{{ d.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label" for="t-branch">สาขา</label>
+            <select class="form-select" id="t-branch" name="branch">
+              <option value="">-- ไม่ระบุ --</option>
+              {% for b in branches %}
+              <option value="{{ b.name }}" {% if fv.branch == b.name %}selected{% endif %}>{{ b.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-12">
+            <small class="text-muted"><i class="bi bi-calendar3"></i> วันที่แจ้ง {{ now.strftime('%d/%m/%Y') }} (บันทึกอัตโนมัติ)</small>
+          </div>
+        </div>
+      </fieldset>
+
+      {# === Section 2: ปัญหา ============================================== #}
+      <fieldset class="form-section">
+        <legend>ปัญหา</legend>
+        <div class="row g-3">
+          <div class="col-12">
+            <label class="form-label" for="asset-select">อุปกรณ์ที่มีปัญหา</label>
+            <select class="form-select" id="asset-select" disabled>
+              <option value="">-- เลือกผู้แจ้งก่อน --</option>
+            </select>
+            <input type="hidden" name="asset_id" id="asset-id" value="{{ fv.asset_id or '' }}">
+            <small class="form-help">รายการนี้แสดงอุปกรณ์ของผู้แจ้งที่เลือก — ถ้าไม่ใช่อุปกรณ์ที่ผูกไว้ เลือก “อื่น ๆ (ระบุเอง)”</small>
+            <div class="mt-2" id="asset-note-box" {% if not fv.asset_note %}style="display:none"{% endif %}>
+              <input class="form-control" name="asset_note" id="asset-note"
+                     value="{{ fv.asset_note or '' }}"
+                     placeholder="ระบุอุปกรณ์ / Brand / Model / S/N">
             </div>
           </div>
-          {% endfor %}
-        </div>
-      </div>
 
-      {# === ความจำเป็น (F-IT-01) === #}
-      <div class="col-md-4">
-        <label class="form-label">ความจำเป็น</label>
-        <div class="form-check">
-          <input class="form-check-input" type="radio" name="priority" value="normal" id="p-normal" checked>
-          <label class="form-check-label" for="p-normal">ปกติ</label>
-        </div>
-        <div class="form-check">
-          <input class="form-check-input" type="radio" name="priority" value="high" id="p-high">
-          <label class="form-check-label" for="p-high">ด่วน</label>
-        </div>
-      </div>
-      <div class="col-md-4">
-        <label class="form-label" for="t-due">ด่วน ภายในวันที่</label>
-        <input class="form-control" id="t-due" type="date" name="due_date">
-      </div>
+          <div class="col-12">
+            <label class="form-label d-block">ลักษณะปัญหา</label>
+            <div class="row g-2">
+              {% set cat_examples = {
+                'network':  'เช่น Wi-Fi/อินเทอร์เน็ตหลุด, สายแลน, switch',
+                'hardware': 'เช่น เครื่องไม่บูต, จอเสีย, mouse/keyboard ไม่ทำงาน',
+                'software': 'เช่น Excel เปิดไม่ขึ้น, Windows error, โปรแกรมแฮง',
+                'other':    'อื่น ๆ ที่ไม่อยู่ใน 3 หมวดข้างบน',
+              } %}
+              {% set cat_label = {
+                'network':  'Internet หรือ Network down',
+                'hardware': 'คอมพิวเตอร์และอุปกรณ์ต่อพ่วง (Hardware)',
+                'software': 'โปรแกรมต่างๆ (Software)',
+                'other':    'อื่น ๆ',
+              } %}
+              {% for c in TICKET_CATEGORIES %}
+              <div class="col-md-6">
+                <div class="form-check">
+                  <input class="form-check-input" type="radio" name="category" value="{{ c }}"
+                         id="cat-{{ c }}" {% if fv.category == c %}checked{% endif %}>
+                  <label class="form-check-label" for="cat-{{ c }}">
+                    {{ cat_label[c] }}
+                    <small class="form-help">{{ cat_examples[c] }}</small>
+                  </label>
+                </div>
+              </div>
+              {% endfor %}
+            </div>
+          </div>
 
-      {# === รายละเอียด (F-IT-01) === #}
-      <div class="col-12">
-        <label class="form-label" for="t-desc">รายละเอียดหรือลักษณะปัญหาที่ขัดข้อง</label>
-        <textarea class="form-control" id="t-desc" name="description" rows="6"
-                  placeholder="อธิบายอาการที่พบ (บรรทัดแรกจะใช้เป็นชื่อใบงานในตาราง)"></textarea>
-      </div>
+          <div class="col-12">
+            <label class="form-label" for="t-desc">รายละเอียดปัญหา <span class="text-danger" aria-hidden="true">*</span></label>
+            <textarea class="form-control {% if 'description' in fe %}is-invalid{% endif %}"
+                      id="t-desc" name="description" rows="6"
+                      required minlength="10"
+                      placeholder="อธิบายอาการที่พบ เช่น “เปิดเครื่องแล้วจอเป็นสีฟ้า ขึ้นข้อความ stop code”">{{ fv.description or '' }}</textarea>
+            <small class="form-help">บรรทัดแรกจะใช้เป็นชื่อใบงานในตาราง (ไม่ต้องตั้งชื่อแยก)</small>
+            {% if 'description' in fe %}<div class="invalid-feedback">{{ fe.description }}</div>{% endif %}
+          </div>
+        </div>
+      </fieldset>
 
-      <div class="col-12 d-flex gap-2">
+      {# === Section 3: ความเร่งด่วน ======================================= #}
+      <fieldset class="form-section">
+        <legend>ความเร่งด่วน</legend>
+        <div class="row g-3 align-items-end">
+          <div class="col-md-5">
+            <label class="form-label d-block">ความจำเป็น</label>
+            <div class="form-check">
+              <input class="form-check-input" type="radio" name="priority" value="normal" id="p-normal"
+                     {% if fv.priority != 'high' %}checked{% endif %}>
+              <label class="form-check-label" for="p-normal">ปกติ</label>
+            </div>
+            <div class="form-check">
+              <input class="form-check-input" type="radio" name="priority" value="high" id="p-high"
+                     {% if fv.priority == 'high' %}checked{% endif %}>
+              <label class="form-check-label" for="p-high">ด่วน</label>
+            </div>
+          </div>
+          <div class="col-md-7" id="due-date-col"
+               {% if fv.priority != 'high' %}style="display:none"{% endif %}>
+            <label class="form-label" for="t-due">ต้องเสร็จภายในวันที่</label>
+            <input class="form-control {% if 'due_date' in fe %}is-invalid{% endif %}"
+                   id="t-due" type="date" name="due_date"
+                   min="{{ now.strftime('%Y-%m-%d') }}"
+                   value="{{ fv.due_date or '' }}">
+            {% if 'due_date' in fe %}<div class="invalid-feedback">{{ fe.due_date }}</div>{% endif %}
+          </div>
+        </div>
+      </fieldset>
+
+      <div class="d-flex flex-wrap gap-2 align-items-center pt-1">
         <button class="btn btn-primary" type="submit"><i class="bi bi-check2"></i> บันทึกข้อมูล</button>
         <a href="/tickets" class="btn btn-outline-secondary">ยกเลิก</a>
+        <span class="text-muted small ms-auto"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> เพื่อบันทึก</span>
       </div>
     </form>
   </div>
@@ -115,6 +173,7 @@
 
 <script>
 (function () {
+  const form    = document.getElementById('ticket-new-form');
   const inp     = document.getElementById('reporter-search');
   const idH     = document.getElementById('reporter-id');
   const nameH   = document.getElementById('reporter-name');
@@ -125,14 +184,48 @@
   const aIdH    = document.getElementById('asset-id');
   const aNote   = document.getElementById('asset-note');
   const aBox    = document.getElementById('asset-note-box');
+  const dueCol  = document.getElementById('due-date-col');
+  const dueInp  = document.getElementById('t-due');
 
   function esc(s) {
     return String(s || '').replace(/[&<>"]/g,
       c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   }
 
+  // --- Typeahead state -----------------------------------------------------
   let timer = null;
   let lastQuery = null;
+  let highlighted = -1;
+  let currentList = [];
+
+  function setExpanded(open) { inp.setAttribute('aria-expanded', open ? 'true' : 'false'); }
+  function closeDropdown() {
+    dd.classList.remove('show'); dd.style.display = 'none';
+    setExpanded(false); highlighted = -1;
+    inp.removeAttribute('aria-activedescendant');
+  }
+  function openDropdown() {
+    dd.classList.add('show'); dd.style.display = 'block';
+    setExpanded(true);
+  }
+  function setHighlight(idx) {
+    Array.from(dd.querySelectorAll('[role="option"]'))
+         .forEach((el, i) => {
+            el.classList.toggle('is-active', i === idx);
+            el.setAttribute('aria-selected', i === idx ? 'true' : 'false');
+         });
+    if (idx >= 0) {
+      const el = dd.querySelector(`#reporter-opt-${idx}`);
+      if (el) {
+        inp.setAttribute('aria-activedescendant', `reporter-opt-${idx}`);
+        el.scrollIntoView({ block: 'nearest' });
+      }
+    } else {
+      inp.removeAttribute('aria-activedescendant');
+    }
+    highlighted = idx;
+  }
+
   async function runSearch(q) {
     if (q === lastQuery) return;
     lastQuery = q;
@@ -140,11 +233,21 @@
       const r = await fetch('/api/employees/search?q=' + encodeURIComponent(q));
       if (!r.ok) return;
       const list = await r.json();
+      currentList = list;
       if (!list.length) {
-        dd.innerHTML = '<span class="dropdown-item-text text-muted small">ไม่พบพนักงาน</span>';
+        // Empty state with explicit "save as free text" affordance — closes
+        // the Jordan ambiguity loop: typing a name that doesn't match is OK,
+        // but the admin needs to know it'll be submitted as free text.
+        const safe = esc(q);
+        dd.innerHTML = `
+          <div class="dropdown-item-text text-muted small py-2">
+            ไม่พบพนักงานชื่อ <strong>"${safe}"</strong>
+            ${q ? `<a href="#" id="reporter-freetext" class="d-block mt-2"><i class="bi bi-pencil"></i> บันทึกเป็นชื่ออิสระ "${safe}"</a>` : ''}
+          </div>`;
       } else {
-        dd.innerHTML = list.map(e =>
+        dd.innerHTML = list.map((e, i) =>
           `<a class="dropdown-item d-flex justify-content-between" href="#" `
+          + `role="option" id="reporter-opt-${i}" `
           + `data-id="${e.id}" data-name="${esc(e.name)}" `
           + `data-dept="${esc(e.department)}" data-branch="${esc(e.branch)}">`
           + `<span><strong>${esc(e.name)}</strong>`
@@ -153,8 +256,8 @@
           + (e.department ? `<small class="text-muted">${esc(e.department)}</small>` : '')
           + `</a>`).join('');
       }
-      dd.classList.add('show');
-      dd.style.display = 'block';
+      openDropdown();
+      setHighlight(list.length ? 0 : -1);
     } catch (_) { /* ignore */ }
   }
   function debouncedSearch(q) {
@@ -162,33 +265,13 @@
     timer = setTimeout(() => runSearch(q), 180);
   }
 
-  inp.addEventListener('focus', () => debouncedSearch(inp.value.trim()));
-  inp.addEventListener('input', () => {
-    // free-text: keep typed name as reporter_name in case no pick is made
-    nameH.value = inp.value;
-    // clear employee binding when user edits
-    idH.value = '';
-    debouncedSearch(inp.value.trim());
-  });
-  document.addEventListener('click', e => {
-    if (!document.getElementById('reporter-box').contains(e.target)) {
-      dd.classList.remove('show'); dd.style.display = 'none';
-    }
-  });
-
-  dd.addEventListener('click', async e => {
-    const el = e.target.closest('[data-id]');
-    if (!el) return;
-    e.preventDefault();
+  function pickEmployee(el) {
     inp.value      = el.dataset.name;
     nameH.value    = el.dataset.name;
     idH.value      = el.dataset.id;
-    dd.classList.remove('show'); dd.style.display = 'none';
+    inp.setCustomValidity('');
+    closeDropdown();
 
-    // Always overwrite dept + branch from the picked employee so admin
-    // doesn't have to clear the previous pick first. If the employee's
-    // value isn't a known option (e.g. legacy data), add it inline so it
-    // shows up selected rather than silently failing to set.
     function setSelectValue(sel, val) {
       if (!val) return;
       const exists = Array.from(sel.options).some(o => o.value === val);
@@ -201,12 +284,14 @@
     }
     setSelectValue(dept,   el.dataset.dept);
     setSelectValue(branch, el.dataset.branch);
+    loadAssetsFor(el.dataset.id);
+  }
 
-    // load this employee's assets
+  async function loadAssetsFor(empId) {
     aSelect.disabled = true;
     aSelect.innerHTML = '<option>กำลังโหลด…</option>';
     try {
-      const r = await fetch('/api/employees/' + el.dataset.id + '/assets');
+      const r = await fetch('/api/employees/' + empId + '/assets');
       const list = await r.json();
       const opts = ['<option value="">-- ไม่ระบุอุปกรณ์ --</option>']
         .concat(list.map(a => `<option value="${a.id}">${esc(a.label)}</option>`))
@@ -219,6 +304,58 @@
     } catch (_) {
       aSelect.innerHTML = '<option value="">-- โหลดอุปกรณ์ไม่สำเร็จ --</option>';
     }
+  }
+
+  // --- Wiring --------------------------------------------------------------
+  inp.addEventListener('focus', () => debouncedSearch(inp.value.trim()));
+  inp.addEventListener('input', () => {
+    nameH.value = inp.value;
+    idH.value = '';  // free-text path; cleared until a pick happens
+    inp.setCustomValidity('');
+    debouncedSearch(inp.value.trim());
+  });
+
+  inp.addEventListener('keydown', e => {
+    const visible = dd.style.display === 'block';
+    if (!visible) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setHighlight(Math.min(highlighted + 1, currentList.length - 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlight(Math.max(highlighted - 1, 0));
+    } else if (e.key === 'Enter') {
+      if (highlighted >= 0 && currentList.length) {
+        e.preventDefault();
+        const el = dd.querySelector(`#reporter-opt-${highlighted}`);
+        if (el) pickEmployee(el);
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeDropdown();
+    }
+  });
+
+  document.addEventListener('click', e => {
+    if (!document.getElementById('reporter-box').contains(e.target)) {
+      closeDropdown();
+    }
+  });
+
+  dd.addEventListener('click', e => {
+    const freetext = e.target.closest('#reporter-freetext');
+    if (freetext) {
+      e.preventDefault();
+      // Confirm intent: keep typed text as reporter_name, clear employee id
+      nameH.value = inp.value;
+      idH.value = '';
+      closeDropdown();
+      return;
+    }
+    const el = e.target.closest('[data-id]');
+    if (!el) return;
+    e.preventDefault();
+    pickEmployee(el);
   });
 
   aSelect.addEventListener('change', () => {
@@ -233,6 +370,30 @@
       aNote.value = '';
     }
   });
+
+  // Conditional due-date — only meaningful when priority=ด่วน. Hide the
+  // column otherwise so the admin doesn't wonder whether to fill it.
+  document.querySelectorAll('input[name="priority"]').forEach(r => {
+    r.addEventListener('change', () => {
+      const high = document.getElementById('p-high').checked;
+      dueCol.style.display = high ? '' : 'none';
+      if (!high) dueInp.value = '';
+    });
+  });
+
+  // Ctrl+Enter (or Cmd+Enter) submits — power-user accelerator. requestSubmit
+  // triggers the same validation path as the button click.
+  form.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.submit();
+    }
+  });
+
+  // Toggle `was-validated` so Bootstrap's invalid styling appears only after
+  // the first submit attempt (avoids red borders on initial render).
+  form.addEventListener('submit', () => form.classList.add('was-validated'));
 })();
 </script>
 {% endblock %}

@@ -1306,7 +1306,8 @@ def ticket_new_form(request: Request, db: Session = Depends(get_db)):
     branches = db.query(Branch).order_by(Branch.name).all()
     return templates.TemplateResponse(
         "ticket_new.html",
-        ctx(request, db, departments=departments, branches=branches),
+        ctx(request, db, departments=departments, branches=branches,
+            form_values={}, form_errors={}),
     )
 
 
@@ -1387,6 +1388,35 @@ def ticket_new_submit(
     reporter_employee_id: str = Form(""),
     department: str = Form(""),
 ):
+    # Server-side validation — defence-in-depth. Client-side `required` +
+    # `minlength` catches typical usage, but requests crafted without them
+    # (curl, JS-off, bot) shouldn't create a phantom ticket.
+    errors: dict[str, str] = {}
+    if not reporter_name.strip():
+        errors["reporter_name"] = "กรุณาระบุผู้แจ้ง"
+    if len(description.strip()) < 10:
+        errors["description"] = "กรุณาอธิบายปัญหา (อย่างน้อย 10 ตัวอักษร)"
+    parsed_due = parse_date(due_date)
+    if parsed_due and parsed_due < date.today():
+        errors["due_date"] = "วันที่ต้องการให้เสร็จต้องไม่ใช่อดีต"
+    if errors:
+        departments = db.query(Department).order_by(Department.name).all()
+        branches = db.query(Branch).order_by(Branch.name).all()
+        return templates.TemplateResponse(
+            "ticket_new.html",
+            ctx(request, db, departments=departments, branches=branches,
+                form_values={
+                    "reporter_name": reporter_name,
+                    "reporter_employee_id": reporter_employee_id,
+                    "department": department, "branch": branch,
+                    "asset_id": asset_id, "asset_note": asset_note,
+                    "category": category, "priority": priority,
+                    "due_date": due_date, "description": description,
+                },
+                form_errors=errors),
+            status_code=400,
+        )
+
     # Normalise the two id fields that arrive as strings (empty-form-field
     # → "" which FastAPI can't coerce to int automatically).
     asset_id_int = int(asset_id) if asset_id.strip().isdigit() else None
