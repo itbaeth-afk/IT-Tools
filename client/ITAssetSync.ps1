@@ -230,7 +230,7 @@ function Show-MainWindow {
     # --- Build the form ---
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'IT Asset Sync'
-    $form.Size = New-Object System.Drawing.Size(560, 760)
+    $form.Size = New-Object System.Drawing.Size(560, 800)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
@@ -346,6 +346,29 @@ function Show-MainWindow {
     $form.Controls.Add($btnRemDept)
     $script:y += $rowH
 
+    # Branch (สาขา) -- same pattern as Department, options come from server
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = 'Branch (สาขา)'
+    $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
+    $l.Size = New-Object System.Drawing.Size(140, 20)
+    $form.Controls.Add($l)
+    $cbBranch = New-Object System.Windows.Forms.ComboBox
+    $cbBranch.DropDownStyle = 'DropDownList'
+    $cbBranch.Location = New-Object System.Drawing.Point($inputX, $script:y)
+    $cbBranch.Size = New-Object System.Drawing.Size(260, 22)
+    $form.Controls.Add($cbBranch)
+    $btnAddBranch = New-Object System.Windows.Forms.Button
+    $btnAddBranch.Text = '+ Add'
+    $btnAddBranch.Location = New-Object System.Drawing.Point(425, ($script:y - 1))
+    $btnAddBranch.Size = New-Object System.Drawing.Size(55, 25)
+    $form.Controls.Add($btnAddBranch)
+    $btnRemBranch = New-Object System.Windows.Forms.Button
+    $btnRemBranch.Text = '− Del'
+    $btnRemBranch.Location = New-Object System.Drawing.Point(485, ($script:y - 1))
+    $btnRemBranch.Size = New-Object System.Drawing.Size(55, 25)
+    $form.Controls.Add($btnRemBranch)
+    $script:y += $rowH
+
     # Email (with autocomplete: past emails from Sheet + @domain auto-append)
     $l = New-Object System.Windows.Forms.Label
     $l.Text = 'Email'
@@ -455,14 +478,32 @@ function Show-MainWindow {
     $btnSysSet = New-Object System.Windows.Forms.Button
     $btnSysSet.Text = 'Windows Config'
     $btnSysSet.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $btnSysSet.Size = New-Object System.Drawing.Size(150, 38)
+    $btnSysSet.Size = New-Object System.Drawing.Size(130, 38)
     $form.Controls.Add($btnSysSet)
     $btnSysSet.Add_Click({ Show-SystemSettingsDialog })
 
+    # Re-pull dropdown options + existing-record info from the server. Useful
+    # if admin just added a new department/branch in the web Settings page.
+    $btnRefresh = New-Object System.Windows.Forms.Button
+    $btnRefresh.Text = '↻ Refresh'
+    $btnRefresh.Location = New-Object System.Drawing.Point(155, $script:y)
+    $btnRefresh.Size = New-Object System.Drawing.Size(85, 38)
+    $form.Controls.Add($btnRefresh)
+    $btnRefresh.Add_Click({
+        $oldText = $btnRefresh.Text
+        $btnRefresh.Enabled = $false; $btnRefresh.Text = '…'
+        $lblStatus.Text = 'กำลังโหลดข้อมูลล่าสุดจาก server…'
+        $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
+        $form.Refresh()
+        Sync-FromServer | Out-Null
+        Update-FormState
+        $btnRefresh.Text = $oldText; $btnRefresh.Enabled = $true
+    })
+
     $btnSubmit = New-Object System.Windows.Forms.Button
     $btnSubmit.Text = 'Send to Cloud'
-    $btnSubmit.Location = New-Object System.Drawing.Point(180, $script:y)
-    $btnSubmit.Size = New-Object System.Drawing.Size(245, 38)
+    $btnSubmit.Location = New-Object System.Drawing.Point(250, $script:y)
+    $btnSubmit.Size = New-Object System.Drawing.Size(185, 38)
     $btnSubmit.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
     $btnSubmit.ForeColor = [System.Drawing.Color]::White
     $btnSubmit.FlatStyle = 'Flat'
@@ -471,13 +512,14 @@ function Show-MainWindow {
 
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text = 'Close'
-    $btnClose.Location = New-Object System.Drawing.Point(440, $script:y)
-    $btnClose.Size = New-Object System.Drawing.Size(95, 38)
+    $btnClose.Location = New-Object System.Drawing.Point(450, $script:y)
+    $btnClose.Size = New-Object System.Drawing.Size(85, 38)
     $form.Controls.Add($btnClose)
 
     # --- Populate dropdowns + update UI state based on config validity ---
     function Update-FormState {
         $cbDept.Items.Clear()
+        $cbBranch.Items.Clear()
         $cbAV.Items.Clear()
         $tbEmail.AutoCompleteCustomSource.Clear()
 
@@ -486,6 +528,9 @@ function Show-MainWindow {
         # dropdowns are simply empty and Add/Del are disabled.
         if ($script:Options) {
             foreach ($d in $script:Options.departments) { [void]$cbDept.Items.Add([string]$d) }
+            if ($script:Options.PSObject.Properties['branches'] -and $script:Options.branches) {
+                foreach ($b in $script:Options.branches) { [void]$cbBranch.Items.Add([string]$b) }
+            }
             foreach ($a in $script:Options.antiviruses) { [void]$cbAV.Items.Add([string]$a) }
             if ($script:Options.PSObject.Properties['emails'] -and $script:Options.emails) {
                 foreach ($e in $script:Options.emails) { [void]$tbEmail.AutoCompleteCustomSource.Add([string]$e) }
@@ -496,6 +541,10 @@ function Show-MainWindow {
             $cbDept.SelectedItem = [string]$script:Existing.Department
         } elseif ($cbDept.Items.Count -gt 0) { $cbDept.SelectedIndex = 0 }
 
+        if ($script:Existing -and $script:Existing.Branch -and $cbBranch.Items.Contains([string]$script:Existing.Branch)) {
+            $cbBranch.SelectedItem = [string]$script:Existing.Branch
+        } elseif ($cbBranch.Items.Count -gt 0) { $cbBranch.SelectedIndex = 0 }
+
         if ($script:Existing -and $script:Existing.Antivirus -and $cbAV.Items.Contains([string]$script:Existing.Antivirus)) {
             $cbAV.SelectedItem = [string]$script:Existing.Antivirus
         } elseif ($cbAV.Items.Count -gt 0) { $cbAV.SelectedIndex = 0 }
@@ -503,17 +552,26 @@ function Show-MainWindow {
         # Add / Del go through the server, so they need a valid config and a
         # reachable backend.
         $serverReady = (Test-ConfigValid $script:Config) -and $script:Options
-        $btnSubmit.Enabled  = (Test-ConfigValid $script:Config)
-        $btnAddDept.Enabled = $serverReady
-        $btnRemDept.Enabled = $serverReady
-        $btnAddAV.Enabled   = $serverReady
-        $btnRemAV.Enabled   = $serverReady
+        $btnSubmit.Enabled    = (Test-ConfigValid $script:Config)
+        $btnAddDept.Enabled   = $serverReady
+        $btnRemDept.Enabled   = $serverReady
+        $btnAddBranch.Enabled = $serverReady
+        $btnRemBranch.Enabled = $serverReady
+        $btnAddAV.Enabled     = $serverReady
+        $btnRemAV.Enabled     = $serverReady
 
         if (Test-ConfigValid $script:Config) {
-            $lblStatus.Text = if ($script:Options) { '' }
-                              else { 'ต่อ server ไม่ได้ — ตรวจสอบว่าเครื่องอยู่บน LAN เดียวกับ TrueNAS' }
+            if ($script:Options) {
+                $stamp = (Get-Date).ToString('HH:mm:ss')
+                $lblStatus.Text = "✓ ข้อมูลล่าสุดจาก server เมื่อ $stamp"
+                $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(0, 120, 0)
+            } else {
+                $lblStatus.Text = 'ต่อ server ไม่ได้ — ตรวจสอบว่าเครื่องอยู่บน LAN เดียวกับ TrueNAS'
+                $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+            }
         } else {
             $lblStatus.Text = 'โปรแกรมไม่ได้ build ด้วย config ที่ถูกต้อง — โปรดติดต่อฝ่าย IT'
+            $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
         }
     }
     Update-FormState
@@ -606,20 +664,67 @@ function Show-MainWindow {
         }
     })
 
+    # --- Branch Add/Del (same shape as Dept/AV) -----------------------------
+    $btnAddBranch.Add_Click({
+        if (-not (Test-ConfigValid $script:Config)) { return }
+        $newName = [Microsoft.VisualBasic.Interaction]::InputBox('ใส่ชื่อสาขาใหม่ (เช่น Fac.1, Fac.2):', 'Add Branch', '')
+        if (-not $newName) { return }
+        $name = $newName.Trim()
+        if (-not $name) { return }
+        try {
+            $r = Invoke-WebApp -Method POST -Action 'addBranch' -Body @{ name = $name }
+            if (-not $r.ok) {
+                [System.Windows.Forms.MessageBox]::Show("เพิ่มไม่ได้: $($r.error)", 'Error', 'OK', 'Error') | Out-Null
+                return
+            }
+            Sync-FromServer | Out-Null
+            Update-FormState
+            $match = $cbBranch.Items | Where-Object { $_.ToString().ToLower() -eq $r.name.ToString().ToLower() } | Select-Object -First 1
+            if ($match) { $cbBranch.SelectedItem = $match }
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+        }
+    })
+
+    $btnRemBranch.Add_Click({
+        if (-not (Test-ConfigValid $script:Config)) { return }
+        $sel = [string]$cbBranch.SelectedItem
+        if (-not $sel) { return }
+        $ans = [System.Windows.Forms.MessageBox]::Show(
+            "ลบ '$sel' จาก server?`n(จะหายจากทุกเครื่องที่ดึงรายการนี้)",
+            'ยืนยันการลบ', 'YesNo', 'Question')
+        if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        try {
+            $r = Invoke-WebApp -Method POST -Action 'removeBranch' -Body @{ name = $sel }
+            if (-not $r.ok) {
+                [System.Windows.Forms.MessageBox]::Show("ลบไม่ได้: $($r.error)", 'Error', 'OK', 'Error') | Out-Null
+                return
+            }
+            Sync-FromServer | Out-Null
+            Update-FormState
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+        }
+    })
+
     # Stock checkbox: when ticked, disable the User/Department/Email/Phone
     # /AV fields and submit StockOnly=true so the server keeps the asset
     # unassigned with status=Available.
     $cbStock.Add_CheckedChanged({
         $userMode = -not $cbStock.Checked
+        $serverReady = $userMode -and (Test-ConfigValid $script:Config) -and $script:Options
         $tbUser.Enabled = $userMode
         $cbDept.Enabled = $userMode
-        $btnAddDept.Enabled = $userMode -and (Test-ConfigValid $script:Config) -and $script:Options
-        $btnRemDept.Enabled = $userMode -and (Test-ConfigValid $script:Config) -and $script:Options
+        $btnAddDept.Enabled   = $serverReady
+        $btnRemDept.Enabled   = $serverReady
+        $cbBranch.Enabled = $userMode
+        $btnAddBranch.Enabled = $serverReady
+        $btnRemBranch.Enabled = $serverReady
         $tbEmail.Enabled = $userMode
         $tbPhone.Enabled = $userMode
         $cbAV.Enabled = $userMode
-        $btnAddAV.Enabled = $userMode -and (Test-ConfigValid $script:Config) -and $script:Options
-        $btnRemAV.Enabled = $userMode -and (Test-ConfigValid $script:Config) -and $script:Options
+        $btnAddAV.Enabled = $serverReady
+        $btnRemAV.Enabled = $serverReady
         $dtExpire.Enabled = $userMode
     })
 
@@ -662,6 +767,7 @@ function Show-MainWindow {
             if (-not $stockMode) {
                 $payload['User']         = $tbUser.Text.Trim()
                 $payload['Department']   = [string]$cbDept.SelectedItem
+                $payload['Branch']       = [string]$cbBranch.SelectedItem
                 $payload['Email']        = $tbEmail.Text.Trim()
                 $payload['Phone']        = $tbPhone.Text.Trim()
                 $payload['Antivirus']    = [string]$cbAV.SelectedItem

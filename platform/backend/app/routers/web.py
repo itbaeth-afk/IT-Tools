@@ -1673,15 +1673,31 @@ _ASSET_TEXT_FIELDS = (
 _ASSET_DATE_FIELDS = ("antivirus_expiry", "purchase_date", "warranty_expiry")
 
 
-def _apply_asset_form(asset: Asset, form: dict) -> None:
+def _apply_asset_form(asset: Asset, form: dict) -> str | None:
+    """Apply text/date/employee fields from a posted form.
+
+    Returns a violation message instead of applying changes when the form
+    tries to silently re-assign an already-owned asset to a *different*
+    employee. The caller (edit handler) flashes the message and bails;
+    admin must explicitly /release (back to stock) or /transfer first.
+    Clearing the employee (release intent) is always allowed.
+    """
+    eid_raw = form.get("employee_id")
+    new_eid = int(eid_raw) if eid_raw and str(eid_raw).isdigit() else None
+    if (asset.id is not None
+            and asset.employee_id
+            and new_eid
+            and new_eid != asset.employee_id):
+        return ("อุปกรณ์นี้ผูกกับพนักงานคนอื่นอยู่แล้ว — "
+                "ใช้ปุ่ม ‘ปลด’ หรือ ‘ย้าย’ ก่อนเปลี่ยนผู้ใช้")
+
     for k in _ASSET_TEXT_FIELDS:
         v = form.get(k)
         setattr(asset, k, v.strip() or None if isinstance(v, str) else v)
     for k in _ASSET_DATE_FIELDS:
         setattr(asset, k, parse_date(form.get(k)))
-    # Employee picker is an optional separate field
-    eid = form.get("employee_id")
-    asset.employee_id = int(eid) if eid and str(eid).isdigit() else None
+    asset.employee_id = new_eid
+    return None
 
 
 def _override_renewal_count(asset: Asset, form: dict) -> None:
@@ -1702,7 +1718,7 @@ def _override_renewal_count(asset: Asset, form: dict) -> None:
 async def asset_new_submit(request: Request, db: Session = Depends(get_db)):
     form = dict(await request.form())
     asset = Asset()
-    _apply_asset_form(asset, form)
+    _apply_asset_form(asset, form)  # asset.id is None → guard cannot trigger
     if not asset.status:
         asset.status = AssetStatus.ACTIVE if asset.employee_id else AssetStatus.AVAILABLE
     if not asset.asset_type:
@@ -1725,7 +1741,9 @@ async def asset_edit_submit(asset_id: int, request: Request,
         return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
     before = asset_snapshot(asset)
     form = dict(await request.form())
-    _apply_asset_form(asset, form)
+    violation = _apply_asset_form(asset, form)
+    if violation:
+        return flash(f"/assets/{asset_id}", violation, "warning")
     log_asset_changes(db, asset, before,
                       actor=request.session.get("user", "web"))
     _override_renewal_count(asset, form)

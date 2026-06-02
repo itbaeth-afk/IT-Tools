@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..database import get_db
-from ..models import Antivirus, Asset, AssetStatus, AssetType, Department, Employee
+from ..models import Antivirus, Asset, AssetStatus, AssetType, Branch, Department, Employee
 from ..util import asset_snapshot, log_asset_changes, parse_date, parse_dt, parse_storage
 
 router = APIRouter()
@@ -60,6 +60,7 @@ def _resolve_employee(db: Session, data: dict) -> Employee | None:
         return None
     email = (data.get("Email") or "").strip() or None
     department = (data.get("Department") or "").strip() or None
+    branch = (data.get("Branch") or "").strip() or None
     phone = (data.get("Phone") or "").strip() or None
 
     if email:
@@ -67,6 +68,13 @@ def _resolve_employee(db: Session, data: dict) -> Employee | None:
              .filter(func.lower(Employee.email) == email.lower())
              .first())
         if e:
+            # Backfill branch / department on the matched row when the
+            # collector now has more recent info (e.g. employee moved
+            # sites). Don't overwrite if the collector left it empty.
+            if branch and not e.branch:
+                e.branch = branch
+            if department and not e.department:
+                e.department = department
             return e
 
     q = db.query(Employee).filter(func.lower(Employee.name) == name.lower())
@@ -74,9 +82,12 @@ def _resolve_employee(db: Session, data: dict) -> Employee | None:
         q = q.filter(func.lower(Employee.department) == department.lower())
     e = q.first()
     if e:
+        if branch and not e.branch:
+            e.branch = branch
         return e
 
-    e = Employee(name=name, email=email, department=department, phone=phone)
+    e = Employee(name=name, email=email, department=department,
+                 branch=branch, phone=phone)
     db.add(e)
     db.flush()  # populate e.id
     return e
@@ -103,6 +114,7 @@ def _asset_to_legacy_dict(a: Asset) -> dict:
         "PCName": _fmt(a.pc_name),
         "User":     _fmt(emp.name if emp else ""),
         "Department": _fmt(emp.department if emp else ""),
+        "Branch":   _fmt(emp.branch if emp else ""),
         "Email":    _fmt(emp.email if emp else ""),
         "Phone":    _fmt(emp.phone if emp else ""),
         "Mainboard": _fmt(a.mainboard),
@@ -132,6 +144,7 @@ async def _read_params(request: Request) -> dict:
 
 def _get_options(db: Session) -> dict:
     depts = [d.name for d in db.query(Department).order_by(Department.name).all()]
+    branches = [b.name for b in db.query(Branch).order_by(Branch.name).all()]
     avs = [a.name for a in db.query(Antivirus).order_by(Antivirus.name).all()]
     # The collector autocompletes Email from values we've seen before; pull
     # from Employee.email now that asset rows no longer carry user info.
@@ -142,7 +155,13 @@ def _get_options(db: Session) -> dict:
         .distinct()
         .all()
     ]
-    return {"ok": True, "departments": depts, "antiviruses": avs, "emails": emails}
+    return {
+        "ok": True,
+        "departments": depts,
+        "branches": branches,
+        "antiviruses": avs,
+        "emails": emails,
+    }
 
 
 def _get_asset(db: Session, serial: str | None) -> dict:
@@ -275,8 +294,12 @@ async def exec_endpoint(request: Request, db: Session = Depends(get_db)):
         return _add_option(db, Department, params.get("name"))
     if action == "addAntivirus":
         return _add_option(db, Antivirus, params.get("name"))
+    if action == "addBranch":
+        return _add_option(db, Branch, params.get("name"))
     if action == "removeDepartment":
         return _remove_option(db, Department, params.get("name"))
     if action == "removeAntivirus":
         return _remove_option(db, Antivirus, params.get("name"))
+    if action == "removeBranch":
+        return _remove_option(db, Branch, params.get("name"))
     return {"ok": False, "error": f"Unknown action: {action}"}
