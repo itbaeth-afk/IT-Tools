@@ -8,34 +8,24 @@
 <div class="card">
   <div class="card-body">
     <form method="post" action="/tickets/new" class="row g-3">
-      <div class="col-md-8">
-        <label class="form-label">เรื่อง (สรุปสั้นๆ) *</label>
-        <input class="form-control" name="title" required>
-      </div>
+      {# === ส่วนผู้แจ้ง (F-IT-01) === #}
       <div class="col-md-4">
-        <label class="form-label">หมวด</label>
-        <select class="form-select" name="category">
-          {% for c in TICKET_CATEGORIES %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
+        <label class="form-label" for="t-dept">แผนก / ฝ่าย</label>
+        <select class="form-select" id="t-dept" name="department">
+          <option value="">-- ไม่ระบุ --</option>
+          {% for d in departments %}<option value="{{ d.name }}">{{ d.name }}</option>{% endfor %}
         </select>
       </div>
       <div class="col-md-4">
-        <label class="form-label">ความสำคัญ</label>
-        <select class="form-select" name="priority">
-          {% for p in PRIORITIES %}<option value="{{ p }}" {% if p=='normal' %}selected{% endif %}>{{ p }}</option>{% endfor %}
+        <label class="form-label" for="t-branch">สาขา</label>
+        <select class="form-select" id="t-branch" name="branch">
+          <option value="">-- ไม่ระบุ --</option>
+          {% for b in branches %}<option value="{{ b.name }}">{{ b.name }}</option>{% endfor %}
         </select>
       </div>
       <div class="col-md-4">
-        <label class="form-label">สาขา (Branch)</label>
-        <input class="form-control" name="branch" placeholder="Fac.1 / Fac.2">
-      </div>
-      <div class="col-md-4">
-        <label class="form-label">ด่วน ภายในวันที่</label>
-        <input class="form-control" type="date" name="due_date">
-      </div>
-
-      <div class="col-md-6">
-        <label class="form-label">อุปกรณ์ที่เกี่ยวข้อง</label>
-        <select class="form-select" name="asset_id">
+        <label class="form-label" for="t-asset">อุปกรณ์ที่เกี่ยวข้อง</label>
+        <select class="form-select" id="t-asset" name="asset_id">
           <option value="">-- ไม่ระบุ --</option>
           {% for a in assets %}
           <option value="{{ a.id }}">
@@ -45,23 +35,53 @@
           {% endfor %}
         </select>
       </div>
-      <div class="col-md-6">
-        <label class="form-label">แผนก/ฝ่าย</label>
-        <input class="form-control" name="department">
-      </div>
 
       <div class="col-md-6">
-        <label class="form-label">ชื่อผู้แจ้ง</label>
-        <input class="form-control" name="reporter_name">
+        <label class="form-label" for="t-reporter">ชื่อผู้แจ้ง</label>
+        <input class="form-control" id="t-reporter" name="reporter_name">
       </div>
       <div class="col-md-6">
-        <label class="form-label">ติดต่อผู้แจ้ง</label>
-        <input class="form-control" name="reporter_contact" placeholder="เบอร์ / อีเมล / Telegram">
+        <label class="form-label" for="t-contact">ติดต่อผู้แจ้ง</label>
+        <input class="form-control" id="t-contact" name="reporter_contact" placeholder="เบอร์ / อีเมล / Telegram">
       </div>
 
+      {# === ลักษณะปัญหา (F-IT-01) === #}
+      <div class="col-md-6">
+        <label class="form-label" for="t-cat">ลักษณะปัญหา</label>
+        <select class="form-select" id="t-cat" name="category">
+          {% for c in TICKET_CATEGORIES %}
+          <option value="{{ c }}">
+            {% if c == 'network' %}Internet หรือ Network down
+            {% elif c == 'hardware' %}คอมพิวเตอร์และอุปกรณ์ต่อพ่วง (Hardware)
+            {% elif c == 'software' %}โปรแกรมต่างๆ (Software)
+            {% else %}อื่น ๆ
+            {% endif %}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-3">
+        <label class="form-label" for="t-prio">ความสำคัญ</label>
+        <select class="form-select" id="t-prio" name="priority">
+          {% for p in PRIORITIES %}<option value="{{ p }}" {% if p=='normal' %}selected{% endif %}>{{ p }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="col-md-3">
+        <label class="form-label" for="t-due">ด่วน ภายในวันที่</label>
+        <input class="form-control" id="t-due" type="date" name="due_date">
+      </div>
+
+      {# === รายละเอียด (F-IT-01) === #}
       <div class="col-12">
-        <label class="form-label">รายละเอียดปัญหา</label>
-        <textarea class="form-control" name="description" rows="5" placeholder="อธิบายอาการที่พบ..."></textarea>
+        <label class="form-label" for="t-desc">รายละเอียดปัญหา</label>
+        <textarea class="form-control" id="t-desc" name="description" rows="5"
+                  placeholder="อธิบายอาการที่พบ"></textarea>
+      </div>
+
+      {# Title: optional — auto-fills from description if blank #}
+      <div class="col-12">
+        <label class="form-label" for="t-title">เรื่อง (ถ้าเว้นว่างจะใช้รายละเอียดบรรทัดแรก)</label>
+        <input class="form-control" id="t-title" name="title">
       </div>
 
       <div class="col-12 d-flex gap-2">

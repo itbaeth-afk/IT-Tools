@@ -1297,7 +1297,23 @@ def tickets_list(
 @router.get("/tickets/new", response_class=HTMLResponse)
 def ticket_new_form(request: Request, db: Session = Depends(get_db)):
     assets = db.query(Asset).order_by(Asset.device_code, Asset.pc_name).all()
-    return templates.TemplateResponse("ticket_new.html", ctx(request, db, assets=assets))
+    departments = db.query(Department).order_by(Department.name).all()
+    branches = db.query(Branch).order_by(Branch.name).all()
+    return templates.TemplateResponse(
+        "ticket_new.html",
+        ctx(request, db, assets=assets,
+            departments=departments, branches=branches),
+    )
+
+
+# F-IT-01 Thai labels for the 4 problem categories — used to auto-generate
+# a title when the user leaves the "เรื่อง" field blank.
+_CATEGORY_LABEL = {
+    TicketCategory.NETWORK:  "Internet/Network",
+    TicketCategory.HARDWARE: "Hardware",
+    TicketCategory.SOFTWARE: "Software",
+    TicketCategory.OTHER:    "อื่น ๆ",
+}
 
 
 @router.post("/tickets/new")
@@ -1305,7 +1321,7 @@ def ticket_new_submit(
     request: Request,
     db: Session = Depends(get_db),
     asset_id: int | None = Form(None),
-    title: str = Form(...),
+    title: str = Form(""),
     description: str = Form(""),
     category: str = Form(TicketCategory.OTHER),
     priority: str = Form(Priority.NORMAL),
@@ -1315,10 +1331,19 @@ def ticket_new_submit(
     reporter_contact: str = Form(""),
     department: str = Form(""),
 ):
+    # F-IT-01 doesn't have a "title" field — the system needs one for the
+    # ticket list, so if blank, generate from category + first line of
+    # description. Cap at ~80 chars to fit the list table column.
+    final_title = title.strip()
+    if not final_title:
+        desc_head = description.strip().splitlines()[0] if description.strip() else ""
+        cat_label = _CATEGORY_LABEL.get(category, category)
+        final_title = f"แจ้งปัญหา {cat_label}" if not desc_head else desc_head[:80]
+
     ticket = Ticket(
         code=gen_ticket_code(db, settings.ticket_prefix),
         asset_id=asset_id or None,
-        title=title.strip(),
+        title=final_title,
         description=description.strip() or None,
         category=category,
         priority=priority,

@@ -421,42 +421,50 @@ h3.card-title { font-size: 1rem; }
 /* === Topbar (bell + user menu) =============================================
    Slim strip at the very top of the `.content` area, above any page-header.
    Right-aligned controls: notification bell, then user avatar+name dropdown.
-   On mobile it merges visually with the existing .mobile-topbar.
+   Modeled on the GitHub / Linear / Notion patterns: small circular icon
+   button for the bell, pill with avatar for the user menu.
 */
 .app-header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 0 12px;
-  margin-bottom: 8px;
+  gap: 10px;
+  padding: 10px 0 14px;
+  margin-bottom: 14px;
   border-bottom: 1px solid var(--hairline);
 }
 .app-header-spacer { flex: 1 1 auto; }
-.app-header-item { position: relative; }
+.app-header-item { position: relative; flex-shrink: 0; }
 
-/* --- Bell button --- */
+/* --- Bell button (circular icon) --- */
 .app-bell {
   position: relative;
-  width: 40px; height: 40px;
+  box-sizing: border-box;
+  width: 38px; height: 38px;
+  padding: 0;
   border-radius: 50%;
   border: 1px solid var(--hairline);
   background: var(--surface);
-  color: var(--ink);
-  font-size: 1.1rem;
+  color: var(--muted);
+  font-size: 1.05rem;
+  line-height: 1;
   display: inline-flex; align-items: center; justify-content: center;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
-.app-bell:hover { background: var(--surface-hover); }
+.app-bell:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+  border-color: color-mix(in oklab, var(--state-info-500) 30%, var(--hairline));
+}
 .app-bell:focus-visible {
   outline: 2px solid var(--state-info-500);
   outline-offset: 2px;
 }
 .app-bell-badge {
   position: absolute;
-  top: -2px; right: -2px;
+  top: -4px; right: -4px;
   background: var(--state-danger-700);
-  color: var(--surface);
+  color: #fff;
   font-size: 0.66rem;
   font-weight: 700;
   min-width: 18px; height: 18px;
@@ -543,43 +551,64 @@ h3.card-title { font-size: 1rem; }
   margin-bottom: 8px;
 }
 
-/* --- User menu button --- */
+/* --- User menu button (pill: avatar + name + chev) --- */
 .app-user {
-  display: inline-flex; align-items: center; gap: 10px;
-  padding: 4px 12px 4px 4px;
+  box-sizing: border-box;
+  height: 38px;
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 3px 12px 3px 3px;
   border: 1px solid var(--hairline);
   background: var(--surface);
-  border-radius: 22px;
+  border-radius: 19px;
   cursor: pointer;
   color: var(--ink);
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease;
+  max-width: 280px;
+  overflow: hidden;
 }
-.app-user:hover { background: var(--surface-hover); }
+.app-user:hover {
+  background: var(--surface-hover);
+  border-color: color-mix(in oklab, var(--state-info-500) 30%, var(--hairline));
+}
 .app-user:focus-visible {
   outline: 2px solid var(--state-info-500);
   outline-offset: 2px;
 }
 .app-avatar {
-  width: 32px; height: 32px;
+  flex-shrink: 0;
+  width: 30px; height: 30px;
   border-radius: 50%;
   background: linear-gradient(135deg, var(--state-info-500), var(--accent-sky));
-  color: var(--surface);
-  font-weight: 700;
-  font-size: 0.85rem;
+  color: #fff;
+  font-size: 0.95rem;
+  line-height: 1;
   display: inline-flex; align-items: center; justify-content: center;
-  letter-spacing: -0.02em;
 }
 .app-user-name {
   font-weight: 500;
   font-size: 0.9rem;
-  max-width: 160px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.app-user-chev { font-size: 0.7rem; color: var(--muted); }
+.app-user-chev {
+  font-size: 0.7rem;
+  color: var(--muted);
+  flex-shrink: 0;
+}
 
-@media (max-width: 575.98px) {
+/* Below md: hide the name, just show avatar — same vibe as GitHub mobile */
+@media (max-width: 767.98px) {
   .app-user-name, .app-user-chev { display: none; }
-  .app-user { padding: 2px; border-radius: 50%; }
+  .app-user {
+    width: 38px; height: 38px;
+    padding: 0;
+    border-radius: 50%;
+    justify-content: center;
+  }
+  .app-avatar { width: 30px; height: 30px; }
 }
 
 /* --- User dropdown menu --- */

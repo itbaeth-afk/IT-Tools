@@ -33,12 +33,23 @@ from .models import (
     Employee,
     NotificationKind,
     NotificationOutbox,
+    Priority,
     Ticket,
+    TicketCategory,
     TicketStatus,
-    TicketTopic,
     User,
 )
 from .util import gen_ticket_code
+
+
+# Thai labels for the 4 F-IT-01 categories — used in both the
+# /new buttons and the confirmation message.
+CATEGORY_LABEL = {
+    TicketCategory.NETWORK:  "Internet หรือ Network down",
+    TicketCategory.HARDWARE: "คอมพิวเตอร์และอุปกรณ์ต่อพ่วง",
+    TicketCategory.SOFTWARE: "โปรแกรมต่างๆ (Software)",
+    TicketCategory.OTHER:    "อื่น ๆ",
+}
 
 log = logging.getLogger("telegram_bot")
 
@@ -265,98 +276,126 @@ def handle_status(token, chat_id, message_id=None):
 
 
 # === /new flow ==============================================================
+# F-IT-01-shaped 3-step submission:
+#   1) category — pick one of 4 (Internet / Hardware / Software / Other)
+#   2) asset    — pick from user's registered assets (or "ไม่ระบุ")
+#   3) detail   — type a description (or skip)
+#
+# State is kept in _chat_state per chat_id. The text-message handler
+# picks up the description when state["step"] == "description".
+
 def _start_new_ticket(token, chat_id, message_id=None):
     with SessionLocal() as db:
         emp = _employee_for_chat(db, chat_id)
         if not emp:
             send(token, chat_id, "ยังไม่ได้ลงทะเบียน พิมพ์ /start")
             return
-        topics = (db.query(TicketTopic)
-                  .filter(TicketTopic.is_active.is_(True))
-                  .order_by(TicketTopic.sort_order, TicketTopic.id).all())
-        if not topics:
-            send(token, chat_id, "ยังไม่มีหัวข้อให้เลือก กรุณาติดต่อ IT")
-            return
-        rows = [[{"text": t.name, "callback_data": f"topic:{t.id}"}]
-                for t in topics]
-        rows.append([{"text": "❌ ยกเลิก", "callback_data": "end"}])
-        msg = "เลือก<b>หัวข้อที่ต้องการแจ้งซ่อม</b>:"
-        kb = {"inline_keyboard": rows}
-        (edit(token, chat_id, message_id, msg, reply_markup=kb)
-         if message_id else send(token, chat_id, msg, reply_markup=kb))
+    # Clear any half-finished submission state
+    _chat_state.pop(chat_id, None)
+    rows = [[{"text": CATEGORY_LABEL[c], "callback_data": f"cat:{c}"}]
+            for c in TicketCategory.ALL]
+    rows.append([{"text": "❌ ยกเลิก", "callback_data": "end"}])
+    msg = "เลือก<b>ลักษณะปัญหา</b>:"
+    kb = {"inline_keyboard": rows}
+    (edit(token, chat_id, message_id, msg, reply_markup=kb)
+     if message_id else send(token, chat_id, msg, reply_markup=kb))
 
 
-def _pick_asset(token, chat_id, message_id, topic_id: int):
+def _pick_asset(token, chat_id, message_id, category: str):
+    if category not in TicketCategory.ALL:
+        return
     with SessionLocal() as db:
         emp = _employee_for_chat(db, chat_id)
         if not emp:
-            return
-        topic = db.get(TicketTopic, topic_id)
-        if not topic:
-            edit(token, chat_id, message_id, "หัวข้อนี้ถูกลบไปแล้ว")
             return
         assets = list(emp.assets or [])
-        if not assets:
-            # No registered asset -- create ticket without asset
-            _create_ticket(token, chat_id, message_id, topic.id, None)
-            return
-        rows = [[{"text": _truncate(_asset_label(a), 40),
-                  "callback_data": f"create:{topic.id}:{a.id}"}]
-                for a in assets]
-        rows.append([{"text": "🔧 ไม่ระบุอุปกรณ์",
-                      "callback_data": f"create:{topic.id}:0"}])
-        rows.append([{"text": "❌ ยกเลิก", "callback_data": "end"}])
-        edit(token, chat_id, message_id,
-             f"หัวข้อ: <b>{topic.name}</b>\n\nเลือก<b>อุปกรณ์ที่มีปัญหา</b>:",
-             reply_markup={"inline_keyboard": rows})
+    rows = [[{"text": _truncate(_asset_label(a), 40),
+              "callback_data": f"asset:{category}:{a.id}"}]
+            for a in assets]
+    rows.append([{"text": "🔧 ไม่ระบุอุปกรณ์",
+                  "callback_data": f"asset:{category}:0"}])
+    rows.append([{"text": "❌ ยกเลิก", "callback_data": "end"}])
+    edit(token, chat_id, message_id,
+         f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n\n"
+         f"เลือก<b>อุปกรณ์ที่มีปัญหา</b>:",
+         reply_markup={"inline_keyboard": rows})
 
 
-def _create_ticket(token, chat_id, message_id, topic_id: int, asset_id: int | None):
+def _ask_description(token, chat_id, message_id, category: str, asset_id: int):
+    """Step 3 of /new: ask user to type the problem details. Stash
+    {category, asset_id} in state; the message handler picks up the text
+    reply and calls _create_ticket()."""
+    _chat_state[chat_id] = {
+        "flow": "new_ticket",
+        "step": "description",
+        "category": category,
+        "asset_id": asset_id or 0,
+    }
+    rows = [
+        [{"text": "⏭ ข้าม (ส่งโดยไม่ระบุรายละเอียด)",
+          "callback_data": f"skip_desc:{category}:{asset_id or 0}"}],
+        [{"text": "❌ ยกเลิก", "callback_data": "end"}],
+    ]
+    edit(token, chat_id, message_id,
+         f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n\n"
+         f"<b>พิมพ์รายละเอียดปัญหา</b> ที่พบมาในข้อความถัดไป\n"
+         f"(หรือกด 'ข้าม' ถ้ายังไม่อยากพิมพ์ตอนนี้)",
+         reply_markup={"inline_keyboard": rows})
+
+
+def _create_ticket(token, chat_id, category: str, asset_id: int | None,
+                   description: str | None, message_id: int | None = None):
+    if category not in TicketCategory.ALL:
+        return
     with SessionLocal() as db:
         emp = _employee_for_chat(db, chat_id)
         if not emp:
             return
-        topic = db.get(TicketTopic, topic_id)
-        if not topic:
-            edit(token, chat_id, message_id, "หัวข้อนี้ถูกลบไปแล้ว")
-            return
         asset = db.get(Asset, asset_id) if asset_id else None
+        cat_label = CATEGORY_LABEL[category]
+        desc = (description or "").strip() or None
+        # Title = first line of description or fallback to category label
+        title = (desc.splitlines()[0][:80] if desc
+                 else f"แจ้งปัญหา {cat_label}")
         t = Ticket(
             code=gen_ticket_code(db),
             asset_id=asset.id if asset else None,
             employee_id=emp.id,
-            topic_id=topic.id,
             reporter_name=emp.name,
             reporter_contact=emp.email or emp.phone,
             department=emp.department,
             branch=emp.branch,
-            category=topic.category,
-            priority=topic.priority,
-            title=topic.name,
-            description=topic.description,
+            category=category,
+            priority=Priority.NORMAL,
+            title=title,
+            description=desc,
             status=TicketStatus.STALLED,
         )
         db.add(t)
         db.flush()
-        # Apply round-robin if configured. Either way the ticket is created;
-        # in pool mode it stays STALLED until an admin claims it.
         assigned_to = asn.assign_new_ticket(db, t)
         _enqueue_new_ticket_admin_pings(db, t, assigned_to)
         db.commit()
-        # Refresh so .assignee / .asset relationships are loaded for display
         db.refresh(t)
         msg = (f"✅ <b>ส่งใบงานเรียบร้อย</b>\n\n"
                f"📋 {t.code}\n"
-               f"หัวข้อ: {topic.name}\n")
+               f"ลักษณะปัญหา: {cat_label}\n")
         if asset:
             msg += f"อุปกรณ์: {_asset_label(asset)}\n"
+        if desc:
+            msg += f"รายละเอียด: {_truncate(desc, 80)}\n"
         if assigned_to:
             who = assigned_to.full_name or assigned_to.username
             msg += f"ผู้รับผิดชอบ: <b>{who}</b>\n"
         else:
             msg += "<i>รอแอดมินรับงาน</i>\n"
         msg += "\nจะมีแจ้งเตือนเมื่อสถานะเปลี่ยน"
+    # State cleanup
+    _chat_state.pop(chat_id, None)
+    if message_id:
         edit(token, chat_id, message_id, msg, reply_markup=kb_continue_or_end())
+    else:
+        send(token, chat_id, msg, reply_markup=kb_continue_or_end())
 
 
 def _enqueue_new_ticket_admin_pings(db, ticket: Ticket, assigned_to: User | None):
@@ -435,14 +474,20 @@ def handle_callback(token, chat_id, message_id, data, cb_id):
             edit(token, chat_id, message_id, "\n".join(lines),
                  reply_markup=kb_continue_or_end())
         return
-    if data.startswith("topic:"):
-        _pick_asset(token, chat_id, message_id, int(data.split(":", 1)[1]))
+    # /new flow callbacks: cat:<key> → asset:<key>:<id> → skip_desc:<key>:<id>
+    if data.startswith("cat:"):
+        _pick_asset(token, chat_id, message_id, data.split(":", 1)[1])
         return
-    if data.startswith("create:"):
-        _, topic_id, asset_id = data.split(":")
-        _create_ticket(token, chat_id, message_id,
-                       int(topic_id),
-                       int(asset_id) if asset_id != "0" else None)
+    if data.startswith("asset:"):
+        _, category, asset_id_s = data.split(":", 2)
+        asset_id = int(asset_id_s) if asset_id_s != "0" else None
+        _ask_description(token, chat_id, message_id, category, asset_id or 0)
+        return
+    if data.startswith("skip_desc:"):
+        _, category, asset_id_s = data.split(":", 2)
+        asset_id = int(asset_id_s) if asset_id_s != "0" else None
+        _create_ticket(token, chat_id, category, asset_id,
+                       description=None, message_id=message_id)
         return
     # Unknown
     edit(token, chat_id, message_id, "คำสั่งหมดอายุ พิมพ์ /help")
@@ -528,6 +573,15 @@ def _dispatch(token, update):
             state = _chat_state.get(chat_id, {})
             if state.get("awaiting") == "email":
                 handle_register_email(token, chat_id, text)
+            elif (state.get("flow") == "new_ticket"
+                  and state.get("step") == "description"):
+                # Step 3 of /new: user just typed the problem details.
+                _create_ticket(
+                    token, chat_id,
+                    category=state.get("category"),
+                    asset_id=state.get("asset_id") or None,
+                    description=text,
+                )
             else:
                 send(token, chat_id, "พิมพ์ /help เพื่อดูคำสั่ง")
     elif "callback_query" in update:

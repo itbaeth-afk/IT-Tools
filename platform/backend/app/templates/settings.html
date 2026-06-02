@@ -32,13 +32,6 @@
     </button>
   </li>
   <li class="nav-item">
-    <button class="nav-link {% if active_tab=='topics' %}active{% endif %}"
-            data-bs-toggle="tab" data-bs-target="#tab-topics" type="button">
-      <i class="bi bi-chat-dots"></i> หัวข้อแจ้งซ่อม
-      <span class="badge bg-secondary ms-1">{{ topics|length }}</span>
-    </button>
-  </li>
-  <li class="nav-item">
     <button class="nav-link {% if active_tab=='system' %}active{% endif %}"
             data-bs-toggle="tab" data-bs-target="#tab-system" type="button">
       <i class="bi bi-sliders"></i> ระบบ
