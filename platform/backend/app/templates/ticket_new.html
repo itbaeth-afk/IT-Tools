@@ -7,6 +7,24 @@
 <div class="page-header">
   <h1><i class="bi bi-clipboard-plus"></i> สร้างใบแจ้งปัญหา IT</h1>
   <div class="actions">
+    {# Inline help affordance — non-modal, no JS framework. <details>'s
+       native open/close keeps SR + keyboard semantics correct. #}
+    <details class="help-disclosure">
+      <summary class="btn btn-outline-secondary" aria-label="แสดงคำแนะนำการกรอก">
+        <i class="bi bi-question-circle"></i>
+        <span class="visually-hidden">วิธีใช้</span>
+      </summary>
+      <div class="help-pop shadow-sm" role="note">
+        <h6>วิธีกรอกใบแจ้งปัญหา (F-IT-01)</h6>
+        <ul class="mb-2">
+          <li><strong>ผู้แจ้ง</strong>: พิมพ์ชื่อ / อีเมล / เบอร์ → เลือกจากรายการที่โผล่ → แผนก / สาขา / อุปกรณ์ จะเติมให้</li>
+          <li><strong>ลักษณะปัญหา</strong>: 4 หมวด เลือก 1 — Network / Hardware / Software / อื่น ๆ</li>
+          <li><strong>ความเร่งด่วน</strong>: เลือก “ด่วน” จะต้องระบุวันที่ต้องเสร็จ (SLA)</li>
+          <li><strong>คีย์ลัด</strong>: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> = บันทึก, <kbd>Esc</kbd> = ปิดรายการค้นหา</li>
+        </ul>
+        <small class="text-muted">รายละเอียดเต็มอยู่ในเอกสาร F-IT-01</small>
+      </div>
+    </details>
     <a href="/tickets" class="btn btn-outline-secondary" data-cancel><i class="bi bi-arrow-left"></i> กลับ</a>
   </div>
 </div>
@@ -29,7 +47,7 @@
         <div class="row g-3">
           <div class="col-12">
             <label class="form-label" for="reporter-search">ผู้แจ้ง <span class="text-danger" aria-hidden="true">*</span></label>
-            <div class="position-relative" id="reporter-box">
+            <div class="position-relative typeahead" id="reporter-box">
               <input class="form-control {% if 'reporter_name' in fe %}is-invalid{% endif %}"
                      type="text" id="reporter-search" required
                      value="{{ fv.reporter_name or '' }}"
@@ -37,8 +55,13 @@
                      placeholder="พิมพ์ชื่อ / อีเมล / เบอร์โทร เพื่อค้นหา…"
                      role="combobox" aria-expanded="false"
                      aria-controls="reporter-results" aria-autocomplete="list"
-                     aria-haspopup="listbox"
+                     aria-haspopup="listbox" aria-busy="false"
                      aria-describedby="reporter-help{% if 'reporter_name' in fe %} reporter-err{% endif %}">
+              {# Search-in-flight indicator — visible from input event through fetch
+                 resolution. Position-absolute over the right edge of the input. #}
+              <span class="search-spinner d-none" id="reporter-spinner" aria-hidden="true">
+                <span class="spinner-border spinner-border-sm" role="status"></span>
+              </span>
               <input type="hidden" name="reporter_name" id="reporter-name"
                      value="{{ fv.reporter_name or '' }}">
               <input type="hidden" name="reporter_employee_id" id="reporter-id"
@@ -157,14 +180,20 @@
                    id="t-due" type="date" name="due_date"
                    min="{{ now.strftime('%Y-%m-%d') }}"
                    value="{{ fv.due_date or '' }}"
-                   aria-describedby="{% if 'due_date' in fe %}t-due-err{% endif %}">
+                   {% if 'due_date' in fe %}aria-describedby="t-due-err"{% endif %}>
             {% if 'due_date' in fe %}<div class="invalid-feedback" id="t-due-err">{{ fe.due_date }}</div>{% endif %}
           </div>
         </div>
       </fieldset>
 
       <div class="d-flex flex-wrap gap-2 align-items-center pt-1">
-        <button class="btn btn-primary" type="submit"><i class="bi bi-check2"></i> บันทึกข้อมูล</button>
+        <button class="btn btn-primary" type="submit" name="action" value="save">
+          <i class="bi bi-check2"></i> บันทึกข้อมูล
+        </button>
+        <button class="btn btn-outline-primary" type="submit" name="action" value="save_and_new"
+                title="บันทึก + เปิดฟอร์มเปล่า — เหมาะกับช่วงรับสายต่อเนื่อง">
+          <i class="bi bi-plus-circle"></i> บันทึก + เปิดใบใหม่
+        </button>
         <a href="/tickets" class="btn btn-outline-secondary" data-cancel>ยกเลิก</a>
         <span class="text-muted small ms-auto"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> เพื่อบันทึก</span>
       </div>
@@ -179,6 +208,7 @@
   const idH     = document.getElementById('reporter-id');
   const nameH   = document.getElementById('reporter-name');
   const dd      = document.getElementById('reporter-results');
+  const spinner = document.getElementById('reporter-spinner');
   const dept    = document.getElementById('t-dept');
   const branch  = document.getElementById('t-branch');
   const aSelect = document.getElementById('asset-select');
@@ -201,6 +231,10 @@
   let formDirty = false;
 
   function setExpanded(open) { inp.setAttribute('aria-expanded', open ? 'true' : 'false'); }
+  function setSearching(yes) {
+    spinner.classList.toggle('d-none', !yes);
+    inp.setAttribute('aria-busy', yes ? 'true' : 'false');
+  }
   function closeDropdown() {
     dd.classList.remove('show'); dd.style.display = 'none';
     setExpanded(false); highlighted = -1;
@@ -229,11 +263,12 @@
   }
 
   async function runSearch(q) {
-    if (q === lastQuery) return;
+    if (q === lastQuery) { setSearching(false); return; }
     lastQuery = q;
+    setSearching(true);
     try {
       const r = await fetch('/api/employees/search?q=' + encodeURIComponent(q));
-      if (!r.ok) return;
+      if (!r.ok) { setSearching(false); return; }
       const list = await r.json();
       currentList = list;
       if (!list.length) {
@@ -260,10 +295,12 @@
       }
       openDropdown();
       setHighlight(list.length ? 0 : -1);
-    } catch (_) { /* ignore */ }
+      setSearching(false);
+    } catch (_) { setSearching(false); }
   }
   function debouncedSearch(q) {
     clearTimeout(timer);
+    setSearching(true);
     timer = setTimeout(() => runSearch(q), 180);
   }
 

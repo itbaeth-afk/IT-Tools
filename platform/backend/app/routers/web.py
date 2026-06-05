@@ -1387,6 +1387,7 @@ def ticket_new_submit(
     reporter_name: str = Form(""),
     reporter_employee_id: str = Form(""),
     department: str = Form(""),
+    action: str = Form("save"),  # "save" | "save_and_new"
 ):
     # Server-side validation — defence-in-depth. Client-side `required` +
     # `minlength` catches typical usage, but requests crafted without them
@@ -1461,6 +1462,13 @@ def ticket_new_submit(
                          note=f"Ticket created via dashboard ({ticket.code})")
     assignment.assign_new_ticket(db, ticket)   # apply intake policy
     db.commit()
+    # "บันทึก + เปิดใบใหม่" path — bursty intake (admin filing 5 calls
+    # back-to-back) gets to skip the detail page + back-button bounce.
+    if action == "save_and_new":
+        return RedirectResponse(
+            f"/tickets/new?msg=บันทึก {ticket.code} เรียบร้อย พร้อมรับใบใหม่&kind=success",
+            status_code=303,
+        )
     return RedirectResponse(f"/tickets/{ticket.id}?msg=สร้างใบงานเรียบร้อย&kind=success",
                             status_code=303)
 

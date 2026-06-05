@@ -800,9 +800,9 @@ h3.card-title { font-size: 1rem; }
 }
 /* Subtle per-section accent — communicates section meaning without adding
    a text badge. Three colours: identity / issue / urgency. */
-.form-section[data-section="reporter"] > legend::before { background: var(--accent-sky,    #38bdf8); }
-.form-section[data-section="problem"]  > legend::before { background: var(--state-stalled, #f59e0b); }
-.form-section[data-section="urgency"]  > legend::before { background: var(--state-danger,  #ef4444); }
+.form-section[data-section="reporter"] > legend::before { background: var(--accent-sky); }
+.form-section[data-section="problem"]  > legend::before { background: var(--state-stalled-500); }
+.form-section[data-section="urgency"]  > legend::before { background: var(--state-danger-500); }
 
 /* Inline form helper text — for the "บรรทัดแรกจะใช้เป็นชื่อใบงาน"-style
    captions that should not be placeholders. Smaller + muted. */
@@ -821,7 +821,7 @@ h3.card-title { font-size: 1rem; }
   width: 100%;
   margin-top: 0.25rem;
   font-size: 0.8125rem;
-  color: var(--state-danger, #ef4444);
+  color: var(--state-danger-500);
 }
 .was-validated .form-control:invalid ~ .invalid-feedback,
 .was-validated .form-select:invalid ~ .invalid-feedback,
@@ -834,6 +834,69 @@ h3.card-title { font-size: 1rem; }
 .dropdown-menu .dropdown-item[aria-selected="true"] {
   background-color: var(--surface-hover, #f8fafc);
   color: var(--ink);
+}
+
+/* Search-in-flight spinner — overlays the right edge of the typeahead input
+   so the admin sees that the 180ms debounce + fetch is in progress. */
+.typeahead { position: relative; }
+.typeahead .search-spinner {
+  position: absolute;
+  right: 0.75rem;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--muted);
+}
+.typeahead .search-spinner .spinner-border {
+  width: 1rem;
+  height: 1rem;
+  border-width: 0.15em;
+}
+
+/* Help disclosure (?) — non-modal popover via native <details>.
+   Toggles cleanly via the [open] attribute the browser sets. */
+.help-disclosure { position: relative; display: inline-block; }
+.help-disclosure > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.help-disclosure > summary::-webkit-details-marker,
+.help-disclosure > summary::marker { display: none; content: ""; }
+.help-disclosure > .help-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.5rem);
+  z-index: 50;
+  background: var(--surface, #fff);
+  border: 1px solid var(--hairline, #e2e8f0);
+  border-radius: var(--radius-md, 8px);
+  padding: 1rem 1.1rem;
+  width: 380px;
+  max-width: 90vw;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+.help-disclosure > .help-pop h6 {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.help-disclosure > .help-pop ul {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.875rem;
+  color: var(--body-text);
+}
+.help-disclosure > .help-pop ul li + li { margin-top: 0.35rem; }
+.help-disclosure > .help-pop kbd {
+  background: var(--surface-hover, #f1f5f9);
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  padding: 1px 5px;
+  font-size: 0.75rem;
+}
+@media (max-width: 576px) {
+  .help-disclosure > .help-pop { right: -8px; width: 92vw; }
 }
 
 .first-run-list {
