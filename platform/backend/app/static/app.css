@@ -793,7 +793,7 @@ h3.card-title { font-size: 1rem; }
   display: inline-block;
   width: 3px;
   height: 0.9em;
-  background: var(--accent-sky, #38bdf8);
+  background: var(--accent-sky);
   border-radius: 2px;
   margin-right: 0.55rem;
   vertical-align: -0.075em;

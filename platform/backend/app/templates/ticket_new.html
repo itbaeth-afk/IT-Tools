@@ -265,7 +265,7 @@
   async function runSearch(q) {
     if (q === lastQuery) { setSearching(false); return; }
     lastQuery = q;
-    setSearching(true);
+    if (q) setSearching(true);  // skip spinner for empty/alpha-list fetch
     try {
       const r = await fetch('/api/employees/search?q=' + encodeURIComponent(q));
       if (!r.ok) { setSearching(false); return; }
@@ -300,7 +300,9 @@
   }
   function debouncedSearch(q) {
     clearTimeout(timer);
-    setSearching(true);
+    // Empty queries are served from index in <10ms — no need to flash the
+    // spinner during debounce. Real searches (LIKE %q%) still get the tick.
+    if (q) setSearching(true);
     timer = setTimeout(() => runSearch(q), 180);
   }
 
@@ -472,6 +474,34 @@
       else formDirty = false;
     });
   });
+
+  // Help popover (<details>) close on Esc + click-outside, to match the
+  // typeahead dropdown's dismissal semantics. <details> doesn't natively
+  // close on Esc, and click-outside isn't built-in either.
+  const helpDisclosures = document.querySelectorAll('.help-disclosure');
+  function closeOpenHelp() {
+    helpDisclosures.forEach(d => d.removeAttribute('open'));
+  }
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      const anyOpen = Array.from(helpDisclosures).some(d => d.hasAttribute('open'));
+      if (anyOpen) { closeOpenHelp(); e.stopPropagation(); }
+    }
+  });
+  document.addEventListener('click', e => {
+    helpDisclosures.forEach(d => {
+      if (d.hasAttribute('open') && !d.contains(e.target)) d.removeAttribute('open');
+    });
+  });
+
+  // After "บันทึก + เปิดใบใหม่" redirect, focus the reporter input so the
+  // admin can type the next caller's name without reaching for the mouse.
+  // Match on the success-msg suffix (not the prefix) so unrelated flashes
+  // don't yank focus.
+  const params = new URLSearchParams(window.location.search);
+  if ((params.get('msg') || '').includes('พร้อมรับใบใหม่')) {
+    setTimeout(() => inp.focus(), 0);
+  }
 })();
 </script>
 {% endblock %}
