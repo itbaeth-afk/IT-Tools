@@ -2162,6 +2162,151 @@ def employees_delete(eid: int, db: Session = Depends(get_db)):
     return flash(_EMP_FLASH_URL, msg)
 
 
+# === Employee bulk import (Settings → ทีมงาน) =============================
+# Header aliases — admin downloads template with English headers but imports
+# spreadsheets from HR that often use Thai. Accept both, case-insensitive.
+_EMP_IMPORT_HEADERS = {
+    "name":       ("name", "ชื่อ", "ชื่อ-นามสกุล", "ชื่อพนักงาน"),
+    "email":      ("email", "อีเมล", "e-mail"),
+    "department": ("department", "แผนก", "แผนก/ฝ่าย", "ฝ่าย"),
+    "branch":     ("branch", "สาขา", "site"),
+    "phone":      ("phone", "เบอร์", "เบอร์โทร", "โทร", "telephone"),
+}
+
+
+def _resolve_header(cell_value: str) -> str | None:
+    """Match a header cell to a canonical field name (or None if unknown)."""
+    if not cell_value:
+        return None
+    norm = str(cell_value).strip().lower()
+    for canonical, aliases in _EMP_IMPORT_HEADERS.items():
+        if norm in aliases:
+            return canonical
+    return None
+
+
+@router.get("/employees/import/template.xlsx")
+def employees_import_template():
+    """Download an empty xlsx template with the expected column headers +
+    one example row so HR sees the format at a glance."""
+    from io import BytesIO
+    from openpyxl import Workbook
+    from fastapi.responses import StreamingResponse
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Employees"
+    ws.append(["name", "email", "department", "branch", "phone"])
+    ws.append(["นายตัวอย่าง ใจดี", "example@bitsoft.app", "IT", "Fac.1", "081-234-5678"])
+    # Reasonable column widths so admin can read what they pasted in
+    for col, width in zip("ABCDE", (28, 32, 18, 14, 18)):
+        ws.column_dimensions[col].width = width
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition":
+                 'attachment; filename="employees_template.xlsx"'},
+    )
+
+
+@router.post("/employees/import")
+async def employees_import(request: Request, db: Session = Depends(get_db)):
+    """Bulk import / upsert from xlsx.
+
+    Match by email (case-insensitive) — existing rows get **backfilled**
+    (we never overwrite a non-empty value with a different one, so HR
+    typos can't trash data already in the system). New rows are inserted.
+    Returns a flash with a per-row summary.
+    """
+    from openpyxl import load_workbook
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "file"):
+        return flash(_EMP_FLASH_URL, "ไม่ได้แนบไฟล์", "danger")
+    try:
+        wb = load_workbook(upload.file, read_only=True, data_only=True)
+    except Exception as e:
+        return flash(_EMP_FLASH_URL, f"อ่านไฟล์ไม่ได้: {e}", "danger")
+    ws = wb.active
+
+    # Header row → column index mapping. Tolerate extra cols (ignored).
+    rows = ws.iter_rows(values_only=True)
+    try:
+        header_row = next(rows)
+    except StopIteration:
+        return flash(_EMP_FLASH_URL, "ไฟล์ว่างเปล่า", "danger")
+    col_map: dict[str, int] = {}
+    for idx, h in enumerate(header_row):
+        canon = _resolve_header(h)
+        if canon:
+            col_map[canon] = idx
+    if "name" not in col_map:
+        return flash(_EMP_FLASH_URL,
+                     "ไม่พบคอลัมน์ 'name' — ดาวน์โหลด template ก่อน", "danger")
+
+    def cell(row, key):
+        idx = col_map.get(key)
+        if idx is None or idx >= len(row):
+            return ""
+        v = row[idx]
+        return str(v).strip() if v is not None else ""
+
+    created = 0
+    updated = 0
+    skipped: list[str] = []  # row 2 starts here (header was row 1)
+    for line_no, row in enumerate(rows, start=2):
+        if row is None or all(v in (None, "") for v in row):
+            continue  # blank line — silently skip
+        name = cell(row, "name")
+        if not name:
+            skipped.append(f"แถว {line_no}: ไม่มีชื่อ")
+            continue
+        email = cell(row, "email") or None
+        dept  = cell(row, "department") or None
+        branch = cell(row, "branch") or None
+        phone = cell(row, "phone") or None
+
+        existing = None
+        if email:
+            existing = (db.query(Employee)
+                        .filter(func.lower(Employee.email) == email.lower())
+                        .first())
+        if existing:
+            # Backfill missing fields only; never overwrite non-empty data
+            changed = False
+            if name and existing.name != name:
+                # Update name even if non-empty — HR's spreadsheet is the
+                # source of truth for the legal name spelling
+                existing.name = name; changed = True
+            for attr, val in (("department", dept), ("branch", branch),
+                              ("phone", phone)):
+                if val and not getattr(existing, attr):
+                    setattr(existing, attr, val); changed = True
+            if changed:
+                updated += 1
+            else:
+                skipped.append(f"แถว {line_no}: '{name}' มีอยู่แล้ว ไม่มีอะไรเปลี่ยน")
+        else:
+            db.add(Employee(name=name, email=email, department=dept,
+                            branch=branch, phone=phone, is_active=True))
+            created += 1
+    db.commit()
+
+    parts = [f"นำเข้าเสร็จ: เพิ่ม {created} · อัปเดต {updated}"]
+    if skipped:
+        parts.append(f"ข้าม {len(skipped)}")
+        # Cap detail at 5 lines to keep the flash readable
+        for s in skipped[:5]:
+            parts.append("· " + s)
+        if len(skipped) > 5:
+            parts.append(f"… และอีก {len(skipped) - 5} แถว")
+    return flash(_EMP_FLASH_URL, " — ".join(parts),
+                 "success" if (created or updated) else "warning")
+
+
 # === Department + Branch admin (Settings → ตัวเลือก) =======================
 _OPTIONS_FLASH_URL = "/settings?tab=options"
 

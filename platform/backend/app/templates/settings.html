@@ -210,9 +210,52 @@
   {# ===== 3. พนักงาน (Employees) — single source of truth ===== #}
   <div class="tab-pane fade {% if active_tab=='employees' %}show active{% endif %}" id="tab-employees" role="tabpanel">
     <div class="d-flex justify-content-end mb-3 flex-wrap gap-2">
+      <a class="btn btn-outline-secondary" href="/employees/import/template.xlsx"
+         title="ดาวน์โหลดไฟล์ตัวอย่าง 5 คอลัมน์: name / email / department / branch / phone">
+        <i class="bi bi-download"></i> ดาวน์โหลด template
+      </a>
+      <button class="btn btn-outline-primary" data-bs-toggle="modal" data-bs-target="#importEmpModal">
+        <i class="bi bi-file-earmark-excel"></i> นำเข้าจาก Excel
+      </button>
       <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newEmpModal">
         <i class="bi bi-person-plus"></i> เพิ่มพนักงาน
       </button>
+    </div>
+
+    {# Import modal — POST multipart/form-data to /employees/import #}
+    <div class="modal fade" id="importEmpModal" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+          <form method="post" action="/employees/import" enctype="multipart/form-data">
+            <div class="modal-header">
+              <h5 class="modal-title"><i class="bi bi-file-earmark-excel"></i> นำเข้าพนักงานจาก Excel</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+            </div>
+            <div class="modal-body">
+              <div class="mb-3">
+                <label class="form-label" for="emp-import-file">เลือกไฟล์ .xlsx</label>
+                <input class="form-control" type="file" name="file" id="emp-import-file"
+                       accept=".xlsx" required>
+                <small class="form-text text-muted d-block mt-2">
+                  คอลัมน์: <code>name</code> (จำเป็น), <code>email</code>, <code>department</code>,
+                  <code>branch</code>, <code>phone</code> — รับชื่อหัวคอลัมน์ภาษาไทย (ชื่อ, อีเมล, แผนก…)
+                  ได้เช่นกัน
+                </small>
+                <small class="form-text text-muted d-block mt-2">
+                  <i class="bi bi-info-circle"></i> ถ้าอีเมลซ้ำกับที่มีอยู่ ระบบจะ <strong>เติมข้อมูล</strong>
+                  ที่ยังว่าง (ไม่ทับข้อมูลเดิม) — กันพิมพ์ผิดจาก HR
+                </small>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+              <button type="submit" class="btn btn-primary">
+                <i class="bi bi-cloud-upload"></i> เริ่มนำเข้า
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
     </div>
     <div class="table-wrap">
       <div class="table-responsive">
