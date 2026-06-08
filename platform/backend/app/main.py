@@ -35,7 +35,7 @@ from .models import (
     User,
     UserRole,
 )
-from .routers import legacy, web
+from .routers import auth_api, legacy, web
 
 # Defaults seeded on first boot. Each list has its own Setting flag
 # (`*_seeded`) so a user's later deletions stick -- we never re-seed.
@@ -357,5 +357,6 @@ def robots():
     return "User-agent: *\nDisallow: /\n"
 
 
+app.include_router(auth_api.router)
 app.include_router(legacy.router)
 app.include_router(web.router)

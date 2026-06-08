@@ -477,6 +477,33 @@ class NotificationOutbox(Base):
     last_error = Column(Text)
 
 
+class ApiToken(Base):
+    """Long-lived Bearer token tied to a User row.
+
+    Phase B: the PowerShell `.exe` collector logs in with username+password
+    once, receives a token, caches it in `%LOCALAPPDATA%`, and sends it as
+    `Authorization: Bearer <token>` on every subsequent /exec call. When
+    IT leaves the company → User.is_active=False → their cached token
+    stops working (via the active-user check in the middleware).
+
+    Only the sha256 hash is stored — leaking the DB doesn't leak live
+    tokens. `label` is a human-readable marker (hostname, USB stick id)
+    so admin can revoke a specific device from the staff page later.
+    """
+    __tablename__ = "api_tokens"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    token_hash = Column(String(128), unique=True, nullable=False, index=True)
+    label = Column(String(120))                  # hostname / device tag
+    last_used_at = Column(DateTime)
+    last_used_ip = Column(String(45))
+    expires_at = Column(DateTime, index=True)    # NULL = never expires
+    revoked_at = Column(DateTime)                # set when user logs out / admin revokes
+    created_at = Column(DateTime, server_default=func.now())
+
+    user = relationship("User")
+
+
 # --- Web/portable-exe authentication ---------------------------------------
 class UserRole:
     SUPERVISOR = "supervisor"   # หัวหน้า — can reassign work to anyone

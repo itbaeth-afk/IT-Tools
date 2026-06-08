@@ -178,7 +178,7 @@ def _get_asset(db: Session, serial: str | None) -> dict:
     return {"ok": True, "asset": _asset_to_legacy_dict(a)}
 
 
-def _submit(db: Session, data) -> dict:
+def _submit(db: Session, data, actor: str = "collector") -> dict:
     if not isinstance(data, dict) or not data.get("SerialNumber"):
         return {"ok": False, "error": "Missing SerialNumber"}
     serial = str(data["SerialNumber"])
@@ -241,7 +241,10 @@ def _submit(db: Session, data) -> dict:
     # Append AssetHistory rows for noteworthy changes (assignment, AV
     # renewal, status). actor is "collector" because this path is the
     # PowerShell .exe writing in.
-    log_asset_changes(db, a, before, actor="collector")
+    # `actor` is "legacy" when /exec was authed via the static API token,
+    # or the User.username when a Bearer token was used. Lets `AssetHistory`
+    # show who pushed the row in.
+    log_asset_changes(db, a, before, actor=actor or "collector")
 
     db.commit()
     return {"ok": True, "action": "inserted" if is_new else "updated"}
@@ -281,9 +284,36 @@ def _remove_option(db: Session, model, name: str | None) -> dict:
 
 @router.api_route("/exec", methods=["GET", "POST"])
 async def exec_endpoint(request: Request, db: Session = Depends(get_db)):
+    """Auth precedence:
+       1. Authorization: Bearer <token>   (Phase B — per-user, ties to User row)
+       2. ?token=<legacy_api_token>       (Phase A — static shared secret, deprecated)
+
+    During the migration window both work. Once every .exe in the field
+    has been rebuilt with login, the legacy path can be retired by
+    setting `api_token=""` in config.
+    """
+    from .auth_api import resolve_bearer
     params = await _read_params(request)
-    if params.get("token") != settings.api_token:
+
+    # Try Bearer first
+    auth_header = request.headers.get("authorization", "")
+    bearer_user = None
+    if auth_header.lower().startswith("bearer "):
+        raw = auth_header[7:].strip()
+        bearer_user = resolve_bearer(db, raw)
+
+    legacy_token_ok = (
+        params.get("token") and params["token"] == settings.api_token
+    )
+
+    if not bearer_user and not legacy_token_ok:
         return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=200)
+
+    # Audit attribution: prefer the actual logged-in user when Bearer was used,
+    # else "legacy" so the /exec submit logs distinguish the two paths.
+    request.state.exec_actor = (
+        bearer_user.username if bearer_user else "legacy"
+    )
 
     action = params.get("action")
     if action == "ping":
@@ -293,7 +323,8 @@ async def exec_endpoint(request: Request, db: Session = Depends(get_db)):
     if action == "getAsset":
         return _get_asset(db, params.get("serial"))
     if action == "submit":
-        return _submit(db, params.get("data"))
+        return _submit(db, params.get("data"),
+                       actor=getattr(request.state, "exec_actor", "collector"))
     if action == "addDepartment":
         return _add_option(db, Department, params.get("name"))
     if action == "addAntivirus":

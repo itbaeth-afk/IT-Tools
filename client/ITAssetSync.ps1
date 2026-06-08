@@ -175,6 +175,145 @@ function Get-SystemInfo {
     }
 }
 
+# === Phase B: Bearer token cache + login ====================================
+# Cache the per-user Bearer token at %LOCALAPPDATA%\ITAssetSync\session.json
+# so IT doesn't re-type credentials every time the USB stick is plugged in.
+function Get-SessionPath {
+    $dir = Join-Path $env:LOCALAPPDATA 'ITAssetSync'
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    return (Join-Path $dir 'session.json')
+}
+
+function Read-Session {
+    $p = Get-SessionPath
+    if (-not (Test-Path $p)) { return $null }
+    try {
+        $s = Get-Content $p -Raw | ConvertFrom-Json
+        if (-not $s.token) { return $null }
+        if ($s.expires_at) {
+            try {
+                $exp = [datetime]::Parse($s.expires_at)
+                if ((Get-Date).ToUniversalTime() -ge $exp) { return $null }
+            } catch {}
+        }
+        return $s
+    } catch { return $null }
+}
+
+function Write-Session { param($Session) Get-SessionPath | Out-Null
+    ($Session | ConvertTo-Json -Compress) | Set-Content -Path (Get-SessionPath) -Encoding UTF8
+}
+
+function Clear-Session {
+    $p = Get-SessionPath
+    if (Test-Path $p) { Remove-Item $p -Force -ErrorAction SilentlyContinue }
+    $script:Session = $null
+}
+
+# Derive the auth-API base URL from the configured webAppUrl. The Apps-Script
+# era used `webAppUrl = .../exec`; the FastAPI era uses the same path. Strip
+# `/exec` to get the server root.
+function Get-AuthBase {
+    $url = $script:Config.webAppUrl
+    if (-not $url) { return '' }
+    return ($url -replace '/exec/?$', '')
+}
+
+function Show-LoginDialog {
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'IT Asset Sync — เข้าสู่ระบบ'
+    $form.Size = New-Object System.Drawing.Size(380, 230)
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false; $form.MinimizeBox = $false
+    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+
+    $lbl1 = New-Object System.Windows.Forms.Label
+    $lbl1.Text = 'Username'
+    $lbl1.Location = New-Object System.Drawing.Point(20, 25)
+    $lbl1.Size = New-Object System.Drawing.Size(80, 20)
+    $form.Controls.Add($lbl1)
+    $tbUser = New-Object System.Windows.Forms.TextBox
+    $tbUser.Location = New-Object System.Drawing.Point(110, 22)
+    $tbUser.Size = New-Object System.Drawing.Size(230, 22)
+    $form.Controls.Add($tbUser)
+
+    $lbl2 = New-Object System.Windows.Forms.Label
+    $lbl2.Text = 'Password'
+    $lbl2.Location = New-Object System.Drawing.Point(20, 55)
+    $lbl2.Size = New-Object System.Drawing.Size(80, 20)
+    $form.Controls.Add($lbl2)
+    $tbPass = New-Object System.Windows.Forms.TextBox
+    $tbPass.UseSystemPasswordChar = $true
+    $tbPass.Location = New-Object System.Drawing.Point(110, 52)
+    $tbPass.Size = New-Object System.Drawing.Size(230, 22)
+    $form.Controls.Add($tbPass)
+
+    $lblStatus = New-Object System.Windows.Forms.Label
+    $lblStatus.Location = New-Object System.Drawing.Point(20, 85)
+    $lblStatus.Size = New-Object System.Drawing.Size(320, 40)
+    $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+    $form.Controls.Add($lblStatus)
+
+    $btnLogin = New-Object System.Windows.Forms.Button
+    $btnLogin.Text = 'เข้าสู่ระบบ'
+    $btnLogin.Location = New-Object System.Drawing.Point(110, 140)
+    $btnLogin.Size = New-Object System.Drawing.Size(110, 32)
+    $btnLogin.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
+    $btnLogin.ForeColor = [System.Drawing.Color]::White
+    $btnLogin.FlatStyle = 'Flat'
+    $form.Controls.Add($btnLogin)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = 'ยกเลิก'
+    $btnCancel.Location = New-Object System.Drawing.Point(230, 140)
+    $btnCancel.Size = New-Object System.Drawing.Size(110, 32)
+    $form.Controls.Add($btnCancel)
+    $btnCancel.Add_Click({ $form.DialogResult = 'Cancel'; $form.Close() })
+
+    $btnLogin.Add_Click({
+        $lblStatus.Text = 'กำลังเข้าสู่ระบบ...'
+        $form.Refresh()
+        $authBase = Get-AuthBase
+        if (-not $authBase) { $lblStatus.Text = 'config ไม่ถูกต้อง'; return }
+        try {
+            $body = @{ username = $tbUser.Text.Trim(); password = $tbPass.Text;
+                       label = $env:COMPUTERNAME } | ConvertTo-Json -Compress
+            $r = Invoke-RestMethod -Uri "$authBase/api/auth/login" -Method Post `
+                -Body $body -ContentType 'application/json' -TimeoutSec 30 -UseBasicParsing
+            if ($r.token) {
+                $script:Session = $r
+                Write-Session $r
+                $form.DialogResult = 'OK'; $form.Close()
+            } else {
+                $lblStatus.Text = 'การเข้าสู่ระบบล้มเหลว'
+            }
+        } catch {
+            $msg = $_.Exception.Message
+            if ($_.Exception.Response) {
+                try {
+                    $stream = $_.Exception.Response.GetResponseStream()
+                    $reader = New-Object System.IO.StreamReader($stream)
+                    $body = $reader.ReadToEnd()
+                    if ($body -match '"error":\s*"([^"]+)"') { $msg = $matches[1] }
+                } catch {}
+            }
+            $lblStatus.Text = 'ผิดพลาด: ' + $msg
+        }
+    })
+
+    return ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)
+}
+
+# Ensure a valid Bearer is available — try cache first, fall back to dialog.
+# Returns $true if logged in, $false if user cancelled.
+function Ensure-LoggedIn {
+    if ($script:Session -and $script:Session.token) { return $true }
+    $cached = Read-Session
+    if ($cached) { $script:Session = $cached; return $true }
+    return (Show-LoginDialog)
+}
+
 # === Web App client ==========================================================
 function Invoke-WebApp {
     param(
@@ -183,13 +322,28 @@ function Invoke-WebApp {
         [ValidateSet('GET','POST')] [string]$Method = 'GET'
     )
 
+    # Build the Authorization header from the cached Bearer token (Phase B).
+    # If no token (first run, cache cleared, etc.) the server falls back to
+    # the legacy ?token= query path so old builds still work during rollout.
+    $headers = @{}
+    if ($script:Session -and $script:Session.token) {
+        $headers['Authorization'] = 'Bearer ' + $script:Session.token
+    }
+
     if ($Method -eq 'POST') {
         $payload = @{ token = $script:Config.token; action = $Action }
         foreach ($k in $Body.Keys) { $payload[$k] = $Body[$k] }
         $json = $payload | ConvertTo-Json -Depth 10 -Compress
-        return Invoke-RestMethod -Uri $script:Config.webAppUrl -Method Post `
-            -Body $json -ContentType 'application/json' `
-            -MaximumRedirection 10 -UseBasicParsing -TimeoutSec 30
+        try {
+            return Invoke-RestMethod -Uri $script:Config.webAppUrl -Method Post `
+                -Body $json -ContentType 'application/json' -Headers $headers `
+                -MaximumRedirection 10 -UseBasicParsing -TimeoutSec 30
+        } catch {
+            # On 401 the cached Bearer has expired or was revoked — clear it
+            # so the next launch re-prompts. The current call still bubbles up.
+            if ($_.Exception.Response.StatusCode.value__ -eq 401) { Clear-Session }
+            throw
+        }
     }
 
     $qs = New-Object System.Text.StringBuilder
@@ -198,8 +352,13 @@ function Invoke-WebApp {
     foreach ($k in $Body.Keys) {
         [void]$qs.Append('&').Append($k).Append('=').Append([uri]::EscapeDataString([string]$Body[$k]))
     }
-    return Invoke-RestMethod -Uri ($script:Config.webAppUrl + $qs.ToString()) `
-        -Method Get -MaximumRedirection 10 -UseBasicParsing -TimeoutSec 30
+    try {
+        return Invoke-RestMethod -Uri ($script:Config.webAppUrl + $qs.ToString()) `
+            -Method Get -Headers $headers -MaximumRedirection 10 -UseBasicParsing -TimeoutSec 30
+    } catch {
+        if ($_.Exception.Response.StatusCode.value__ -eq 401) { Clear-Session }
+        throw
+    }
 }
 
 # === Settings dialog ========================================================
@@ -1412,6 +1571,12 @@ function Show-RestartPrompt {
 if (-not $env:ITASSET_LIBRARY_MODE) {
     try {
         $script:Config = Read-Config
+        $script:Session = $null
+        # Phase B: prompt for login before showing the main window, unless a
+        # valid cached token already exists. If user cancels, fall through
+        # to the main window with no Bearer — Invoke-WebApp will use legacy
+        # ?token= auth and the user keeps the (deprecated) workflow.
+        if (Test-ConfigValid $script:Config) { Ensure-LoggedIn | Out-Null }
         Show-MainWindow (Get-SystemInfo)
     } catch {
         [System.Windows.Forms.MessageBox]::Show("Fatal error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
