@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 from collections import OrderedDict
+import urllib.parse
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterable
@@ -1220,6 +1221,28 @@ def onboarding_dismiss(db: Session = Depends(get_db)):
 
 
 # --- tickets ---------------------------------------------------------------
+# Status labels for chip readouts + URL fragments. Hardcoded to the 3-status
+# enum because the page does its own status-meta dance ("open" group).
+_STATUS_CHIP_LABEL = {
+    "open":    "เปิดอยู่",
+    "stalled": "งานค้าง",
+    "working": "กำลังทำ",
+    "done":    "เสร็จแล้ว",
+}
+
+
+def _build_chip_remove_url(filters: dict, omit: str) -> str:
+    """URL with one filter removed. If all filters gone, force ?show=all so
+    the smart default doesn't silently re-apply status=open."""
+    keep = {k: v for k, v in filters.items()
+            if v not in (None, "") and k != omit}
+    if not keep:
+        return "/tickets?show=all"
+    return "/tickets?" + "&".join(
+        f"{k}={urllib.parse.quote(str(v))}" for k, v in keep.items()
+    )
+
+
 @router.get("/tickets", response_class=HTMLResponse)
 def tickets_list(
     request: Request,
@@ -1232,9 +1255,21 @@ def tickets_list(
     q: str | None = None,
     overdue: str | None = None,    # '1' = due_date < today + status open
     asset_id: int | None = None,
+    show: str | None = None,       # 'all' = bypass smart default
     page: int = 1,
 ):
     today = date.today()
+
+    # Smart default — `/tickets` with no params loads the admin's triage
+    # queue (open tickets) instead of "all 50 ever, including done". Click
+    # the "ทั้งหมด" chip in the UI to bypass via `?show=all`.
+    smart_default = False
+    any_filter_set = any([status, category, priority, branch, assignee, q,
+                          overdue, asset_id])
+    if not any_filter_set and show != "all":
+        status = "open"
+        smart_default = True
+
     query = db.query(Ticket)
     if status:
         if status == "open":
@@ -1271,21 +1306,113 @@ def tickets_list(
                 Ticket.reporter_name.ilike(like),
             )
         )
+
+    # Total count for the morning-triage "is it 47 or 247?" question.
+    # Cheap on a flat Ticket table even at 50k+ rows.
+    total_count = query.count()
+
     tickets, pagination = paginate(
         query.order_by(Ticket.created_at.desc()),
         page=page, per_page=50,
     )
+
+    # Per-row urgency signal (P0 from critique): morning-triage admin sees
+    # "what's urgent" without scanning each row's badges. Transient attrs
+    # on the Ticket instance — template-only, not persisted.
+    now_dt = datetime.now()
+    for t in tickets:
+        if t.created_at:
+            delta_days = (now_dt.date() - t.created_at.date()).days
+            t.age_days = delta_days
+            if delta_days == 0:
+                t.age_label = "วันนี้"
+            elif delta_days == 1:
+                t.age_label = "เมื่อวาน"
+            elif delta_days < 7:
+                t.age_label = f"{delta_days} วัน"
+            else:
+                t.age_label = t.created_at.strftime('%d/%m/%Y')
+        else:
+            t.age_days = 0
+            t.age_label = ""
+
+        # Row stripe — red for urgent open, amber for stalled >= 2 days
+        if (t.priority in (Priority.URGENT, Priority.HIGH)
+                and t.status != TicketStatus.DONE):
+            t.row_urgency = "high"
+        elif (t.status == TicketStatus.STALLED and t.age_days >= 2):
+            t.row_urgency = "warn"
+        else:
+            t.row_urgency = ""
+
+        # Overdue badge — only meaningful while ticket is still open
+        t.is_overdue = bool(
+            t.due_date and t.due_date < today
+            and t.status in TicketStatus.OPEN_STATES
+        )
+        if t.is_overdue:
+            t.overdue_days = (today - t.due_date).days
+        else:
+            t.overdue_days = 0
+
     staff = (
         db.query(User)
         .filter(User.is_active.is_(True), User.role.in_(UserRole.ALL))
         .order_by(User.username)
         .all()
     )
+    branches = db.query(Branch).order_by(Branch.name).all()
+    departments = db.query(Department).order_by(Department.name).all()
+
     filters = {
         "status": status, "category": category, "priority": priority,
         "branch": branch, "assignee": assignee, "q": q,
         "overdue": overdue, "asset_id": asset_id,
     }
+
+    # Active-filter chips for the readout row. Skip when smart default
+    # applied so admin doesn't see a "stuck" chip for state they didn't
+    # consciously set.
+    active_chips = []
+    if not smart_default:
+        if status:
+            active_chips.append({
+                "label": "สถานะ: " + _STATUS_CHIP_LABEL.get(status, status),
+                "remove": _build_chip_remove_url(filters, "status"),
+            })
+        if priority:
+            active_chips.append({
+                "label": f"ความสำคัญ: {priority}",
+                "remove": _build_chip_remove_url(filters, "priority"),
+            })
+        if category:
+            active_chips.append({
+                "label": f"หมวด: {category}",
+                "remove": _build_chip_remove_url(filters, "category"),
+            })
+        if branch:
+            active_chips.append({
+                "label": f"สาขา: {branch}",
+                "remove": _build_chip_remove_url(filters, "branch"),
+            })
+        if assignee:
+            staff_user = next((s for s in staff if s.id == assignee), None)
+            label = staff_user.full_name or staff_user.username if staff_user else f"#{assignee}"
+            active_chips.append({
+                "label": f"ผู้รับผิดชอบ: {label}",
+                "remove": _build_chip_remove_url(filters, "assignee"),
+            })
+        if overdue == "1":
+            active_chips.append({
+                "label": "เกินกำหนด",
+                "remove": _build_chip_remove_url(filters, "overdue"),
+            })
+        if q:
+            active_chips.append({
+                "label": f'ค้น: "{q}"',
+                "remove": _build_chip_remove_url(filters, "q"),
+            })
+
     return templates.TemplateResponse(
         "tickets_list.html",
         ctx(
@@ -1293,7 +1420,13 @@ def tickets_list(
             db,
             tickets=tickets,
             staff=staff,
+            branches=branches,
+            departments=departments,
             filters=filters,
+            active_chips=active_chips,
+            smart_default=smart_default,
+            show_all=(show == "all"),
+            total_count=total_count,
             pagination=pagination,
             page_query=build_query_string(filters),
         ),

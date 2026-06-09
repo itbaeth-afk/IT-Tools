@@ -7,12 +7,29 @@
   </div>
 </div>
 
-<form class="filter-row row g-2" method="get">
+{# === Quick-filter chips — the admin's 80% morning-triage cases ========= #}
+{% set fs = filters %}
+<div class="quick-chips mb-2">
+  <a class="quick-chip {% if smart_default %}active{% endif %}" href="/tickets">เปิดอยู่</a>
+  {% if user_id %}
+  <a class="quick-chip {% if fs.assignee == user_id and fs.status == 'open' %}active{% endif %}"
+     href="/tickets?status=open&assignee={{ user_id }}">ของฉัน</a>
+  {% endif %}
+  <a class="quick-chip {% if fs.status == 'stalled' %}active{% endif %}"
+     href="/tickets?status=stalled">งานค้าง</a>
+  <a class="quick-chip {% if fs.overdue == '1' %}active{% endif %}"
+     href="/tickets?overdue=1">เกินกำหนด</a>
+  <a class="quick-chip {% if show_all %}active{% endif %}"
+     href="/tickets?show=all">ทั้งหมด</a>
+</div>
+
+<form class="filter-row row g-2" method="get" id="filter-form">
   <div class="col-md-3">
-    <input class="form-control" name="q" value="{{ filters.q or '' }}" placeholder="ค้นรหัส / เรื่อง / ผู้แจ้ง">
+    <input class="form-control" name="q" value="{{ filters.q or '' }}"
+           placeholder="ค้น รหัส / เรื่อง / รายละเอียด / ผู้แจ้ง">
   </div>
   <div class="col-md-2">
-    <select class="form-select" name="status">
+    <select class="form-select" name="status" data-auto-submit>
       <option value="">-- สถานะ --</option>
       <option value="open" {% if filters.status=='open' %}selected{% endif %}>เปิดอยู่ (ทั้งหมด)</option>
       {% for s in TICKET_STATUSES %}
@@ -21,15 +38,7 @@
     </select>
   </div>
   <div class="col-md-2">
-    <select class="form-select" name="category">
-      <option value="">-- หมวด --</option>
-      {% for c in TICKET_CATEGORIES %}
-      <option value="{{ c }}" {% if filters.category==c %}selected{% endif %}>{{ c }}</option>
-      {% endfor %}
-    </select>
-  </div>
-  <div class="col-md-2">
-    <select class="form-select" name="priority">
+    <select class="form-select" name="priority" data-auto-submit>
       <option value="">-- ความสำคัญ --</option>
       {% for p in PRIORITIES %}
       <option value="{{ p }}" {% if filters.priority==p %}selected{% endif %}>{{ p }}</option>
@@ -37,7 +46,15 @@
     </select>
   </div>
   <div class="col-md-2">
-    <select class="form-select" name="assignee">
+    <select class="form-select" name="branch" data-auto-submit>
+      <option value="">-- สาขา --</option>
+      {% for b in branches %}
+      <option value="{{ b.name }}" {% if filters.branch==b.name %}selected{% endif %}>{{ b.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-md-2">
+    <select class="form-select" name="assignee" data-auto-submit>
       <option value="">-- ผู้รับผิดชอบ --</option>
       {% for s in staff %}
       <option value="{{ s.id }}" {% if filters.assignee==s.id %}selected{% endif %}>{{ s.full_name or s.username }}</option>
@@ -45,54 +62,83 @@
     </select>
   </div>
   <div class="col-md-1 d-grid">
-    <button class="btn btn-primary" aria-label="กรอง">
+    <button class="btn btn-primary" type="submit" title="กรอง (หรือกด Enter)">
       <i class="bi bi-funnel" aria-hidden="true"></i>
       <span class="visually-hidden">กรอง</span>
     </button>
   </div>
 </form>
 
+{# === Active-filter chip readout + result count ========================= #}
+{% if active_chips or total_count is defined %}
+<div class="active-chips-row d-flex flex-wrap gap-2 align-items-center mb-2">
+  {% if active_chips %}
+    {% for c in active_chips %}
+    <a href="{{ c.remove }}" class="active-chip" title="ลบตัวกรองนี้">
+      {{ c.label }} <span aria-hidden="true">×</span>
+    </a>
+    {% endfor %}
+    <a href="/tickets?show=all" class="active-chip-clear">ล้างทั้งหมด</a>
+  {% endif %}
+  <span class="ms-auto small text-muted">
+    {% if smart_default %}
+      <i class="bi bi-info-circle"></i> แสดงใบงานที่ <strong>เปิดอยู่</strong> ({{ total_count }} รายการ) —
+      <a href="/tickets?show=all">ดูทั้งหมด</a>
+    {% else %}
+      พบ <strong>{{ total_count }}</strong> ใบงาน
+    {% endif %}
+  </span>
+</div>
+{% endif %}
+
 <div class="table-wrap">
   <div class="table-responsive">
-    <table class="table align-middle mb-0">
+    <table class="table align-middle mb-0" aria-label="ตารางใบแจ้งซ่อม">
       <thead>
         <tr>
-          <th>รหัส</th>
-          <th>เรื่อง</th>
-          <th>หมวด</th>
-          <th>ความสำคัญ</th>
-          <th>อุปกรณ์</th>
-          <th>ผู้แจ้ง</th>
-          <th>สถานะ</th>
-          <th>ผู้รับผิดชอบ</th>
-          <th>เปิดเมื่อ</th>
+          <th scope="col">รหัส</th>
+          <th scope="col">เรื่อง</th>
+          <th scope="col" class="d-none d-md-table-cell">หมวด</th>
+          <th scope="col">ความสำคัญ</th>
+          <th scope="col" class="d-none d-lg-table-cell">อุปกรณ์</th>
+          <th scope="col" class="d-none d-lg-table-cell">ผู้แจ้ง</th>
+          <th scope="col">สถานะ</th>
+          <th scope="col" class="d-none d-md-table-cell">ผู้รับผิดชอบ</th>
+          <th scope="col">เปิดเมื่อ</th>
         </tr>
       </thead>
       <tbody>
         {% for t in tickets %}
-        <tr>
+        <tr {% if t.row_urgency %}class="row-urgency-{{ t.row_urgency }}"{% endif %}>
           <td><a href="/tickets/{{ t.id }}" class="text-decoration-none fw-semibold">{{ t.code }}</a></td>
-          <td class="text-truncate" style="max-width: 280px">{{ t.title }}</td>
-          <td><span class="badge bg-secondary">{{ t.category or '-' }}</span></td>
+          <td class="col-title-truncate">{{ t.title }}</td>
+          <td class="d-none d-md-table-cell"><span class="badge bg-secondary">{{ t.category or '-' }}</span></td>
           <td><span class="badge bg-prio-{{ t.priority }}">{{ t.priority }}</span></td>
-          <td>
+          <td class="d-none d-lg-table-cell">
             {% if t.asset %}
               <a href="/assets/{{ t.asset.id }}" class="text-decoration-none">
                 {{ t.asset.device_code or t.asset.pc_name or t.asset.serial_number or ('#%d' % t.asset.id) }}
               </a>
             {% else %}<span class="text-muted">—</span>{% endif %}
           </td>
-          <td>{{ t.reporter_name or '—' }}</td>
+          <td class="d-none d-lg-table-cell">{% if t.reporter_name %}{{ t.reporter_name }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
           <td><span class="badge bg-status-{{ t.status }}">{{ STATUS_LABELS.get(t.status, t.status) }}</span></td>
-          <td>{% if t.assignee %}{{ t.assignee.full_name or t.assignee.username }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
-          <td><small class="text-muted">{{ t.created_at.strftime('%Y-%m-%d %H:%M') if t.created_at else '' }}</small></td>
+          <td class="d-none d-md-table-cell">{% if t.assignee %}{{ t.assignee.full_name or t.assignee.username }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+          <td>
+            <small class="{% if t.age_days >= 3 and t.row_urgency %}text-danger fw-semibold{% else %}text-muted{% endif %}"
+                   title="{{ t.created_at.strftime('%Y-%m-%d %H:%M') if t.created_at else '' }}">
+              {{ t.age_label }}
+            </small>
+            {% if t.is_overdue %}
+            <div class="days-badge expired mt-1" title="เกินกำหนด {{ t.overdue_days }} วัน">
+              เกินกำหนด {{ t.overdue_days }} วัน
+            </div>
+            {% endif %}
+          </td>
         </tr>
         {% else %}
         <tr><td colspan="9">
           <div class="empty-state">
-            {# Line-art ticket illustration — currentColor inherits the
-               hairline-gray via .empty-illust class so it matches the
-               neutral palette without claiming attention. #}
             <svg class="empty-illust" viewBox="0 0 120 90" fill="none"
                  stroke="currentColor" stroke-width="1.5"
                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -101,7 +147,12 @@
               <path d="M52 44h16M52 50h10" opacity="0.6"/>
             </svg>
             <p class="empty-title">ไม่มีใบงานตรงเงื่อนไข</p>
-            <p class="empty-hint">ล้างตัวกรองเพื่อดูใบงานทั้งหมด หรือ <a href="/tickets/new">สร้างใบงานใหม่</a></p>
+            <p class="empty-hint">
+              {% if active_chips or filters.q %}
+                <a href="/tickets?show=all">ล้างตัวกรอง</a> เพื่อดูใบงานทั้งหมด หรือ
+              {% endif %}
+              <a href="/tickets/new">สร้างใบงานใหม่</a>
+            </p>
           </div>
         </td></tr>
         {% endfor %}
@@ -110,4 +161,14 @@
   </div>
 </div>
 {% include "_pagination.html" %}
+
+<script>
+// Auto-submit on select change — Notion/Linear pattern. Filter button
+// stays as fallback for the text input (Enter / click).
+document.querySelectorAll('[data-auto-submit]').forEach(el => {
+  el.addEventListener('change', () => {
+    document.getElementById('filter-form').submit();
+  });
+});
+</script>
 {% endblock %}
