@@ -1,0 +1,41 @@
+services:
+  it-tools:
+    build: .
+    container_name: it-tools
+    restart: unless-stopped
+    ports:
+      - "8765:8000"
+    environment:
+      # Set a long random string in .env (or here) for session cookies.
+      # On TrueNAS, prefer the .env file pattern so secrets aren't in
+      # docker-compose.yml that gets committed.
+      SESSION_SECRET: "${SESSION_SECRET:?set SESSION_SECRET in .env}"
+      # Legacy ?token= path on /exec — leave empty after all .exe clients
+      # have migrated to Bearer auth (Phase B). When empty, only Bearer
+      # tokens are accepted on /exec.
+      API_TOKEN: "${API_TOKEN:-}"
+      # Telegram bot auto-starts when token is set; can also configure
+      # at runtime via Settings → ระบบ.
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      # Optional SMTP for password-reset emails (web-only feature).
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_USERNAME: "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      SMTP_FROM: "${SMTP_FROM:-no-reply@it-tools.local}"
+      # SQLite path inside the container — mounted to a volume below so
+      # data survives container rebuilds.
+      DATABASE_URL: "sqlite:////data/itasset.db"
+    volumes:
+      # Persist the SQLite DB outside the container.
+      # On TrueNAS, point this at a dataset path (e.g. /mnt/tank/apps/it-tools).
+      - it-tools-data:/data
+
+volumes:
+  it-tools-data:
+    # On TrueNAS, change to:
+    # driver: local
+    # driver_opts:
+    #   type: none
+    #   o: bind
+    #   device: /mnt/tank/apps/it-tools
