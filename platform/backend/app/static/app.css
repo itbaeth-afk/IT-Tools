@@ -258,6 +258,24 @@ h3.card-title { font-size: 1rem; }
 tr.row-urgency-high  td:first-child { box-shadow: inset 3px 0 0 var(--state-danger-500); }
 tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stalled-500); }
 
+/* === FYI muted line (dashboard alert tier 2) ============================ */
+/* Tier 1 alert chips are reserved for action-required signals (urgent,
+   overdue, AV expired). Tier 2 = informational housekeeping presented as
+   a single muted line — separated visually so 5 chips don't read as
+   "5 emergencies" when 3 are actually just info. */
+.alert-fyi {
+  padding: 6px 12px;
+  background: var(--surface-hover);
+  border-radius: var(--radius-sm, 4px);
+  font-size: 0.85rem;
+}
+.alert-fyi a {
+  color: var(--state-info-500);
+  text-decoration: none;
+  font-weight: 500;
+}
+.alert-fyi a:hover { text-decoration: underline; }
+
 /* === Inbox action bar — sticky during 30+ row review (P1) ============== */
 /* Burst-processing pattern (branch onboarding = 30 PCs at once): the
    action bar must stay reachable as admin scrolls the table. */

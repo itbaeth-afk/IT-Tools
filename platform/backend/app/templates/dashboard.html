@@ -6,53 +6,56 @@
 
 {% include "_first_run.html" %}
 
-{# === Alert strip — "เห็นปัญหาก่อน" === #}
-{% if urgent_count or overdue_count or av_expired_count or av_warn_count or stale_sync_count %}
+{# === Alert strip — 2-tier per Phase 3 critique ============================
+   Tier 1 (chips): action-required — urgent / overdue / AV expired
+   Tier 2 (one-line muted): FYI — AV warn 30d / stale sync 60d
+   Drop the chip icons; the border-left stripe + text already carries the
+   semantic. Keeping 5 emoji-icons made "5 emergencies" out of 1-2 real ones. #}
+{% if urgent_count or overdue_count or av_expired_count %}
 <div class="alert-strip">
   {% if urgent_count %}
   <a class="chip danger" href="/tickets?priority=urgent">
-    <i class="bi bi-lightning-charge-fill text-danger" aria-hidden="true"></i>
     <span>งานเร่งด่วน <strong>{{ urgent_count }}</strong></span>
   </a>
   {% endif %}
   {% if overdue_count %}
   <a class="chip danger" href="/tickets?overdue=1">
-    <i class="bi bi-alarm-fill text-danger" aria-hidden="true"></i>
     <span>เลยกำหนด <strong>{{ overdue_count }}</strong></span>
   </a>
   {% endif %}
   {% if av_expired_count %}
   <a class="chip warn" href="/assets?av=expired">
-    <i class="bi bi-shield-x text-warning" aria-hidden="true"></i>
     <span>Antivirus หมดอายุ <strong>{{ av_expired_count }}</strong></span>
-  </a>
-  {% endif %}
-  {% if av_warn_count %}
-  <a class="chip warn" href="/assets?av=warn">
-    <i class="bi bi-shield-exclamation text-warning" aria-hidden="true"></i>
-    <span>Antivirus ใกล้หมด (30 วัน) <strong>{{ av_warn_count }}</strong></span>
-  </a>
-  {% endif %}
-  {% if stale_sync_count %}
-  <a class="chip info" href="/assets?stale=1">
-    <i class="bi bi-broadcast-pin text-info" aria-hidden="true"></i>
-    <span>ไม่ sync &gt; 60 วัน <strong>{{ stale_sync_count }}</strong></span>
   </a>
   {% endif %}
 </div>
 {% endif %}
+{% if av_warn_count or stale_sync_count %}
+<div class="alert-fyi mb-2 small text-muted">
+  <i class="bi bi-info-circle"></i>
+  {% if av_warn_count %}
+    Antivirus ใกล้หมด (30 วัน): <a href="/assets?av=warn">{{ av_warn_count }} เครื่อง</a>
+  {% endif %}
+  {% if av_warn_count and stale_sync_count %} · {% endif %}
+  {% if stale_sync_count %}
+    ไม่ sync &gt; 60 วัน: <a href="/assets?stale=1">{{ stale_sync_count }} เครื่อง</a>
+  {% endif %}
+</div>
+{% endif %}
 
-{# === KPI tiles (3 main ticket statuses + closure rate) ===
-   --kpi-index drives the fade-in stagger order: index 0 lands first
-   then 1, 2, 3 at 60ms intervals (see .kpi animation in app.css). #}
+{# === KPI tiles ============================================================
+   All 4 clickable (P2 critique). Tile 4 drops the compound "X / Y" big-number
+   confusion — resolved_today as the headline, weekly count in the delta. #}
 <div class="row g-3 mb-3">
   <div class="col-6 col-md-3">
+    <a href="/tickets?status=open" class="text-decoration-none text-reset">
     <div class="kpi info" style="--kpi-index: 0">
       <i class="bi bi-ticket-detailed icon" aria-hidden="true"></i>
       <div class="label">ใบงานเปิดอยู่</div>
       <div class="value">{{ open_count }}</div>
-      <div class="delta">รวมงานค้าง + กำลังทำ</div>
+      <div class="delta">งานค้าง + กำลังทำ</div>
     </div>
+    </a>
   </div>
   <div class="col-6 col-md-3">
     <a href="/tickets?status=stalled" class="text-decoration-none text-reset">
@@ -75,24 +78,106 @@
     </a>
   </div>
   <div class="col-6 col-md-3">
+    <a href="/tickets?status=done" class="text-decoration-none text-reset">
     <div class="kpi success" style="--kpi-index: 3">
       <i class="bi bi-check2-circle icon" aria-hidden="true"></i>
-      <div class="label">เสร็จแล้ว (วันนี้ / สัปดาห์นี้)</div>
-      <div class="value">{{ resolved_today }} <small class="text-muted">/ {{ resolved_this_week }}</small></div>
-      <div class="delta">อุปกรณ์รวม {{ total_assets }} เครื่อง</div>
+      <div class="label">ปิดงานวันนี้</div>
+      <div class="value">{{ resolved_today }}</div>
+      <div class="delta">สัปดาห์นี้ {{ resolved_this_week }} ใบ</div>
     </div>
+    </a>
   </div>
 </div>
 
-{# === Chart carousel — auto-rotates, pauses on hover === #}
+{# === Expiring assets (PROMOTED out of carousel per critique P1) =========
+   Slide 4 was the most actionable content on the page yet hid behind an
+   8s timer. Now it's a dedicated card right under the KPI row. #}
+{% if warranty_expiring or antivirus_expiring %}
+<div class="card mb-3">
+  <div class="card-body">
+    <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+      <h2 class="card-title mb-0"><i class="bi bi-shield-check"></i> ประกัน &amp; Antivirus ใกล้/หมดอายุ</h2>
+      <small class="text-muted">คลิกรายการเพื่อดูข้อมูลเครื่อง</small>
+    </div>
+    <div class="row g-3">
+      <div class="col-md-6">
+        <div class="expiring-col-head">ประกัน (Warranty)</div>
+        {% if warranty_expiring %}
+        <ul class="expiring-list">
+          {% for a in warranty_expiring %}
+          {% set days = (a.warranty_expiry - today).days %}
+          <li>
+            <a href="/assets/{{ a.id }}" class="expiring-row">
+              <span class="days-badge {% if days < 0 %}expired{% elif days <= 30 %}soon{% elif days <= 90 %}warn{% else %}ok{% endif %}">
+                {% if days < 0 %}หมด {{ -days }} วัน
+                {% elif days == 0 %}วันนี้
+                {% else %}เหลือ {{ days }} วัน
+                {% endif %}
+              </span>
+              <div class="expiring-body">
+                <div class="expiring-line1">
+                  {{ a.pc_name or a.device_code or a.serial_number or ('#%d' % a.id) }}
+                </div>
+                <div class="expiring-line2">
+                  {% if a.employee %}{{ a.employee.name }}{% if a.employee.department %} · {{ a.employee.department }}{% endif %}
+                  {% else %}<em>ในสต็อก</em>{% endif %}
+                </div>
+              </div>
+              <div class="expiring-date">{{ a.warranty_expiry }}</div>
+            </a>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+          <p class="text-muted small">ไม่มีประกันที่ใกล้หมด/หมดอายุ 90 วันถัดไป</p>
+        {% endif %}
+      </div>
+      <div class="col-md-6">
+        <div class="expiring-col-head">Antivirus</div>
+        {% if antivirus_expiring %}
+        <ul class="expiring-list">
+          {% for a in antivirus_expiring %}
+          {% set days = (a.antivirus_expiry - today).days %}
+          <li>
+            <a href="/assets/{{ a.id }}" class="expiring-row">
+              <span class="days-badge {% if days < 0 %}expired{% elif days <= 30 %}soon{% elif days <= 90 %}warn{% else %}ok{% endif %}">
+                {% if days < 0 %}หมด {{ -days }} วัน
+                {% elif days == 0 %}วันนี้
+                {% else %}เหลือ {{ days }} วัน
+                {% endif %}
+              </span>
+              <div class="expiring-body">
+                <div class="expiring-line1">
+                  {{ a.pc_name or a.device_code or a.serial_number or ('#%d' % a.id) }}
+                </div>
+                <div class="expiring-line2">
+                  {% if a.employee %}{{ a.employee.name }}{% if a.employee.department %} · {{ a.employee.department }}{% endif %}
+                  {% else %}<em>ในสต็อก</em>{% endif %}
+                </div>
+              </div>
+              <div class="expiring-date">{{ a.antivirus_expiry }}</div>
+            </a>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+          <p class="text-muted small">ไม่มี Antivirus ที่ใกล้หมด/หมดอายุ 90 วันถัดไป</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+{# === Chart carousel — 3 slides, DEFAULTS TO PAUSED (P1 critique) ========
+   Carousel held the actionable expiring list hostage behind a timer. Now
+   that list lives above as a dedicated card, the carousel only rotates
+   non-urgent overview data: trend / status donut / type bar. Auto-rotate
+   defaults OFF — admin opts in if they want it. #}
 <div class="dashboard-carousel mb-3">
-  {# data-bs-pause="false": ปิด hover-resume เพราะมันทับการกด pause ของผู้ใช้
-     (mouseleave จะเรียก cycle() อัตโนมัติ → pause flag หาย). ปุ่ม pause/play
-     ด้านขวาเป็น control เดียวที่ตัดสินใจว่าจะวิ่งหรือหยุด #}
-  <div id="chartCarousel" class="carousel slide" data-bs-ride="carousel"
+  <div id="chartCarousel" class="carousel slide" data-bs-ride="false"
        data-bs-interval="8000" data-bs-pause="false">
 
-    {# Slide 1 — ข้อมูลใบแจ้งซ่อม (trend + pending breakdown) #}
     <div class="carousel-inner">
       <div class="carousel-item active">
         <div class="chart-slide">
@@ -113,7 +198,6 @@
         </div>
       </div>
 
-      {# Slide 2 — Asset status donut #}
       <div class="carousel-item">
         <div class="chart-slide">
           <div class="chart-head">
@@ -124,7 +208,6 @@
         </div>
       </div>
 
-      {# Slide 3 — Asset by type bar chart #}
       <div class="carousel-item">
         <div class="chart-slide">
           <div class="chart-head">
@@ -132,82 +215,6 @@
             <small class="text-muted">PC · Notebook · Monitor · Printer · UPS · Network</small>
           </div>
           <div id="chart-asset-type"></div>
-        </div>
-      </div>
-
-      {# Slide 4 — Expiring assets list (warranty + antivirus side-by-side) #}
-      <div class="carousel-item">
-        <div class="chart-slide">
-          <div class="chart-head">
-            <h2><i class="bi bi-shield-check text-primary"></i> ประกัน &amp; Antivirus ใกล้/หมดอายุ</h2>
-            <small class="text-muted">คลิกรายการเพื่อดูข้อมูลเครื่อง</small>
-          </div>
-          <div class="row g-3">
-            <div class="col-md-6">
-              <div class="expiring-col-head">ประกัน (Warranty)</div>
-              {% if warranty_expiring %}
-              <ul class="expiring-list">
-                {% for a in warranty_expiring %}
-                {% set days = (a.warranty_expiry - today).days %}
-                <li>
-                  <a href="/assets/{{ a.id }}" class="expiring-row">
-                    <span class="days-badge {% if days < 0 %}expired{% elif days <= 30 %}soon{% elif days <= 90 %}warn{% else %}ok{% endif %}">
-                      {% if days < 0 %}หมด {{ -days }} วัน
-                      {% elif days == 0 %}วันนี้
-                      {% else %}เหลือ {{ days }} วัน
-                      {% endif %}
-                    </span>
-                    <div class="expiring-body">
-                      <div class="expiring-line1">
-                        {{ a.pc_name or a.device_code or a.serial_number or ('#%d' % a.id) }}
-                      </div>
-                      <div class="expiring-line2">
-                        {% if a.employee %}{{ a.employee.name }}{% if a.employee.department %} · {{ a.employee.department }}{% endif %}
-                        {% else %}<em>ในสต็อก</em>{% endif %}
-                      </div>
-                    </div>
-                    <div class="expiring-date">{{ a.warranty_expiry }}</div>
-                  </a>
-                </li>
-                {% endfor %}
-              </ul>
-              {% else %}
-                <p class="text-muted small">ไม่มีประกันที่ใกล้หมด/หมดอายุ 90 วันถัดไป</p>
-              {% endif %}
-            </div>
-            <div class="col-md-6">
-              <div class="expiring-col-head">Antivirus</div>
-              {% if antivirus_expiring %}
-              <ul class="expiring-list">
-                {% for a in antivirus_expiring %}
-                {% set days = (a.antivirus_expiry - today).days %}
-                <li>
-                  <a href="/assets/{{ a.id }}" class="expiring-row">
-                    <span class="days-badge {% if days < 0 %}expired{% elif days <= 30 %}soon{% elif days <= 90 %}warn{% else %}ok{% endif %}">
-                      {% if days < 0 %}หมด {{ -days }} วัน
-                      {% elif days == 0 %}วันนี้
-                      {% else %}เหลือ {{ days }} วัน
-                      {% endif %}
-                    </span>
-                    <div class="expiring-body">
-                      <div class="expiring-line1">
-                        {{ a.pc_name or a.device_code or a.serial_number or ('#%d' % a.id) }}
-                      </div>
-                      <div class="expiring-line2">
-                        {% if a.employee %}{{ a.employee.name }}{% if a.employee.department %} · {{ a.employee.department }}{% endif %}
-                        {% else %}<em>ในสต็อก</em>{% endif %}
-                      </div>
-                    </div>
-                    <div class="expiring-date">{{ a.antivirus_expiry }}</div>
-                  </a>
-                </li>
-                {% endfor %}
-              </ul>
-              {% else %}
-                <p class="text-muted small">ไม่มี Antivirus ที่ใกล้หมด/หมดอายุ 90 วันถัดไป</p>
-              {% endif %}
-            </div>
-          </div>
         </div>
       </div>
     </div>
@@ -218,14 +225,14 @@
     <button class="carousel-control-next" type="button" data-bs-target="#chartCarousel" data-bs-slide="next">
       <span class="carousel-control-next-icon" aria-hidden="true"></span>
     </button>
-    <button type="button" class="carousel-pause-btn" id="chartPauseBtn" title="หยุด/เล่นการเลื่อนอัตโนมัติ">
-      <i class="bi bi-pause-fill"></i>
+    <button type="button" class="carousel-pause-btn" id="chartPauseBtn"
+            title="เล่นเลื่อนอัตโนมัติ">
+      <i class="bi bi-play-fill"></i>
     </button>
     <div class="carousel-indicators">
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="0" class="active"></button>
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="1"></button>
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="2"></button>
-      <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="3"></button>
     </div>
   </div>
 </div>
@@ -255,7 +262,7 @@
               {% for t in recent_tickets %}
               <tr>
                 <td><a href="/tickets/{{ t.id }}" class="text-decoration-none fw-semibold">{{ t.code }}</a></td>
-                <td class="text-truncate" style="max-width:240px">{{ t.title }}</td>
+                <td class="col-title-truncate">{{ t.title }}</td>
                 <td class="d-none d-md-table-cell"><span class="badge bg-prio-{{ t.priority }}">{{ t.priority }}</span></td>
                 <td><span class="badge bg-status-{{ t.status }}">{{ STATUS_LABELS.get(t.status, t.status) }}</span></td>
                 <td class="d-none d-md-table-cell">
@@ -328,9 +335,7 @@
 <script>
 const CHART = {{ chart_data | tojson }};
 
-// ---- Resolve design tokens at runtime so charts always match the live CSS
-// var values (single source of truth: :root in app.css). Falls back to a
-// hex if a var isn't defined (defensive). ----
+// ---- Resolve design tokens at runtime ----
 const cssVar = (name, fallback = '') => {
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   return v || fallback;
@@ -346,7 +351,7 @@ const TOK = {
   ink:        cssVar('--ink',               '#0f172a'),
 };
 
-// ---- Slide 1: Ticket trend (area chart, switchable range, zoom enabled) ----
+// ---- Slide 1: Ticket trend ----
 const trendOpts = (range) => {
   const d = CHART.trend[range];
   const isMonthly = range === '12m';
@@ -400,12 +405,10 @@ document.querySelectorAll('#trendRangeBtns [data-range]').forEach(btn => {
 });
 
 // ---- Slide 2: Asset status donut ----
-// State-tied colors pull from CSS vars; the categorical "Spare" / "Inactive"
-// hues use the slate scale (not state-band) — kept as literal hex since
-// they don't carry state semantics.
 const STATUS_COLORS = {
   'Active':    TOK.done500,
   'Available': TOK.info500,
+  'Pending':   TOK.stalled500,
   'Repair':    TOK.stalled500,
   'Spare':     '#a78bfa',
   'Inactive':  TOK.muted,
@@ -463,31 +466,27 @@ new ApexCharts(document.getElementById('chart-asset-type'), {
   tooltip: { y: { formatter: (v) => v + ' เครื่อง' } },
 }).render();
 
-// ---- Pause / play toggle ----
-// State is persisted in sessionStorage so it survives dashboard refreshes
-// within the same tab.
-//
-// Two Bootstrap quirks make pause "sticky" non-trivial:
-//   1. data-bs-pause="hover" (default) re-arms cycling on mouseleave → we
-//      switched to data-bs-pause="false" in the markup.
-//   2. Bootstrap's _slide() internal calls cycle() after every transition
-//      (auto OR manual via indicator / arrow click), which can clobber our
-//      paused state. So on every `slid.bs.carousel` we re-assert pause if
-//      the user wanted it paused — this also lets users freely navigate
-//      between slides while keeping auto-advance off.
+// ---- Pause / play toggle — DEFAULTS TO PAUSED per Phase 3 critique ====
+// data-bs-ride="false" in markup already prevents auto-start; we only
+// cycle() when admin explicitly hits play. sessionStorage persists the
+// admin's choice within the tab (carryover from when default was rotate).
 const PAUSE_KEY = 'dashboardCarouselPaused';
 const carouselEl = document.getElementById('chartCarousel');
-const carousel = bootstrap.Carousel.getOrCreateInstance(carouselEl);
+const carousel = bootstrap.Carousel.getOrCreateInstance(carouselEl, { ride: false, interval: false });
 const pauseBtn = document.getElementById('chartPauseBtn');
 
-function isPaused() { return sessionStorage.getItem(PAUSE_KEY) === '1'; }
+function isPaused() {
+  const v = sessionStorage.getItem(PAUSE_KEY);
+  // Default to paused — auto-rotate was the worst cognitive-load offender
+  return v === null ? true : v === '1';
+}
 
 function applyPaused(paused) {
   if (paused) {
     carousel.pause();
     pauseBtn.innerHTML = '<i class="bi bi-play-fill"></i>';
     pauseBtn.classList.add('is-paused');
-    pauseBtn.title = 'เลื่อนอัตโนมัติถูกหยุด — กดเพื่อเล่นต่อ';
+    pauseBtn.title = 'เล่นเลื่อนอัตโนมัติ';
   } else {
     carousel.cycle();
     pauseBtn.innerHTML = '<i class="bi bi-pause-fill"></i>';
@@ -497,12 +496,10 @@ function applyPaused(paused) {
 }
 
 carouselEl.addEventListener('slid.bs.carousel', () => {
-  // ApexCharts inside initially-hidden slides compute their width as 0
-  // the first time around. A resize event makes them recalculate.
+  // ApexCharts inside initially-hidden slides need a resize to recalculate
   window.dispatchEvent(new Event('resize'));
-  // Re-assert pause after manual nav (prev/next/indicator click) — Bootstrap
-  // internally calls cycle() once the slide settles, which would restart
-  // auto-advance otherwise.
+  // Re-assert pause after manual nav so Bootstrap's internal cycle() call
+  // doesn't restart auto-advance
   if (isPaused()) carousel.pause();
 });
 
