@@ -62,32 +62,44 @@ def _resolve_employee(db: Session, data: dict) -> Employee | None:
     department = (data.get("Department") or "").strip() or None
     branch = (data.get("Branch") or "").strip() or None
     phone = (data.get("Phone") or "").strip() or None
+    telegram_chat_id = (data.get("TelegramChatId") or "").strip() or None
+
+    def backfill(e: Employee) -> Employee:
+        """Update missing fields from collector payload — never overwrite
+        non-empty data (HR is the source of truth, collector backfills)."""
+        if branch and not e.branch:           e.branch = branch
+        if department and not e.department:   e.department = department
+        if phone and not e.phone:             e.phone = phone
+        if email and not e.email:             e.email = email
+        if telegram_chat_id and not e.telegram_chat_id:
+            e.telegram_chat_id = telegram_chat_id
+        return e
+
+    # Match priority: telegram_chat_id (unique) → email → name+dept
+    if telegram_chat_id:
+        e = (db.query(Employee)
+             .filter(Employee.telegram_chat_id == telegram_chat_id)
+             .first())
+        if e:
+            return backfill(e)
 
     if email:
         e = (db.query(Employee)
              .filter(func.lower(Employee.email) == email.lower())
              .first())
         if e:
-            # Backfill branch / department on the matched row when the
-            # collector now has more recent info (e.g. employee moved
-            # sites). Don't overwrite if the collector left it empty.
-            if branch and not e.branch:
-                e.branch = branch
-            if department and not e.department:
-                e.department = department
-            return e
+            return backfill(e)
 
     q = db.query(Employee).filter(func.lower(Employee.name) == name.lower())
     if department:
         q = q.filter(func.lower(Employee.department) == department.lower())
     e = q.first()
     if e:
-        if branch and not e.branch:
-            e.branch = branch
-        return e
+        return backfill(e)
 
     e = Employee(name=name, email=email, department=department,
-                 branch=branch, phone=phone)
+                 branch=branch, phone=phone,
+                 telegram_chat_id=telegram_chat_id)
     db.add(e)
     db.flush()  # populate e.id
     return e
@@ -117,6 +129,7 @@ def _asset_to_legacy_dict(a: Asset) -> dict:
         "Branch":   _fmt(emp.branch if emp else ""),
         "Email":    _fmt(emp.email if emp else ""),
         "Phone":    _fmt(emp.phone if emp else ""),
+        "TelegramChatId": _fmt(emp.telegram_chat_id if emp else ""),
         "Mainboard": _fmt(a.mainboard),
         "BIOSVersion": _fmt(a.bios_version),
         "CPU": _fmt(a.cpu),

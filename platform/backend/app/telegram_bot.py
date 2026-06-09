@@ -228,7 +228,8 @@ def handle_help(token, chat_id):
         "<b>คำสั่งที่ใช้ได้</b>\n"
         "/new — แจ้งซ่อมใหม่\n"
         "/status — ดูใบงานที่เคยแจ้ง\n"
-        "/me — ข้อมูลการลงทะเบียน\n"
+        "/me — ข้อมูลการลงทะเบียน + Telegram ID\n"
+        "/myid — แสดง Telegram ID ของคุณอย่างเดียว\n"
         "/help — แสดงข้อความนี้"
     ))
 
@@ -237,14 +238,30 @@ def handle_me(token, chat_id):
     with SessionLocal() as db:
         emp = _employee_for_chat(db, chat_id)
         if not emp:
-            send(token, chat_id, "ยังไม่ได้ลงทะเบียน พิมพ์ /start เพื่อเริ่มต้น")
+            # Even unregistered users see their chat_id — so they can paste it
+            # into the collector / give to IT to be linked manually.
+            send(token, chat_id, (
+                "ยังไม่ได้ลงทะเบียน พิมพ์ /start เพื่อเริ่มต้น\n\n"
+                f"<b>Telegram ID</b> ของคุณ: <code>{chat_id}</code>\n"
+                "(ใส่ในโปรแกรมเก็บข้อมูล เพื่อเชื่อมต่อโดยไม่ต้องใช้อีเมล)"
+            ))
             return
         n_assets = len(emp.assets or [])
     send(token, chat_id, (
         f"👤 <b>{emp.name}</b>\n"
         f"แผนก: {emp.department or '-'}\n"
         f"อีเมล: {emp.email or '-'}\n"
+        f"<b>Telegram ID</b>: <code>{chat_id}</code>\n"
         f"อุปกรณ์ที่ครอบครอง: {n_assets} เครื่อง"
+    ))
+
+
+def handle_myid(token, chat_id):
+    """Quick command — returns just the Telegram chat ID. The user can
+    forward this to IT or paste into the collector's Telegram ID field."""
+    send(token, chat_id, (
+        f"<b>Telegram ID</b>: <code>{chat_id}</code>\n"
+        "(แตะเพื่อก็อปปี้ — ใส่ในโปรแกรมเก็บข้อมูลของ IT)"
     ))
 
 
@@ -565,6 +582,9 @@ def _dispatch(token, update):
             handle_status(token, chat_id)
         elif cmd.startswith("/new"):
             _start_new_ticket(token, chat_id)
+        elif cmd.startswith("/myid"):
+            # Must come before /me — startswith("/me") would catch /myid too
+            handle_myid(token, chat_id)
         elif cmd.startswith("/me"):
             handle_me(token, chat_id)
         elif cmd.startswith("/"):

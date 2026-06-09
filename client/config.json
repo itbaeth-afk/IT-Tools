@@ -1,5 +1,5 @@
 {
-  "webAppUrl": "https://script.google.com/macros/s/PASTE_YOUR_DEPLOYMENT_ID/exec",
-  "token": "CHANGE_ME_TO_A_LONG_RANDOM_STRING_AT_LEAST_32_CHARS",
-  "defaultEmailDomain": "baethai.com"
+  "webAppUrl": "http://127.0.0.1:8765/exec",
+  "token": "",
+  "defaultEmailDomain": "bitsoft.app"
 }

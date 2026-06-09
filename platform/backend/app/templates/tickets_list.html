@@ -105,6 +105,7 @@
           <th scope="col">สถานะ</th>
           <th scope="col" class="d-none d-md-table-cell">ผู้รับผิดชอบ</th>
           <th scope="col">เปิดเมื่อ</th>
+          <th scope="col" class="text-end" style="width:90px">ดู / พิมพ์</th>
         </tr>
       </thead>
       <tbody>
@@ -130,14 +131,29 @@
               {{ t.age_label }}
             </small>
             {% if t.is_overdue %}
-            <div class="days-badge expired mt-1" title="เกินกำหนด {{ t.overdue_days }} วัน">
+            <div class="days-badge expired mt-1" title="เกินกำหนด {{ t.overdue_days }} วัน" data-label="overdue-row">
               เกินกำหนด {{ t.overdue_days }} วัน
             </div>
             {% endif %}
           </td>
+          <td class="text-end">
+            <div class="btn-group btn-group-sm" role="group" aria-label="ดู / พิมพ์">
+              <a class="btn btn-outline-secondary" href="/tickets/{{ t.id }}"
+                 title="เปิดดูรายละเอียด">
+                <i class="bi bi-eye" aria-hidden="true"></i>
+                <span class="visually-hidden">ดูรายละเอียด</span>
+              </a>
+              <a class="btn btn-outline-secondary" href="/tickets/{{ t.id }}/print?auto=1"
+                 target="_blank" rel="noopener"
+                 title="เปิด print dialog ใบ F-IT-01 ทันที (แท็บใหม่)">
+                <i class="bi bi-printer" aria-hidden="true"></i>
+                <span class="visually-hidden">พิมพ์ใบงาน</span>
+              </a>
+            </div>
+          </td>
         </tr>
         {% else %}
-        <tr><td colspan="9">
+        <tr><td colspan="10">
           <div class="empty-state">
             <svg class="empty-illust" viewBox="0 0 120 90" fill="none"
                  stroke="currentColor" stroke-width="1.5"

@@ -92,6 +92,14 @@ html, body {
   font-size: 1.05rem; font-weight: 600; color: #fff;
   padding: 6px 10px 18px; border-bottom: 1px solid rgba(255,255,255,.08);
   display: flex; align-items: center; gap: 10px;
+  text-decoration: none;
+  transition: opacity 120ms ease;
+}
+.sidebar .brand:hover { color: #fff; opacity: 0.85; text-decoration: none; }
+.sidebar .brand:focus-visible {
+  outline: 2px solid var(--accent-sky);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 .sidebar .brand i { font-size: 1.4rem; color: var(--accent-sky); }
 

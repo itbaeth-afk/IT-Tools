@@ -107,7 +107,7 @@ def _create_schema_and_seed() -> None:
             initial = User(
                 username=settings.admin_username,
                 password_hash=hash_password(settings.admin_password),
-                full_name="ผู้ดูแลระบบ (ตั้งต้น)",
+                full_name="แอดมิน",
                 # First user is supervisor so they can access Settings on
                 # day one. They can demote themselves or promote others
                 # via the Settings → staff tab later.

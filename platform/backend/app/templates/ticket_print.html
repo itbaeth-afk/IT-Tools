@@ -286,5 +286,16 @@
   </div>
 </div>
 
+<script>
+// Auto-trigger print dialog when opened with ?auto=1 (e.g. from the
+// tickets list row print button). Manual access via /tickets/<id>/print
+// still works without auto-print so admin can preview before printing.
+if (new URLSearchParams(window.location.search).get('auto') === '1') {
+  // Slight delay so the page paints first — IE-era browsers used to
+  // print before fonts loaded otherwise. Modern Chrome doesn't need it
+  // but the delay is imperceptible.
+  window.addEventListener('load', () => setTimeout(() => window.print(), 200));
+}
+</script>
 </body>
 </html>

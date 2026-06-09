@@ -389,7 +389,7 @@ function Show-MainWindow {
     # --- Build the form ---
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'IT Asset Sync'
-    $form.Size = New-Object System.Drawing.Size(560, 905)
+    $form.Size = New-Object System.Drawing.Size(560, 955)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
@@ -579,6 +579,31 @@ function Show-MainWindow {
     $form.Controls.Add($tbPhone)
     $script:y += $rowH
 
+    # Telegram ID (optional — links user to Telegram bot for ticket notifications.
+    # User can find their ID by sending /myid to the bot. Either Email OR
+    # Telegram ID is enough to identify the employee server-side.)
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = 'Telegram ID'
+    $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
+    $l.Size = New-Object System.Drawing.Size(140, 20)
+    $form.Controls.Add($l)
+    $tbTelegram = New-Object System.Windows.Forms.TextBox
+    $tbTelegram.Location = New-Object System.Drawing.Point($inputX, $script:y)
+    $tbTelegram.Size = New-Object System.Drawing.Size($inputW, 22)
+    if ($script:Existing -and $script:Existing.TelegramChatId) {
+        $tbTelegram.Text = [string]$script:Existing.TelegramChatId
+    }
+    $form.Controls.Add($tbTelegram)
+    $script:y += 2
+    $lblTgHint = New-Object System.Windows.Forms.Label
+    $lblTgHint.Text = '(ทักบอท /myid เพื่อดูเลข Telegram ID ของคุณ — จะใส่หรือไม่ใส่ก็ได้)'
+    $lblTgHint.Location = New-Object System.Drawing.Point($inputX, ($script:y + $rowH - 4))
+    $lblTgHint.Size = New-Object System.Drawing.Size($inputW, 16)
+    $lblTgHint.ForeColor = [System.Drawing.Color]::FromArgb(110, 110, 110)
+    $lblTgHint.Font = New-Object System.Drawing.Font('Segoe UI', 8)
+    $form.Controls.Add($lblTgHint)
+    $script:y += $rowH + 12
+
     # Anti Virus + Add
     $l = New-Object System.Windows.Forms.Label
     $l.Text = 'Anti Virus'
@@ -707,9 +732,10 @@ function Show-MainWindow {
             $d  = if ($cbDept.SelectedItem)   { [string]$cbDept.SelectedItem }   else { '—' }
             $br = if ($cbBranch.SelectedItem) { [string]$cbBranch.SelectedItem } else { '—' }
             $em = $tbEmail.Text.Trim(); if (-not $em) { $em = '—' }
+            $tg = $tbTelegram.Text.Trim(); if (-not $tg) { $tg = '—' }
             $av = if ($cbAV.SelectedItem) { [string]$cbAV.SelectedItem } else { '—' }
             $lines.Add("User: $u   |   Dept: $d   |   Branch: $br")
-            $lines.Add("Email: $em")
+            $lines.Add("Email: $em   |   Telegram: $tg")
             $lines.Add("AV: $av  หมดอายุ $($dtExpire.Value.ToString('dd/MM/yyyy'))")
         }
         $lines.Add("PC: $($SysInfo.PCName)   |   S/N: $($SysInfo.SerialNumber)")
@@ -721,6 +747,7 @@ function Show-MainWindow {
     $cbDept.Add_SelectedIndexChanged({ Update-Preview })
     $cbBranch.Add_SelectedIndexChanged({ Update-Preview })
     $tbEmail.Add_TextChanged({ Update-Preview })
+    $tbTelegram.Add_TextChanged({ Update-Preview })
     $cbAV.Add_SelectedIndexChanged({ Update-Preview })
     $dtExpire.Add_ValueChanged({ Update-Preview })
     $cbStock.Add_CheckedChanged({ Update-Preview })
@@ -932,6 +959,7 @@ function Show-MainWindow {
         $btnRemBranch.Enabled = $serverReady
         $tbEmail.Enabled = $userMode
         $tbPhone.Enabled = $userMode
+        $tbTelegram.Enabled = $userMode
         $cbAV.Enabled = $userMode
         $btnAddAV.Enabled = $serverReady
         $btnRemAV.Enabled = $serverReady
@@ -975,13 +1003,18 @@ function Show-MainWindow {
                 StockOnly         = $stockMode
             }
             if (-not $stockMode) {
-                $payload['User']         = $tbUser.Text.Trim()
-                $payload['Department']   = [string]$cbDept.SelectedItem
-                $payload['Branch']       = [string]$cbBranch.SelectedItem
-                $payload['Email']        = $tbEmail.Text.Trim()
-                $payload['Phone']        = $tbPhone.Text.Trim()
-                $payload['Antivirus']    = [string]$cbAV.SelectedItem
-                $payload['AVExpireDate'] = $dtExpire.Value.ToString('yyyy-MM-dd')
+                $payload['User']           = $tbUser.Text.Trim()
+                $payload['Department']     = [string]$cbDept.SelectedItem
+                $payload['Branch']         = [string]$cbBranch.SelectedItem
+                $payload['Email']          = $tbEmail.Text.Trim()
+                $payload['Phone']          = $tbPhone.Text.Trim()
+                # Telegram ID — server uses it to link the Employee row to a
+                # bot conversation (so reporter gets push notifications).
+                # Either Email OR TelegramChatId is sufficient to identify a
+                # known employee; both empty = create new row.
+                $payload['TelegramChatId'] = $tbTelegram.Text.Trim()
+                $payload['Antivirus']      = [string]$cbAV.SelectedItem
+                $payload['AVExpireDate']   = $dtExpire.Value.ToString('yyyy-MM-dd')
             }
             $r = Invoke-WebApp -Method POST -Action 'submit' -Body @{ data = $payload }
             if ($r.ok) {

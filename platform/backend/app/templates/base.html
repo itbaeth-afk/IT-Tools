@@ -23,7 +23,7 @@
   <button class="btn btn-link text-light p-0 me-2" data-bs-toggle="offcanvas" data-bs-target="#sidebar" aria-controls="sidebar">
     <i class="bi bi-list fs-3"></i>
   </button>
-  <span class="brand-mini"><i class="bi bi-pc-display-horizontal"></i> IT Asset &amp; Repair</span>
+  <a class="brand-mini text-reset text-decoration-none" href="/" aria-label="กลับหน้าแรก"><i class="bi bi-pc-display-horizontal"></i> IT Asset &amp; Repair</a>
 </nav>
 
 <div class="layout">
@@ -32,10 +32,10 @@
       <h2 class="offcanvas-title h5 mb-0" id="sidebarLabel"><i class="bi bi-pc-display-horizontal" aria-hidden="true"></i> IT Asset &amp; Repair</h2>
       <button type="button" class="btn-close btn-close-white" data-bs-dismiss="offcanvas"></button>
     </div>
-    <div class="brand d-none d-md-flex">
+    <a class="brand d-none d-md-flex" href="/" aria-label="กลับหน้าแรก">
       <i class="bi bi-pc-display-horizontal"></i>
       <span>IT Asset &amp; Repair</span>
-    </div>
+    </a>
     <nav class="nav flex-column">
       <a class="nav-link {% if request.url.path == '/' %}active{% endif %}" href="/">
         <i class="bi bi-speedometer2"></i> <span>Dashboard</span>
