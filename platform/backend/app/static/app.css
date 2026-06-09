@@ -258,6 +258,23 @@ h3.card-title { font-size: 1rem; }
 tr.row-urgency-high  td:first-child { box-shadow: inset 3px 0 0 var(--state-danger-500); }
 tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stalled-500); }
 
+/* === Inbox action bar — sticky during 30+ row review (P1) ============== */
+/* Burst-processing pattern (branch onboarding = 30 PCs at once): the
+   action bar must stay reachable as admin scrolls the table. */
+.inbox-action-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.inbox-action-bar .selected-count {
+  font-variant-numeric: tabular-nums;
+}
+.inbox-action-bar .vr {
+  height: 32px;
+  align-self: center;
+  background: var(--hairline);
+}
+
 /* === Inline column-width tokens (no magic numbers in templates) ========= */
 .col-title-truncate {
   max-width: 280px;

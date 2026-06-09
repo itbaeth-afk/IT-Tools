@@ -1,61 +1,108 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="page-header">
-  <h1><i class="bi bi-inbox"></i> อนุมัติอุปกรณ์ใหม่ <span class="badge text-bg-warning">{{ rows|length }}</span></h1>
+  <h1><i class="bi bi-inbox"></i> อนุมัติอุปกรณ์ใหม่
+    <span class="badge bg-secondary">{{ rows|length }}</span>
+  </h1>
   <div class="actions">
-    <a href="/assets" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> รายการอุปกรณ์</a>
+    <a href="/assets" class="btn btn-outline-secondary">
+      <i class="bi bi-arrow-left"></i> รายการอุปกรณ์
+    </a>
   </div>
 </div>
 
 {% if not rows %}
-<div class="card"><div class="card-body text-center text-muted py-5">
-  <i class="bi bi-inbox" style="font-size:3rem;opacity:.3"></i>
-  <p class="mt-3 mb-0">ไม่มีอุปกรณ์รออนุมัติ — เครื่องที่ collector ส่งมาใหม่จะปรากฏที่นี่</p>
-</div></div>
+{# Use the system's empty-state token (consistent with /assets) — was a
+   one-off block previously per the critique. #}
+<div class="empty-state">
+  <svg class="empty-illust" viewBox="0 0 120 90" fill="none"
+       stroke="currentColor" stroke-width="1.5"
+       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M20 26h80a4 4 0 014 4v40a4 4 0 01-4 4H20a4 4 0 01-4-4V30a4 4 0 014-4z"/>
+    <path d="M16 48h20l6 8h36l6-8h20" stroke-dasharray="3 3"/>
+    <path d="M40 38h40M40 44h28" opacity="0.6"/>
+  </svg>
+  <p class="empty-title">ไม่มีอุปกรณ์รออนุมัติ</p>
+  <p class="empty-hint">
+    เครื่องที่ <strong>โปรแกรมเก็บข้อมูล</strong> ส่งมาใหม่จะปรากฏที่นี่ —
+    ติดตั้งโปรแกรมบน PC ใหม่แล้ว run sync ครั้งหนึ่งเพื่อให้รายการเข้ามา
+  </p>
+</div>
 {% else %}
 
 <form method="post" action="/assets/inbox/action" id="inbox-form">
-  <div class="card mb-3">
-    <div class="card-body d-flex flex-wrap gap-2 align-items-end">
-      <div class="flex-grow-1" style="min-width:240px">
-        <label class="form-label small text-muted mb-1">ผู้ใช้ที่จะผูก (ถ้าเลือก ‘อนุมัติ + ผูกกับคนนี้’)</label>
-        <select class="form-select" name="bulk_employee_id" id="bulk-emp">
-          <option value="">-- ใช้ผู้ใช้ที่ collector แจ้งมา --</option>
-          {% for e in employees %}
-          <option value="{{ e.id }}">{{ e.name }}{% if e.email %} · {{ e.email }}{% endif %}{% if e.asset_count %} · ⚠ มี {{ e.asset_count }} เครื่อง{% endif %}</option>
-          {% endfor %}
-        </select>
+  {# === Sticky action bar (P1 from critique) ============================ #}
+  <div class="inbox-action-bar card mb-3">
+    <div class="card-body">
+      <div class="row g-2 align-items-end">
+        <div class="col-12 col-lg-5">
+          <label class="form-label small text-muted mb-1" for="bulk-emp">
+            ผู้ใช้สำหรับ ‘อนุมัติ + ผูกกับผู้ใช้ที่เลือก’ (ตัวเลือกอื่นไม่ใช้ค่านี้)
+          </label>
+          <select class="form-select" name="bulk_employee_id" id="bulk-emp">
+            <option value="">-- ไม่เลือกผู้ใช้ (ใช้สำหรับปุ่มแรกเท่านั้น) --</option>
+            {% for e in employees %}
+            <option value="{{ e.id }}">{{ e.name }}{% if e.email %} · {{ e.email }}{% endif %}{% if e.department %} · {{ e.department }}{% endif %}{% if e.branch %} · {{ e.branch }}{% endif %}{% if e.asset_count %} · ⚠ มี {{ e.asset_count }} เครื่อง{% endif %}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12 col-lg-7 d-flex flex-wrap gap-2">
+          <span class="selected-count text-muted small align-self-center me-2"
+                id="selected-count" aria-live="polite">เลือก 0 รายการ</span>
+
+          {# === Cluster 1: assign (uses optional picker, never destructive) #}
+          <button type="submit" name="action" value="approve_as_collected"
+                  class="btn btn-success" id="btn-approve-collected">
+            <i class="bi bi-check2-square"></i> อนุมัติตามที่แจ้ง
+          </button>
+          <button type="submit" name="action" value="approve_with_emp"
+                  class="btn btn-outline-primary" id="btn-approve-with-emp" disabled
+                  title="เลือกผู้ใช้ในช่องด้านบนก่อน">
+            <i class="bi bi-person-check"></i> อนุมัติ + ผูกผู้ใช้ที่เลือก
+          </button>
+
+          <div class="vr d-none d-md-block"></div>
+
+          {# === Cluster 2: shelve (no picker, no employee) === #}
+          <button type="submit" name="action" value="stock" class="btn btn-outline-primary">
+            <i class="bi bi-box-seam"></i> เก็บเข้าสต็อก
+          </button>
+
+          <div class="vr d-none d-md-block"></div>
+
+          {# === Cluster 3: discard (destructive — modal confirms with count) === #}
+          <button type="button" class="btn btn-outline-danger"
+                  data-bs-toggle="modal" data-bs-target="#rejectConfirmModal">
+            <i class="bi bi-trash"></i> ปฏิเสธ (ลบ)
+          </button>
+        </div>
       </div>
-      <button type="submit" name="action" value="approve" class="btn btn-success">
-        <i class="bi bi-check2-square"></i> อนุมัติที่เลือก
-      </button>
-      <button type="submit" name="action" value="stock" class="btn btn-outline-primary">
-        <i class="bi bi-box-seam"></i> เก็บเป็น Stock
-      </button>
-      <button type="submit" name="action" value="reject" class="btn btn-outline-danger"
-              onclick="return confirm('ลบอุปกรณ์ที่เลือกออกถาวร? — ใช้กรณีที่เข้ามาผิด (เช่น เครื่อง demo)');">
-        <i class="bi bi-trash"></i> ปฏิเสธ (ลบ)
-      </button>
     </div>
   </div>
 
   <div class="card"><div class="card-body p-0">
     <div class="table-responsive">
-      <table class="table table-hover mb-0 align-middle">
+      <table class="table table-hover mb-0 align-middle" aria-label="อุปกรณ์รออนุมัติ">
         <thead class="table-light">
           <tr>
-            <th style="width:36px"><input type="checkbox" class="form-check-input" id="select-all"></th>
-            <th>เครื่อง</th>
-            <th>Brand / Model / Serial</th>
-            <th>ผู้ใช้ที่ collector แจ้ง</th>
-            <th>แผนก / สาขา</th>
-            <th>วันที่ส่ง</th>
+            <th scope="col" style="width:36px">
+              <input type="checkbox" class="form-check-input" id="select-all"
+                     aria-label="เลือก/ยกเลิกทั้งหมด">
+            </th>
+            <th scope="col">เครื่อง</th>
+            <th scope="col">Brand / Model / Serial</th>
+            <th scope="col">ผู้ใช้ที่โปรแกรมเก็บข้อมูลแจ้ง</th>
+            <th scope="col">แผนก / สาขา</th>
+            <th scope="col">วันที่ส่ง</th>
           </tr>
         </thead>
         <tbody>
           {% for a in rows %}
           <tr>
-            <td><input type="checkbox" class="form-check-input row-check" name="ids" value="{{ a.id }}"></td>
+            <td><input type="checkbox" class="form-check-input row-check"
+                       name="ids" value="{{ a.id }}"
+                       data-label="{{ a.device_code or a.pc_name or a.serial_number or ('#%d' % a.id) }}"
+                       aria-label="เลือก {{ a.device_code or a.pc_name or 'อุปกรณ์ #' ~ a.id }}"></td>
             <td>
               <strong>{{ a.device_code or a.pc_name or '—' }}</strong>
               {% if a.pc_name and a.device_code %}<div class="small text-muted">{{ a.pc_name }}</div>{% endif %}
@@ -89,24 +136,111 @@
       </table>
     </div>
   </div></div>
+
+  {# === Reject confirm modal — replaces the bare confirm() ============== #}
+  <div class="modal fade" id="rejectConfirmModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title text-danger">
+            <i class="bi bi-exclamation-triangle"></i> ลบอุปกรณ์ออกถาวร?
+          </h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div class="modal-body">
+          <p>กำลังจะลบ <strong id="reject-count">0</strong> อุปกรณ์:</p>
+          <ul id="reject-list" class="small text-muted" style="max-height:200px;overflow-y:auto"></ul>
+          <p class="mt-3 text-muted small">
+            การลบเป็นการ <strong>ลบถาวร</strong> ไม่สามารถกู้คืนได้.
+            ใช้ใน case ที่ส่งเข้ามาผิด (เครื่อง demo, test) เท่านั้น
+          </p>
+          <div class="mt-3">
+            <label for="reject-confirm-input" class="form-label small">
+              พิมพ์ <code>DELETE</code> เพื่อยืนยัน
+            </label>
+            <input type="text" class="form-control" id="reject-confirm-input"
+                   autocomplete="off">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" name="action" value="reject"
+                  class="btn btn-danger" id="reject-confirm-btn" disabled>
+            <i class="bi bi-trash"></i> ลบถาวร
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
 </form>
 
 <script>
 (function () {
   const all = document.getElementById('select-all');
   const checks = document.querySelectorAll('.row-check');
+  const counter = document.getElementById('selected-count');
+  const empSelect = document.getElementById('bulk-emp');
+  const btnWithEmp = document.getElementById('btn-approve-with-emp');
+  const rejectList = document.getElementById('reject-list');
+  const rejectCount = document.getElementById('reject-count');
+  const rejectInput = document.getElementById('reject-confirm-input');
+  const rejectBtn = document.getElementById('reject-confirm-btn');
+
+  function selectedRows() {
+    return Array.from(checks).filter(c => c.checked);
+  }
+  function refresh() {
+    const n = selectedRows().length;
+    counter.textContent = 'เลือก ' + n + ' รายการ';
+    // Indeterminate state on select-all when partial
+    all.checked = (n > 0 && n === checks.length);
+    all.indeterminate = (n > 0 && n < checks.length);
+  }
+  function refreshApproveWithEmp() {
+    btnWithEmp.disabled = !(empSelect.value && selectedRows().length);
+  }
+
   all.addEventListener('change', () => {
     checks.forEach(c => { c.checked = all.checked; });
+    refresh(); refreshApproveWithEmp();
   });
-  // Block submit if no rows ticked — server flashes the same message, but
-  // catching it client-side avoids the round-trip + scroll-reset.
+  checks.forEach(c => c.addEventListener('change', () => {
+    refresh(); refreshApproveWithEmp();
+  }));
+  empSelect.addEventListener('change', refreshApproveWithEmp);
+
+  // Reject modal: populate the list of rows about to be deleted
+  document.getElementById('rejectConfirmModal').addEventListener('show.bs.modal', () => {
+    const sel = selectedRows();
+    if (!sel.length) {
+      // Defer — Bootstrap will still show; the modal body says 0 rows
+      rejectCount.textContent = '0';
+      rejectList.innerHTML = '<li class="text-muted">ยังไม่ได้เลือกอุปกรณ์</li>';
+      rejectBtn.disabled = true;
+      return;
+    }
+    rejectCount.textContent = sel.length;
+    rejectList.innerHTML = sel.slice(0, 20).map(c =>
+      '<li>' + c.dataset.label + '</li>').join('') +
+      (sel.length > 20 ? `<li class="text-muted">…และอีก ${sel.length - 20} เครื่อง</li>` : '');
+    rejectBtn.disabled = true;
+    rejectInput.value = '';
+    setTimeout(() => rejectInput.focus(), 100);
+  });
+  rejectInput.addEventListener('input', () => {
+    rejectBtn.disabled = (rejectInput.value !== 'DELETE' || selectedRows().length === 0);
+  });
+
+  // Block submit if no rows ticked (other than the modal which has its
+  // own gate). The non-reject buttons need this guard.
   document.getElementById('inbox-form').addEventListener('submit', e => {
-    const any = Array.from(checks).some(c => c.checked);
-    if (!any) {
+    if (!selectedRows().length) {
       e.preventDefault();
       alert('กรุณาเลือกอุปกรณ์อย่างน้อย 1 เครื่อง');
     }
   });
+
+  refresh(); refreshApproveWithEmp();
 })();
 </script>
 {% endif %}

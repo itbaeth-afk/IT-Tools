@@ -1852,6 +1852,24 @@ def assets_inbox(request: Request, db: Session = Depends(get_db)):
 
 @router.post("/assets/inbox/action")
 async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
+    """Bulk action for PENDING assets.
+
+    Two explicit "approve" actions resolve the P0 footgun from critique
+    R1 (single Approve button silently overwrote collector-guessed users
+    when a bulk_employee_id was set):
+
+      - `approve_as_collected`: keep whatever user the collector reported
+        (a.employee_id stays as-is). bulk_employee_id IGNORED.
+      - `approve_with_emp`: overwrite a.employee_id with bulk_employee_id
+        for every selected row. Requires bulk_employee_id non-empty.
+      - `approve`: legacy alias — same as approve_as_collected when no
+        bulk_employee_id, same as approve_with_emp when set. Kept so old
+        forms don't break.
+      - `stock`: clear employee_id, status=Available. bulk_employee_id IGNORED.
+      - `reject`: hard delete. bulk_employee_id IGNORED.
+
+    Returns flash with n_done + n_skipped (race rows).
+    """
     form = await request.form()
     action = (form.get("action") or "").strip()
     ids_raw = form.getlist("ids")
@@ -1859,23 +1877,31 @@ async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
     if not ids:
         return flash("/assets/inbox", "ไม่ได้เลือกอุปกรณ์", "warning")
 
-    # Optional bulk assignment: admin picked a single employee in the
-    # bulk-action bar and clicked "Approve & assign to X".
     bulk_eid_raw = (form.get("bulk_employee_id") or "").strip()
     bulk_eid = int(bulk_eid_raw) if bulk_eid_raw.isdigit() else None
 
+    if action == "approve_with_emp" and not bulk_eid:
+        return flash("/assets/inbox",
+                     "ต้องเลือกผู้ใช้ก่อนกด ‘อนุมัติ + ผูกกับผู้ใช้’", "warning")
+
     actor = request.session.get("user", "web")
-    n = 0
+    n_done = 0
+    n_skipped = 0
     for aid in ids:
         a = db.get(Asset, aid)
         if not a or a.status != AssetStatus.PENDING:
-            continue  # ignore race / not-pending rows silently
+            n_skipped += 1
+            continue
         if action == "reject":
-            db.delete(a)
-            n += 1
+            db.delete(a); n_done += 1
             continue
         before = asset_snapshot(a)
-        if action == "approve":
+        if action == "approve_as_collected":
+            a.status = AssetStatus.ACTIVE if a.employee_id else AssetStatus.AVAILABLE
+        elif action == "approve_with_emp":
+            a.employee_id = bulk_eid
+            a.status = AssetStatus.ACTIVE
+        elif action == "approve":  # legacy
             if bulk_eid:
                 a.employee_id = bulk_eid
             a.status = AssetStatus.ACTIVE if a.employee_id else AssetStatus.AVAILABLE
@@ -1883,13 +1909,23 @@ async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
             a.employee_id = None
             a.status = AssetStatus.AVAILABLE
         else:
+            n_skipped += 1
             continue
         log_asset_changes(db, a, before, actor=actor)
-        n += 1
+        n_done += 1
     db.commit()
-    label = {"approve": "อนุมัติ", "stock": "เก็บเป็น stock",
-             "reject":  "ปฏิเสธและลบ"}.get(action, "ดำเนินการ")
-    return flash("/assets/inbox", f"{label} {n} เครื่อง", "success")
+    label_map = {
+        "approve_as_collected": "อนุมัติตามที่โปรแกรมเก็บข้อมูลแจ้ง",
+        "approve_with_emp":     "อนุมัติและผูกกับผู้ใช้",
+        "approve":              "อนุมัติ",
+        "stock":                "เก็บเข้าสต็อก",
+        "reject":               "ปฏิเสธและลบ",
+    }
+    label = label_map.get(action, "ดำเนินการ")
+    msg = f"{label} {n_done} เครื่อง"
+    if n_skipped:
+        msg += f" — ข้าม {n_skipped} เครื่อง (อาจถูกอนุมัติโดยคนอื่นแล้ว)"
+    return flash("/assets/inbox", msg, "success" if n_done else "warning")
 
 
 @router.get("/assets/{asset_id}", response_class=HTMLResponse)
