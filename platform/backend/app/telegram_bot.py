@@ -27,6 +27,7 @@ from datetime import datetime
 from sqlalchemy import func
 
 from . import assignment as asn
+from .assignment import web_notify
 from .database import SessionLocal
 from .models import (
     Asset,
@@ -38,6 +39,7 @@ from .models import (
     TicketCategory,
     TicketStatus,
     User,
+    WebNotificationKind,
 )
 from .util import gen_ticket_code
 
@@ -338,32 +340,62 @@ def _pick_asset(token, chat_id, message_id, category: str):
          reply_markup={"inline_keyboard": rows})
 
 
-def _ask_description(token, chat_id, message_id, category: str, asset_id: int):
-    """Step 3 of /new: ask user to type the problem details. Stash
-    {category, asset_id} in state; the message handler picks up the text
-    reply and calls _create_ticket()."""
+def _pick_priority(token, chat_id, message_id, category: str, asset_id: int):
+    """Step 3 of /new: ask urgency. Maps to Ticket.priority. F-IT-01 only
+    has ปกติ/ด่วน (2 options) — we expose those two and reserve URGENT
+    for admin escalation in the web UI."""
+    if category not in TicketCategory.ALL:
+        return
+    rows = [
+        [{"text": "🟢 ปกติ",
+          "callback_data": f"prio:{category}:{asset_id or 0}:normal"}],
+        [{"text": "🔴 ด่วน",
+          "callback_data": f"prio:{category}:{asset_id or 0}:high"}],
+        [{"text": "❌ ยกเลิก", "callback_data": "end"}],
+    ]
+    edit(token, chat_id, message_id,
+         f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n\n"
+         f"เลือก<b>ความจำเป็น</b>:\n"
+         f"<i>ปกติ</i> — รอคิวตามลำดับ\n"
+         f"<i>ด่วน</i> — แจ้งเตือนแอดมินทันที",
+         reply_markup={"inline_keyboard": rows})
+
+
+def _ask_description(token, chat_id, message_id, category: str,
+                     asset_id: int, priority: str = "normal"):
+    """Step 4 of /new: ask user to type the problem details. Stash
+    {category, asset_id, priority} in state; the message handler picks
+    up the text reply and calls _create_ticket()."""
     _chat_state[chat_id] = {
         "flow": "new_ticket",
         "step": "description",
         "category": category,
         "asset_id": asset_id or 0,
+        "priority": priority,
     }
+    prio_label = "🔴 ด่วน" if priority == "high" else "🟢 ปกติ"
     rows = [
         [{"text": "⏭ ข้าม (ส่งโดยไม่ระบุรายละเอียด)",
-          "callback_data": f"skip_desc:{category}:{asset_id or 0}"}],
+          "callback_data": f"skip_desc:{category}:{asset_id or 0}:{priority}"}],
         [{"text": "❌ ยกเลิก", "callback_data": "end"}],
     ]
     edit(token, chat_id, message_id,
-         f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n\n"
+         f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
+         f"ความจำเป็น: <b>{prio_label}</b>\n\n"
          f"<b>พิมพ์รายละเอียดปัญหา</b> ที่พบมาในข้อความถัดไป\n"
          f"(หรือกด 'ข้าม' ถ้ายังไม่อยากพิมพ์ตอนนี้)",
          reply_markup={"inline_keyboard": rows})
 
 
 def _create_ticket(token, chat_id, category: str, asset_id: int | None,
-                   description: str | None, message_id: int | None = None):
+                   description: str | None, message_id: int | None = None,
+                   priority: str = Priority.NORMAL):
     if category not in TicketCategory.ALL:
         return
+    # Whitelist accepted priorities — bot only sets normal/high; URGENT is
+    # for admin escalation only.
+    if priority not in (Priority.NORMAL, Priority.HIGH):
+        priority = Priority.NORMAL
     with SessionLocal() as db:
         emp = _employee_for_chat(db, chat_id)
         if not emp:
@@ -383,7 +415,7 @@ def _create_ticket(token, chat_id, category: str, asset_id: int | None,
             department=emp.department,
             branch=emp.branch,
             category=category,
-            priority=Priority.NORMAL,
+            priority=priority,
             title=title,
             description=desc,
             status=TicketStatus.STALLED,
@@ -416,11 +448,18 @@ def _create_ticket(token, chat_id, category: str, asset_id: int | None,
 
 
 def _enqueue_new_ticket_admin_pings(db, ticket: Ticket, assigned_to: User | None):
-    """Tell IT staff about the new ticket.
+    """Tell IT staff about the new ticket — **mirrored web + Telegram**.
+
+    Per user request: notifications must arrive on BOTH channels with the
+    same content. Web bell badge + Telegram push fire from the same call
+    so admin sees the same alert wherever they're looking.
 
       * round-robin → only the picked assignee gets pinged
-      * self-pull / no assignee → broadcast to every eligible admin who's
-        connected the bot, so anyone can claim it
+      * self-pull / no assignee → broadcast to every eligible admin
+
+    Round-robin already fires the web_notify inside assign_new_ticket
+    (assignee path). Pool-mode admins didn't get a web notification
+    before — now they do, matching what the Telegram outbox does.
     """
     payload = json.dumps({
         "code": ticket.code,
@@ -429,18 +468,44 @@ def _enqueue_new_ticket_admin_pings(db, ticket: Ticket, assigned_to: User | None
         "reporter": ticket.reporter_name,
         "department": ticket.department,
     }, ensure_ascii=False)
-    targets: list[User]
+
+    # Determine targets
     if assigned_to:
-        targets = [assigned_to] if assigned_to.telegram_chat_id else []
-        kind = NotificationKind.TICKET_ASSIGNED
+        targets = [assigned_to]
+        tg_kind = NotificationKind.TICKET_ASSIGNED
+        web_kind = WebNotificationKind.TICKET_ASSIGNED
+        # web_notify for assignee already fired in assign_new_ticket;
+        # don't double-notify the web side.
+        web_already_notified = True
     else:
-        targets = [u for u in asn.eligible_admins(db) if u.telegram_chat_id]
-        kind = NotificationKind.TICKET_CREATED_ADMIN
+        targets = asn.eligible_admins(db)
+        tg_kind = NotificationKind.TICKET_CREATED_ADMIN
+        # Reuse TICKET_ASSIGNED — same urgency tier ("งานเข้ามาที่คุณ" vs
+        # "งานเข้ามาที่พูล"); title text discriminates.
+        web_kind = WebNotificationKind.TICKET_ASSIGNED
+        web_already_notified = False
+
+    # Build a single human-readable text shared by both channels so the
+    # admin sees the same alert content on web + Telegram.
+    prio = ticket.priority or "normal"
+    prio_label = "🔴 ด่วน" if prio == "high" else (
+        "🚨 เร่งด่วน" if prio == "urgent" else "")
+    title_text = (f"งานใหม่ {ticket.code}" + (f" · {prio_label}" if prio_label else ""))
+    body_text = f"{ticket.title} (ผู้แจ้ง: {ticket.reporter_name or '—'})"
+    link = f"/tickets/{ticket.id}"
+
     for u in targets:
-        db.add(NotificationOutbox(
-            kind=kind, chat_id=u.telegram_chat_id,
-            ticket_id=ticket.id, payload=payload,
-        ))
+        # --- Telegram push (only if user connected the bot) ---
+        if u.telegram_chat_id:
+            db.add(NotificationOutbox(
+                kind=tg_kind, chat_id=u.telegram_chat_id,
+                ticket_id=ticket.id, payload=payload,
+            ))
+        # --- Web bell notification (only when not already done by
+        # assign_new_ticket) ---
+        if not web_already_notified:
+            web_notify(db, u.id, web_kind,
+                       title=title_text, body=body_text, link=link)
 
 
 # === Callback dispatcher ====================================================
@@ -491,20 +556,35 @@ def handle_callback(token, chat_id, message_id, data, cb_id):
             edit(token, chat_id, message_id, "\n".join(lines),
                  reply_markup=kb_continue_or_end())
         return
-    # /new flow callbacks: cat:<key> → asset:<key>:<id> → skip_desc:<key>:<id>
+    # /new flow callbacks (4-step):
+    #   cat:<key> → asset:<key>:<id> → prio:<key>:<id>:<priority> →
+    #   description text (via _chat_state) OR skip_desc:<key>:<id>:<priority>
     if data.startswith("cat:"):
         _pick_asset(token, chat_id, message_id, data.split(":", 1)[1])
         return
     if data.startswith("asset:"):
         _, category, asset_id_s = data.split(":", 2)
         asset_id = int(asset_id_s) if asset_id_s != "0" else None
-        _ask_description(token, chat_id, message_id, category, asset_id or 0)
+        _pick_priority(token, chat_id, message_id, category, asset_id or 0)
+        return
+    if data.startswith("prio:"):
+        _, category, asset_id_s, priority = data.split(":", 3)
+        asset_id = int(asset_id_s) if asset_id_s != "0" else None
+        _ask_description(token, chat_id, message_id,
+                         category, asset_id or 0, priority=priority)
         return
     if data.startswith("skip_desc:"):
-        _, category, asset_id_s = data.split(":", 2)
+        parts = data.split(":", 3)
+        # Backward-compat with old 3-part callbacks (no priority)
+        if len(parts) == 4:
+            _, category, asset_id_s, priority = parts
+        else:
+            _, category, asset_id_s = parts
+            priority = Priority.NORMAL
         asset_id = int(asset_id_s) if asset_id_s != "0" else None
         _create_ticket(token, chat_id, category, asset_id,
-                       description=None, message_id=message_id)
+                       description=None, message_id=message_id,
+                       priority=priority)
         return
     # Unknown
     edit(token, chat_id, message_id, "คำสั่งหมดอายุ พิมพ์ /help")
@@ -595,12 +675,14 @@ def _dispatch(token, update):
                 handle_register_email(token, chat_id, text)
             elif (state.get("flow") == "new_ticket"
                   and state.get("step") == "description"):
-                # Step 3 of /new: user just typed the problem details.
+                # Final step of /new: user typed the problem details.
+                # Priority was set in the earlier _pick_priority step.
                 _create_ticket(
                     token, chat_id,
                     category=state.get("category"),
                     asset_id=state.get("asset_id") or None,
                     description=text,
+                    priority=state.get("priority", "normal"),
                 )
             else:
                 send(token, chat_id, "พิมพ์ /help เพื่อดูคำสั่ง")

@@ -1593,7 +1593,13 @@ def ticket_new_submit(
     assignment.add_event(db, ticket, EventType.CREATED,
                          actor=request.session.get("user", "web"),
                          note=f"Ticket created via dashboard ({ticket.code})")
-    assignment.assign_new_ticket(db, ticket)   # apply intake policy
+    assigned = assignment.assign_new_ticket(db, ticket)   # apply intake policy
+    # Mirror notifications across web + Telegram (per user request):
+    # this fires web_notify for pool admins AND Telegram outbox to whoever
+    # has linked their bot. assign_new_ticket already handled the assignee
+    # web_notify path; this fills in the Telegram + pool-mode gap.
+    from .. import telegram_bot
+    telegram_bot._enqueue_new_ticket_admin_pings(db, ticket, assigned)
     db.commit()
     # "บันทึก + เปิดใบใหม่" path — bursty intake (admin filing 5 calls
     # back-to-back) gets to skip the detail page + back-button bounce.
