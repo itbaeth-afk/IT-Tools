@@ -12,7 +12,7 @@
 <form class="filter-row row g-2" method="get">
   <div class="col-12 col-md-5">
     <input class="form-control" name="q" value="{{ filters.q or '' }}"
-           placeholder="ค้นชื่อ / Brand / Model">
+           placeholder="ค้นหา ชื่อ / ยี่ห้อ / รุ่น">
   </div>
   <div class="col-6 col-md-3">
     <select class="form-select" name="category">
@@ -29,7 +29,7 @@
     </select>
   </div>
   <div class="col-12 col-md-2 d-grid">
-    <button class="btn btn-primary"><i class="bi bi-funnel"></i> Filter</button>
+    <button class="btn btn-primary"><i class="bi bi-funnel"></i> กรอง</button>
   </div>
 </form>
 
@@ -170,7 +170,7 @@
   <div class="col-12 col-xl-4">
     <div class="card">
       <div class="card-body">
-        <h2 class="card-title"><i class="bi bi-people"></i> เบิกบ่อยที่สุด (Top 20)</h2>
+        <h2 class="card-title"><i class="bi bi-people"></i> เบิกบ่อยที่สุด (20 อันดับแรก)</h2>
         {% if by_user %}
         <table class="table table-sm align-middle mb-0">
           <thead><tr><th>ผู้รับ</th><th class="text-end">รวม</th></tr></thead>
@@ -204,7 +204,7 @@
           <div class="row g-2">
             <div class="col-md-7">
               <label class="form-label">ชื่อรายการ *</label>
-              <input class="form-control" name="name" required placeholder="เช่น เมาส์ Logitech M-185">
+              <input class="form-control" name="name" required placeholder="เช่น เมาส์ หรือคีย์บอร์ด">
             </div>
             <div class="col-md-5">
               <label class="form-label">หมวด</label>
@@ -212,9 +212,9 @@
                 {% for c in CATEGORIES %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
               </select>
             </div>
-            <div class="col-md-6"><label class="form-label">Brand</label>
+            <div class="col-md-6"><label class="form-label">ยี่ห้อ</label>
               <input class="form-control" name="brand"></div>
-            <div class="col-md-6"><label class="form-label">Model</label>
+            <div class="col-md-6"><label class="form-label">รุ่น</label>
               <input class="form-control" name="model"></div>
             <div class="col-md-4"><label class="form-label">หน่วย</label>
               <input class="form-control" name="unit" value="ชิ้น"></div>

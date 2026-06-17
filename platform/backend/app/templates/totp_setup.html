@@ -45,7 +45,7 @@
           <li>แอปจะแสดงรหัส 6 หลัก ใส่ในช่องด้านล่างเพื่อยืนยัน</li>
         </ol>
         <details class="small mt-3">
-          <summary class="text-muted" style="cursor:pointer">ใส่ secret ด้วยมือแทน (กรณี scan QR ไม่ได้)</summary>
+          <summary class="text-muted" style="cursor:pointer">ใส่รหัสด้วยตัวเองแทน (กรณีสแกน QR ไม่ได้)</summary>
           <div class="mt-2">
             <p class="mb-1 text-muted">เปิดแอป Authenticator → เลือก "Enter setup key" แล้วใส่:</p>
             <code class="d-block p-2 bg-light"
@@ -81,7 +81,7 @@
           {{ qr_svg | safe }}
         </div>
         <p class="small text-muted mt-2 mb-0" style="word-break:break-all">
-          Issuer: {{ app_name }}
+          ระบบ: {{ app_name }}
         </p>
       </div>
     </div>

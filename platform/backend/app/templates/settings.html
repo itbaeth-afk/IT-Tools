@@ -50,14 +50,14 @@
             <input class="form-check-input" type="radio" name="assignment_mode" id="m1"
                    value="round_robin" {% if assignment_mode=='round_robin' %}checked{% endif %}>
             <label class="form-check-label" for="m1">
-              ตามลำดับ (Round-robin)
+              ตามลำดับ (มอบหมายเวียนคน)
             </label>
           </div>
           <div class="form-check mb-3">
             <input class="form-check-input" type="radio" name="assignment_mode" id="m2"
                    value="self_pull" {% if assignment_mode=='self_pull' %}checked{% endif %}>
             <label class="form-check-label" for="m2">
-              ดึงเอง (Self-pull)
+              ดึงเอง (แอดมินรับงานเอง)
             </label>
           </div>
           <button class="btn btn-primary"><i class="bi bi-check2"></i> บันทึก</button>
@@ -111,7 +111,7 @@
                 {% if u.telegram_chat_id %}<code class="small">{{ u.telegram_chat_id }}</code>
                 {% else %}<span class="text-muted small">—</span>{% endif %}
                 <button class="btn btn-link btn-sm p-0 ms-1" data-bs-toggle="modal"
-                        data-bs-target="#tgModal-{{ u.id }}" title="แก้ Telegram chat ID">
+                        data-bs-target="#tgModal-{{ u.id }}" title="แก้ไข Telegram ID">
                   <i class="bi bi-pencil-square"></i>
                 </button>
               </td>
@@ -151,7 +151,7 @@
                   </button>
                   {% if u.totp_enabled %}
                   <form method="post" action="/users/{{ u.id }}/disable-totp" class="d-inline"
-                        onsubmit="return confirm('ปิด 2FA ของ {{ u.username }}? (ใช้กรณีหายมือถือ)');">
+                        onsubmit="return confirm('ปิด 2FA ของ {{ u.username }}?');">
                     <button class="btn btn-outline-info" aria-label="ปิด 2FA">
                       <i class="bi bi-shield-x" aria-hidden="true"></i>
                     </button>
@@ -188,11 +188,11 @@
             {# Telegram chat id edit modal #}
             <div class="modal fade" id="tgModal-{{ u.id }}" tabindex="-1">
               <div class="modal-dialog"><div class="modal-content"><form method="post" action="/users/{{ u.id }}/telegram">
-                <div class="modal-header"><h2 class="modal-title">Telegram chat ID — {{ u.username }}</h2>
+                <div class="modal-header"><h2 class="modal-title">Telegram ID — {{ u.username }}</h2>
                   <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
                 <div class="modal-body">
                   <input class="form-control" name="telegram_chat_id"
-                         value="{{ u.telegram_chat_id or '' }}" placeholder="123456789">
+                         value="{{ u.telegram_chat_id or '' }}" placeholder="ตัวเลข Telegram ID">
                 </div>
                 <div class="modal-footer">
                   <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
@@ -211,7 +211,7 @@
   <div class="tab-pane fade {% if active_tab=='employees' %}show active{% endif %}" id="tab-employees" role="tabpanel">
     <div class="d-flex justify-content-end mb-3 flex-wrap gap-2">
       <a class="btn btn-outline-secondary" href="/employees/import/template.xlsx"
-         title="ดาวน์โหลดไฟล์ตัวอย่าง 5 คอลัมน์: name / email / department / branch / phone">
+         title="ดาวน์โหลดไฟล์ตัวอย่างสำหรับนำเข้าพนักงาน">
         <i class="bi bi-download"></i> ดาวน์โหลด template
       </a>
       <button class="btn btn-outline-primary" data-bs-toggle="modal" data-bs-target="#importEmpModal">
@@ -237,13 +237,12 @@
                 <input class="form-control" type="file" name="file" id="emp-import-file"
                        accept=".xlsx" required>
                 <small class="form-text text-muted d-block mt-2">
-                  คอลัมน์: <code>name</code> (จำเป็น), <code>email</code>, <code>department</code>,
-                  <code>branch</code>, <code>phone</code> — รับชื่อหัวคอลัมน์ภาษาไทย (ชื่อ, อีเมล, แผนก…)
-                  ได้เช่นกัน
+                  ไฟล์ต้องมีคอลัมน์ <strong>ชื่อ</strong> (จำเป็น), อีเมล, แผนก, สาขา, เบอร์โทร —
+                  รองรับชื่อคอลัมน์ภาษาอังกฤษด้วย
                 </small>
                 <small class="form-text text-muted d-block mt-2">
-                  <i class="bi bi-info-circle"></i> ถ้าอีเมลซ้ำกับที่มีอยู่ ระบบจะ <strong>เติมข้อมูล</strong>
-                  ที่ยังว่าง (ไม่ทับข้อมูลเดิม) — กันพิมพ์ผิดจาก HR
+                  <i class="bi bi-info-circle"></i> หากอีเมลซ้ำกับที่มีอยู่ ระบบจะ <strong>เติมข้อมูล</strong>
+                  ที่ยังว่างเท่านั้น (ไม่ทับข้อมูลเดิม)
                 </small>
               </div>
             </div>
@@ -327,9 +326,9 @@
                     <div class="row g-2">
                       <div class="col-md-6"><label class="form-label">ชื่อ *</label>
                         <input class="form-control" name="name" value="{{ emp.name }}" required></div>
-                      <div class="col-md-6"><label class="form-label">Telegram chat ID</label>
+                      <div class="col-md-6"><label class="form-label">Telegram ID</label>
                         <input class="form-control" name="telegram_chat_id" value="{{ emp.telegram_chat_id or '' }}"
-                               placeholder="ใส่ทีหลังก็ได้"></div>
+                               placeholder="(ไม่บังคับ)"></div>
                       <div class="col-md-6"><label class="form-label">แผนก</label>
                         <select class="form-select" name="department">
                           <option value="">-- ไม่ระบุ --</option>
@@ -344,9 +343,9 @@
                           <option value="{{ b.name }}" {% if emp.branch == b.name %}selected{% endif %}>{{ b.name }}</option>
                           {% endfor %}
                         </select></div>
-                      <div class="col-md-6"><label class="form-label">Email</label>
+                      <div class="col-md-6"><label class="form-label">อีเมล</label>
                         <input class="form-control" name="email" value="{{ emp.email or '' }}"></div>
-                      <div class="col-md-6"><label class="form-label">Phone</label>
+                      <div class="col-md-6"><label class="form-label">เบอร์โทร</label>
                         <input class="form-control" name="phone" value="{{ emp.phone or '' }}"></div>
                     </div>
                     {% if emp.assets %}
@@ -368,8 +367,8 @@
             </div>
             {% else %}
             <tr><td colspan="6" class="text-center text-muted py-4">
-              ยังไม่มีพนักงาน — รันโปรแกรมดึงข้อมูลจะสร้างให้อัตโนมัติ
-              หรือกด "เพิ่มพนักงาน" เพื่อใส่เองล่วงหน้า
+              ยังไม่มีพนักงาน — ระบบจะสร้างให้อัตโนมัติเมื่อมีการส่งข้อมูล
+              หรือกด "เพิ่มพนักงาน" เพื่อเพิ่มล่วงหน้า
             </td></tr>
             {% endfor %}
           </tbody>
@@ -384,7 +383,7 @@
       <div class="col-md-4">
         <div class="card h-100">
           <div class="card-body">
-            <h2 class="card-title">แผนก (Department)</h2>
+            <h2 class="card-title">แผนก</h2>
             <form method="post" action="/options/department/new" class="d-flex gap-2 mb-3">
               <input class="form-control" name="name" required>
               <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
@@ -408,7 +407,7 @@
       <div class="col-md-4">
         <div class="card h-100">
           <div class="card-body">
-            <h2 class="card-title">สาขา (Branch)</h2>
+            <h2 class="card-title">สาขา</h2>
             <form method="post" action="/options/branch/new" class="d-flex gap-2 mb-3">
               <input class="form-control" name="name" required>
               <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
@@ -564,7 +563,7 @@
             <label class="form-label" for="tg-token">Bot token</label>
             <input class="form-control" id="tg-token" name="token" type="password"
                    autocomplete="off"
-                   placeholder="{% if system.telegram_token_set %}••••••••• (เว้นว่าง = ไม่เปลี่ยน){% else %}123456:ABC...{% endif %}">
+                   placeholder="{% if system.telegram_token_set %}••••••••• (เว้นว่าง = ไม่เปลี่ยน){% else %}ใส่ token จาก @BotFather{% endif %}">
           </fieldset>
           <div class="edit-actions mt-3 d-none">
             <button class="btn btn-primary">
@@ -601,10 +600,10 @@
           <fieldset disabled>
             <div class="row g-3">
               <div class="col-md-8">
-                <label class="form-label" for="smtp-host">SMTP host</label>
+                <label class="form-label" for="smtp-host">เซิร์ฟเวอร์ SMTP</label>
                 <input class="form-control" id="smtp-host" name="smtp_host"
                        value="{{ system.smtp_host or '' }}"
-                       placeholder="smtp.gmail.com">
+                       placeholder="เช่น smtp.example.com">
               </div>
               <div class="col-md-4">
                 <label class="form-label" for="smtp-port">Port</label>
@@ -612,29 +611,29 @@
                        value="{{ system.smtp_port }}" min="1" max="65535">
               </div>
               <div class="col-md-6">
-                <label class="form-label" for="smtp-user">Username</label>
+                <label class="form-label" for="smtp-user">ชื่อผู้ใช้</label>
                 <input class="form-control" id="smtp-user" name="smtp_user"
                        autocomplete="off"
                        value="{{ system.smtp_user or '' }}">
               </div>
               <div class="col-md-6">
-                <label class="form-label" for="smtp-pw">Password</label>
+                <label class="form-label" for="smtp-pw">รหัสผ่าน</label>
                 <input class="form-control" id="smtp-pw" name="smtp_password" type="password"
                        autocomplete="off"
                        placeholder="{% if system.smtp_password_set %}••••••••• (เว้นว่าง = ไม่เปลี่ยน){% else %}รหัสผ่าน{% endif %}">
               </div>
               <div class="col-12">
-                <label class="form-label" for="smtp-from">From address</label>
+                <label class="form-label" for="smtp-from">อีเมลผู้ส่ง</label>
                 <input class="form-control" id="smtp-from" name="smtp_from"
                        value="{{ system.smtp_from or '' }}"
-                       placeholder="it-tools@yourcompany.com">
+                       placeholder="noreply@example.com">
               </div>
               <div class="col-md-6">
                 <div class="form-check">
                   <input class="form-check-input" type="checkbox" id="smtp-tls" name="smtp_use_tls"
                          {% if system.smtp_use_tls %}checked{% endif %}>
                   <label class="form-check-label" for="smtp-tls">
-                    STARTTLS (ปกติเปิดสำหรับ port 587)
+                    ใช้ STARTTLS (สำหรับ port 587)
                   </label>
                 </div>
               </div>
@@ -643,7 +642,7 @@
                   <input class="form-check-input" type="checkbox" id="smtp-ssl" name="smtp_use_ssl"
                          {% if system.smtp_use_ssl %}checked{% endif %}>
                   <label class="form-check-label" for="smtp-ssl">
-                    Implicit SSL (port 465)
+                    ใช้ SSL (สำหรับ port 465)
                   </label>
                 </div>
               </div>
@@ -663,7 +662,7 @@
           <div class="col-md-8">
             <label class="form-label small mb-1" for="test-to">ทดสอบส่งอีเมลไปที่</label>
             <input class="form-control form-control-sm" id="test-to" name="to"
-                   type="email" placeholder="me@example.com" required>
+                   type="email" placeholder="อีเมลปลายทาง" required>
           </div>
           <div class="col-md-4 d-grid">
             <button class="btn btn-outline-info btn-sm">
@@ -688,13 +687,13 @@
           <fieldset disabled>
             <div class="row g-3">
               <div class="col-md-7">
-                <label class="form-label" for="app-url">App URL</label>
+                <label class="form-label" for="app-url">URL ของระบบ</label>
                 <input class="form-control" id="app-url" name="app_url" type="url"
                        value="{{ system.app_url_value or '' }}"
-                       placeholder="https://it-tools.your-company.local">
+                       placeholder="URL สำหรับเข้าใช้งานระบบ">
               </div>
               <div class="col-md-5">
-                <label class="form-label" for="app-name">App name</label>
+                <label class="form-label" for="app-name">ชื่อระบบ</label>
                 <input class="form-control" id="app-name" name="app_name"
                        value="{{ system.app_name_value or '' }}"
                        placeholder="{{ app_name }}">
@@ -807,8 +806,8 @@
         <div class="row g-2">
           <div class="col-md-6"><label class="form-label">ชื่อ-นามสกุล *</label>
             <input class="form-control" name="name" required></div>
-          <div class="col-md-6"><label class="form-label">Telegram chat ID</label>
-            <input class="form-control" name="telegram_chat_id" placeholder="ใส่ทีหลังก็ได้"></div>
+          <div class="col-md-6"><label class="form-label">Telegram ID</label>
+            <input class="form-control" name="telegram_chat_id" placeholder="(ไม่บังคับ)"></div>
           <div class="col-md-6"><label class="form-label">แผนก</label>
             <select class="form-select" name="department">
               <option value="">-- ไม่ระบุ --</option>
@@ -819,9 +818,9 @@
               <option value="">-- ไม่ระบุ --</option>
               {% for b in branches %}<option value="{{ b.name }}">{{ b.name }}</option>{% endfor %}
             </select></div>
-          <div class="col-md-6"><label class="form-label">Email</label>
+          <div class="col-md-6"><label class="form-label">อีเมล</label>
             <input class="form-control" name="email"></div>
-          <div class="col-md-6"><label class="form-label">Phone</label>
+          <div class="col-md-6"><label class="form-label">เบอร์โทร</label>
             <input class="form-control" name="phone"></div>
         </div>
       </div>
@@ -842,7 +841,7 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">
-        <div class="mb-3"><label class="form-label">Username *</label>
+        <div class="mb-3"><label class="form-label">ชื่อผู้ใช้ *</label>
           <input class="form-control" name="username" required pattern="[A-Za-z0-9._-]+"></div>
         <div class="mb-3"><label class="form-label">ชื่อ-นามสกุล</label>
           <input class="form-control" name="full_name"></div>
@@ -851,11 +850,11 @@
             <option value="admin">แอดมิน</option>
             <option value="supervisor">หัวหน้า</option>
           </select></div>
-        <div class="mb-3"><label class="form-label">Telegram chat ID</label>
+        <div class="mb-3"><label class="form-label">Telegram ID</label>
           <input class="form-control" name="telegram_chat_id"></div>
         <div class="mb-3"><label class="form-label">รหัสผ่านชั่วคราว (≥ {{ MIN_PASSWORD_LENGTH }} ตัว)</label>
           <input class="form-control" type="text" name="password" minlength="{{ MIN_PASSWORD_LENGTH }}" required>
-          <small class="text-muted">ผู้ใช้ถูกบังคับเปลี่ยนตอน login ครั้งแรก</small></div>
+          <small class="text-muted">ผู้ใช้จะถูกบังคับให้เปลี่ยนตอนเข้าใช้งานครั้งแรก</small></div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>

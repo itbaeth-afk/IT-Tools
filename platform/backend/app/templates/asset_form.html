@@ -26,7 +26,7 @@
     <h3 class="card-title">การจัดการ</h3>
     <div class="row g-3">
       <div class="col-md-3">
-        <label class="form-label">Status</label>
+        <label class="form-label">สถานะ</label>
         <select class="form-select" name="status">
           {% for s in ASSET_STATUSES %}
           <option value="{{ s }}" {% if a and a.status==s %}selected{% endif %}>{{ s }}</option>
@@ -34,7 +34,7 @@
         </select>
       </div>
       <div class="col-md-3">
-        <label class="form-label">Asset Type *</label>
+        <label class="form-label">ประเภทอุปกรณ์ *</label>
         <select class="form-select" name="asset_type" required>
           {% for t in ASSET_TYPES %}
           <option value="{{ t }}" {% if a and a.asset_type==t %}selected{% endif %}>{{ t }}</option>
@@ -42,7 +42,7 @@
         </select>
       </div>
       <div class="col-md-3">
-        <label class="form-label">Device Code</label>
+        <label class="form-label">รหัสประจำเครื่อง</label>
         <input class="form-control" name="device_code" value="{{ a.device_code or '' if a else '' }}">
       </div>
     </div>
@@ -56,7 +56,7 @@
       <div class="col-md-8">
         <label class="form-label">พนักงาน</label>
         <select class="form-select" name="employee_id">
-          <option value="">-- ว่าง / ไม่ผูกกับใคร (Stock) --</option>
+          <option value="">-- ว่าง (อยู่ในสต็อก) --</option>
           {% for e in employees %}
           <option value="{{ e.id }}" {% if a and a.employee_id == e.id %}selected{% endif %}>
             {{ e.name }}{% if e.department %} · {{ e.department }}{% endif %}{% if e.asset_count %} · ⚠ มี {{ e.asset_count }} เครื่อง{% endif %}
@@ -65,7 +65,7 @@
         </select>
       </div>
       <div class="col-md-4">
-        <label class="form-label">PC Name</label>
+        <label class="form-label">ชื่อเครื่อง (PC Name)</label>
         {% if collector_touched %}
           <input class="form-control" value="{{ a.pc_name or '—' }}" readonly>
           <input type="hidden" name="pc_name" value="{{ a.pc_name or '' }}">
@@ -82,19 +82,19 @@
     <h3 class="card-title">
       ฮาร์ดแวร์
       {% if collector_touched %}
-      <span class="badge bg-secondary fw-normal ms-1"><i class="bi bi-lock"></i> read-only (จาก collector)</span>
+      <span class="badge bg-secondary fw-normal ms-1"><i class="bi bi-lock"></i> ข้อมูลอัตโนมัติ (แก้ไขไม่ได้)</span>
       {% endif %}
     </h3>
     <div class="row g-3">
       {% if collector_touched %}
         {# Auto-detected fields shown as read-only display + hidden inputs to preserve values on save #}
-        <div class="col-md-3"><label class="form-label">Brand</label>
+        <div class="col-md-3"><label class="form-label">ยี่ห้อ</label>
           <input class="form-control" value="{{ a.brand or '—' }}" readonly>
           <input type="hidden" name="brand" value="{{ a.brand or '' }}"></div>
-        <div class="col-md-3"><label class="form-label">Model</label>
+        <div class="col-md-3"><label class="form-label">รุ่น</label>
           <input class="form-control" value="{{ a.model or '—' }}" readonly>
           <input type="hidden" name="model" value="{{ a.model or '' }}"></div>
-        <div class="col-md-3"><label class="form-label">Serial Number</label>
+        <div class="col-md-3"><label class="form-label">เลขเครื่อง (Serial)</label>
           <input class="form-control" value="{{ a.serial_number or '—' }}" readonly>
           <input type="hidden" name="serial_number" value="{{ a.serial_number or '' }}"></div>
         <div class="col-md-3"><label class="form-label">CPU Gen</label>
@@ -106,10 +106,10 @@
         <div class="col-md-2"><label class="form-label">RAM</label>
           <input class="form-control" value="{{ a.ram or '—' }}" readonly>
           <input type="hidden" name="ram" value="{{ a.ram or '' }}"></div>
-        <div class="col-md-2"><label class="form-label">Storage Type</label>
+        <div class="col-md-2"><label class="form-label">ชนิดดิสก์</label>
           <input class="form-control" value="{{ a.storage_type or '—' }}" readonly>
           <input type="hidden" name="storage_type" value="{{ a.storage_type or '' }}"></div>
-        <div class="col-md-2"><label class="form-label">Storage Capacity</label>
+        <div class="col-md-2"><label class="form-label">ความจุดิสก์</label>
           <input class="form-control" value="{{ a.storage_capacity or '—' }}" readonly>
           <input type="hidden" name="storage_capacity" value="{{ a.storage_capacity or '' }}"></div>
         <div class="col-md-6"><label class="form-label">OS</label>
@@ -117,11 +117,11 @@
           <input type="hidden" name="os" value="{{ a.os or '' }}"></div>
       {% else %}
         {# Editable: this branch handles manually-added non-PC assets (Monitor / Printer / UPS / etc.) #}
-        <div class="col-md-3"><label class="form-label">Brand</label>
+        <div class="col-md-3"><label class="form-label">ยี่ห้อ</label>
           <input class="form-control" name="brand" value="{{ a.brand or '' if a else '' }}"></div>
-        <div class="col-md-3"><label class="form-label">Model</label>
+        <div class="col-md-3"><label class="form-label">รุ่น</label>
           <input class="form-control" name="model" value="{{ a.model or '' if a else '' }}"></div>
-        <div class="col-md-3"><label class="form-label">Serial Number</label>
+        <div class="col-md-3"><label class="form-label">เลขเครื่อง (Serial)</label>
           <input class="form-control" name="serial_number" value="{{ a.serial_number or '' if a else '' }}"></div>
         <div class="col-md-3"><label class="form-label">CPU Gen</label>
           <input class="form-control" name="cpu_gen" value="{{ a.cpu_gen or '' if a else '' }}"></div>
@@ -129,9 +129,9 @@
           <input class="form-control" name="cpu" value="{{ a.cpu or '' if a else '' }}"></div>
         <div class="col-md-2"><label class="form-label">RAM</label>
           <input class="form-control" name="ram" value="{{ a.ram or '' if a else '' }}"></div>
-        <div class="col-md-2"><label class="form-label">Storage Type</label>
+        <div class="col-md-2"><label class="form-label">ชนิดดิสก์</label>
           <input class="form-control" name="storage_type" value="{{ a.storage_type or '' if a else '' }}" placeholder="SSD / HDD"></div>
-        <div class="col-md-2"><label class="form-label">Storage Capacity</label>
+        <div class="col-md-2"><label class="form-label">ความจุดิสก์</label>
           <input class="form-control" name="storage_capacity" value="{{ a.storage_capacity or '' if a else '' }}" placeholder="512 GB"></div>
         <div class="col-md-6"><label class="form-label">OS</label>
           <input class="form-control" name="os" value="{{ a.os or '' if a else '' }}"></div>
@@ -151,7 +151,7 @@
           <option value="{{ av.name }}" {% if a and a.antivirus == av.name %}selected{% endif %}>{{ av.name }}</option>
           {% endfor %}
         </select>
-        <small class="text-muted">เพิ่ม/แก้รายการที่ Settings → ตัวเลือก</small>
+        <small class="text-muted">เพิ่ม/แก้รายการที่หน้าตั้งค่า → ตัวเลือก</small>
       </div>
       <div class="col-md-3"><label class="form-label">Antivirus หมดอายุ</label>
         <input type="date" class="form-control" name="antivirus_expiry" value="{{ a.antivirus_expiry or '' if a else '' }}"></div>
@@ -165,7 +165,7 @@
         <input type="date" class="form-control" name="purchase_date" value="{{ a.purchase_date or '' if a else '' }}"></div>
       <div class="col-md-3"><label class="form-label">หมดประกัน</label>
         <input type="date" class="form-control" name="warranty_expiry" value="{{ a.warranty_expiry or '' if a else '' }}"></div>
-      <div class="col-md-6"><label class="form-label">Supplier</label>
+      <div class="col-md-6"><label class="form-label">ผู้ขาย</label>
         <input class="form-control" name="supplier" value="{{ a.supplier or '' if a else '' }}"></div>
     </div>
   </div>

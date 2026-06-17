@@ -15,14 +15,14 @@
         <span class="visually-hidden">วิธีใช้</span>
       </summary>
       <div class="help-pop shadow-sm" role="note">
-        <h6>วิธีกรอกใบแจ้งปัญหา (F-IT-01)</h6>
+        <h6>วิธีกรอกใบแจ้งปัญหา</h6>
         <ul class="mb-2">
-          <li><strong>ผู้แจ้ง</strong>: พิมพ์ชื่อ / อีเมล / เบอร์ → เลือกจากรายการที่โผล่ → แผนก / สาขา / อุปกรณ์ จะเติมให้</li>
+          <li><strong>ผู้แจ้ง</strong>: พิมพ์ชื่อ / อีเมล / เบอร์ → เลือกจากรายการที่ปรากฏ → แผนก / สาขา / อุปกรณ์ จะเติมให้</li>
           <li><strong>ลักษณะปัญหา</strong>: 4 หมวด เลือก 1 — Network / Hardware / Software / อื่น ๆ</li>
-          <li><strong>ความเร่งด่วน</strong>: เลือก “ด่วน” จะต้องระบุวันที่ต้องเสร็จ (SLA)</li>
+          <li><strong>ความเร่งด่วน</strong>: เลือก “ด่วน” จะต้องระบุวันที่ต้องเสร็จ</li>
           <li><strong>คีย์ลัด</strong>: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> = บันทึก, <kbd>Esc</kbd> = ปิดรายการค้นหา</li>
         </ul>
-        <small class="text-muted">รายละเอียดเต็มอยู่ในเอกสาร F-IT-01</small>
+        <small class="text-muted">รายละเอียดเต็มอยู่ในเอกสารต้นฉบับ</small>
       </div>
     </details>
     <a href="/tickets" class="btn btn-outline-secondary" data-cancel><i class="bi bi-arrow-left"></i> กลับ</a>
@@ -110,7 +110,7 @@
               <input class="form-control" name="asset_note" id="asset-note"
                      value="{{ fv.asset_note or '' }}"
                      aria-label="ระบุอุปกรณ์ที่ไม่ได้ผูกกับพนักงาน"
-                     placeholder="ระบุอุปกรณ์ / Brand / Model / S/N">
+                     placeholder="ระบุยี่ห้อ รุ่น หรือเลขเครื่อง">
             </div>
           </div>
 
@@ -118,9 +118,9 @@
             <label class="form-label d-block">ลักษณะปัญหา</label>
             <div class="row g-2">
               {% set cat_examples = {
-                'network':  'เช่น Wi-Fi/อินเทอร์เน็ตหลุด, สายแลน, switch',
-                'hardware': 'เช่น เครื่องไม่บูต, จอเสีย, mouse/keyboard ไม่ทำงาน',
-                'software': 'เช่น Excel เปิดไม่ขึ้น, Windows error, โปรแกรมแฮง',
+                'network':  'เช่น Wi-Fi หรืออินเทอร์เน็ตขาด, สายแลน',
+                'hardware': 'เช่น เครื่องไม่บูต, จอเสีย, เมาส์/คีย์บอร์ดไม่ทำงาน',
+                'software': 'เช่น โปรแกรมเปิดไม่ขึ้น หรือใช้งานไม่ได้',
                 'other':    'อื่น ๆ ที่ไม่อยู่ใน 3 หมวดข้างบน',
               } %}
               {% set cat_label = {
@@ -150,7 +150,7 @@
                       id="t-desc" name="description" rows="6"
                       required minlength="10"
                       aria-describedby="t-desc-help{% if 'description' in fe %} t-desc-err{% endif %}"
-                      placeholder="อธิบายอาการที่พบ เช่น “เปิดเครื่องแล้วจอเป็นสีฟ้า ขึ้นข้อความ stop code”">{{ fv.description or '' }}</textarea>
+                      placeholder="อธิบายอาการที่พบโดยละเอียด">{{ fv.description or '' }}</textarea>
             <small class="form-help" id="t-desc-help">บรรทัดแรกจะใช้เป็นชื่อใบงานในตาราง (ไม่ต้องตั้งชื่อแยก)</small>
             {% if 'description' in fe %}<div class="invalid-feedback" id="t-desc-err">{{ fe.description }}</div>{% endif %}
           </div>

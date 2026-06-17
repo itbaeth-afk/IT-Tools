@@ -19,7 +19,7 @@
           <th>ผล</th>
           <th>เหตุผล</th>
           <th class="d-none d-md-table-cell">IP</th>
-          <th class="d-none d-lg-table-cell">User Agent</th>
+          <th class="d-none d-lg-table-cell">ข้อมูลเบราว์เซอร์</th>
         </tr>
       </thead>
       <tbody>
@@ -28,7 +28,7 @@
           <td>
             <small>{{ a.created_at.strftime('%Y-%m-%d %H:%M:%S') if a.created_at else '' }}</small>
           </td>
-          <td><code>{{ a.username or '(blank)' }}</code></td>
+          <td><code>{{ a.username or '(ว่าง)' }}</code></td>
           <td>
             {% if a.success %}
               <span class="badge bg-success">ผ่าน</span>
@@ -54,7 +54,7 @@
               <path d="M48 46l8 8 18-18" opacity="0.7"/>
             </svg>
             <p class="empty-title">ยังไม่มีประวัติเข้าสู่ระบบ</p>
-            <p class="empty-hint">ระบบจะเริ่มเก็บล็อกเมื่อมีผู้พยายามเข้าสู่ระบบ</p>
+            <p class="empty-hint">ระบบจะเริ่มบันทึกประวัติเมื่อมีผู้พยายามเข้าสู่ระบบ</p>
           </div>
         </td></tr>
         {% endfor %}

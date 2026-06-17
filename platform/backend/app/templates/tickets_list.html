@@ -26,7 +26,7 @@
 <form class="filter-row row g-2" method="get" id="filter-form">
   <div class="col-md-3">
     <input class="form-control" name="q" value="{{ filters.q or '' }}"
-           placeholder="ค้น รหัส / เรื่อง / รายละเอียด / ผู้แจ้ง">
+           placeholder="ค้นหา (รหัส, ชื่อเรื่อง, ผู้แจ้ง)">
   </div>
   <div class="col-md-2">
     <select class="form-select" name="status" data-auto-submit>
@@ -62,7 +62,7 @@
     </select>
   </div>
   <div class="col-md-1 d-grid">
-    <button class="btn btn-primary" type="submit" title="กรอง (หรือกด Enter)">
+    <button class="btn btn-primary" type="submit" title="กดเพื่อกรอง">
       <i class="bi bi-funnel" aria-hidden="true"></i>
       <span class="visually-hidden">กรอง</span>
     </button>
@@ -145,7 +145,7 @@
               </a>
               <a class="btn btn-outline-secondary" href="/tickets/{{ t.id }}/print?auto=1"
                  target="_blank" rel="noopener"
-                 title="เปิด print dialog ใบ F-IT-01 ทันที (แท็บใหม่)">
+                 title="พิมพ์ใบแจ้งซ่อมในแท็บใหม่">
                 <i class="bi bi-printer" aria-hidden="true"></i>
                 <span class="visually-hidden">พิมพ์ใบงาน</span>
               </a>

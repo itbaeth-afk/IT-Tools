@@ -3,7 +3,7 @@
 <div class="login-shell">
   <div class="login-card">
     <div class="brand"><i class="bi bi-pc-display-horizontal"></i> {{ app_name }}</div>
-    <div class="subtitle">เข้าสู่ระบบเพื่อจัดการ Asset และใบแจ้งซ่อม</div>
+    <div class="subtitle">เข้าสู่ระบบเพื่อจัดการอุปกรณ์และใบแจ้งซ่อม</div>
 
     {% set msg = request.query_params.get('msg') %}
     {% set kind = request.query_params.get('kind', 'warning') %}
@@ -32,7 +32,7 @@
       <a href="/forgot-password" class="text-decoration-none">ลืมรหัสผ่าน?</a>
     </div>
     <div class="mt-2 text-center text-muted" style="font-size:.78rem; line-height:1.45">
-      ใส่ผิดเกิน 5 ครั้ง บัญชีจะถูกล็อกชั่วคราว 15 นาที
+      ใส่รหัสผิดติดต่อกัน บัญชีจะถูกล็อกชั่วคราว
     </div>
   </div>
 </div>
