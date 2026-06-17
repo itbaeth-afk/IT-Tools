@@ -671,7 +671,7 @@ def system_save_telegram(
         else:
             msg = "บันทึกแล้ว — token ว่าง บอทจึงหยุดทำงาน"
     except Exception as e:
-        return flash(_SYS_FLASH, f"บันทึกได้ แต่รีสตาร์ทบอทล้มเหลว: {e}", "warning")
+        return flash(_SYS_FLASH, f"บันทึกแล้ว แต่รีสตาร์ทบอทไม่สำเร็จ: {e}", "warning")
     return flash(_SYS_FLASH, msg, "success")
 
 
@@ -724,7 +724,7 @@ def system_save_smtp(
     runtime_config.set_value(db, runtime_config.KEY_SMTP_USE_SSL,
                              "true" if smtp_use_ssl else "false")
     db.commit()
-    return flash(_SYS_FLASH, "บันทึก SMTP แล้ว", "success")
+    return flash(_SYS_FLASH, "บันทึกการตั้งค่า SMTP แล้ว", "success")
 
 
 @router.post("/system/test-smtp")
@@ -735,11 +735,11 @@ def system_test_smtp(
     from ..email_sender import send_test_email
     to = to.strip()
     if "@" not in to:
-        return flash(_SYS_FLASH, "อีเมลปลายทางไม่ถูกต้อง", "danger")
+        return flash(_SYS_FLASH, "รูปแบบอีเมลปลายทางไม่ถูกต้อง", "danger")
     ok, err = send_test_email(db, to)
     if ok:
         return flash(_SYS_FLASH, f"ส่งทดสอบไปที่ {to} เรียบร้อย", "success")
-    return flash(_SYS_FLASH, f"ส่งล้มเหลว: {err}", "danger")
+    return flash(_SYS_FLASH, f"ส่งไม่สำเร็จ: {err}", "danger")
 
 
 @router.post("/system/save-general")
@@ -802,7 +802,7 @@ def users_new(
         role = UserRole.ADMIN
     tg = telegram_chat_id.strip() or None
     if tg and db.query(User).filter(User.telegram_chat_id == tg).first():
-        return flash(_USERS_FLASH_URL, f"Telegram chat ID '{tg}' ถูกใช้แล้ว", "danger")
+        return flash(_USERS_FLASH_URL, "Telegram ID นี้มีผู้ใช้งานแล้ว", "danger")
     db.add(User(
         username=u,
         password_hash=hash_password(password),
@@ -916,10 +916,10 @@ def users_set_telegram(user_id: int, db: Session = Depends(get_db),
     if tg:
         clash = db.query(User).filter(User.telegram_chat_id == tg, User.id != user.id).first()
         if clash:
-            return flash(_USERS_FLASH_URL, f"Telegram chat ID '{tg}' ถูกใช้แล้ว", "danger")
+            return flash(_USERS_FLASH_URL, "Telegram ID นี้มีผู้ใช้งานแล้ว", "danger")
     user.telegram_chat_id = tg
     db.commit()
-    return flash(_USERS_FLASH_URL, "บันทึก Telegram chat ID แล้ว")
+    return flash(_USERS_FLASH_URL, "บันทึก Telegram ID แล้ว")
 
 
 @router.post("/users/{user_id}/delete")
@@ -1895,11 +1895,20 @@ async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
     n_skipped = 0
     for aid in ids:
         a = db.get(Asset, aid)
-        if not a or a.status != AssetStatus.PENDING:
+        if not a:
             n_skipped += 1
             continue
+        # Reject is an explicit user intent (modal + typed DELETE confirmation),
+        # so it bypasses the PENDING status check -- otherwise a stale inbox
+        # page that had a row approved in another tab would skip the row here
+        # and the admin would think "lบไม่ได้" when actually they could just
+        # discard whatever's left. Approve paths still gate on PENDING because
+        # accidentally promoting an already-active asset would be silent.
         if action == "reject":
             db.delete(a); n_done += 1
+            continue
+        if a.status != AssetStatus.PENDING:
+            n_skipped += 1
             continue
         before = asset_snapshot(a)
         if action == "approve_as_collected":
@@ -2071,7 +2080,7 @@ def asset_release(asset_id: int, request: Request, db: Session = Depends(get_db)
                       actor=request.session.get("user", "web"),
                       extra_note=note.strip() or None)
     db.commit()
-    return flash(f"/assets/{asset_id}", "ปลดอุปกรณ์ออกจากผู้ใช้แล้ว — สถานะเป็น Available")
+    return flash(f"/assets/{asset_id}", "ปลดอุปกรณ์ออกจากผู้ใช้แล้ว")
 
 
 @router.post("/assets/{asset_id}/transfer")
@@ -2263,7 +2272,7 @@ def employees_new(
     if e and db.query(Employee).filter(func.lower(Employee.email) == e.lower()).first():
         return flash(_EMP_FLASH_URL, f"อีเมล '{e}' ถูกใช้แล้ว", "danger")
     if tg and db.query(Employee).filter(Employee.telegram_chat_id == tg).first():
-        return flash(_EMP_FLASH_URL, f"Telegram chat ID '{tg}' ถูกใช้แล้ว", "danger")
+        return flash(_EMP_FLASH_URL, "Telegram ID นี้มีผู้ใช้งานแล้ว", "danger")
     db.add(Employee(
         name=n,
         department=department.strip() or None,
@@ -2284,10 +2293,19 @@ def employees_edit(
     email: str = Form(""),
     phone: str = Form(""),
     telegram_chat_id: str = Form(""),
+    next: str = Form(""),
 ):
+    # `next` lets callers other than the Employees-tab modal (e.g. the
+    # /assets/inbox or /assets/{id} pages) redirect back to their own
+    # URL after a save. Whitelist to /assets/* and /settings to avoid
+    # the form being abused as an open redirector.
+    nxt = next.strip()
+    if nxt and not (nxt.startswith("/assets") or nxt.startswith("/settings")):
+        nxt = ""
+    redirect_url = nxt or _EMP_FLASH_URL
     emp = db.get(Employee, eid)
     if not emp:
-        return flash(_EMP_FLASH_URL, "ไม่พบพนักงาน", "danger")
+        return flash(redirect_url, "ไม่พบพนักงาน", "danger")
     new_email = email.strip() or None
     new_tg = telegram_chat_id.strip() or None
     if new_email:
@@ -2295,13 +2313,13 @@ def employees_edit(
                  .filter(func.lower(Employee.email) == new_email.lower(),
                          Employee.id != emp.id).first())
         if clash:
-            return flash(_EMP_FLASH_URL, f"อีเมล '{new_email}' ถูกใช้แล้ว", "danger")
+            return flash(redirect_url, f"อีเมล '{new_email}' ถูกใช้แล้ว", "danger")
     if new_tg:
         clash = (db.query(Employee)
                  .filter(Employee.telegram_chat_id == new_tg,
                          Employee.id != emp.id).first())
         if clash:
-            return flash(_EMP_FLASH_URL, f"Telegram chat ID '{new_tg}' ถูกใช้แล้ว", "danger")
+            return flash(redirect_url, "Telegram ID นี้มีผู้ใช้งานแล้ว", "danger")
     emp.name = name.strip() or emp.name
     emp.department = department.strip() or None
     emp.branch = branch.strip() or None
@@ -2309,7 +2327,7 @@ def employees_edit(
     emp.phone = phone.strip() or None
     emp.telegram_chat_id = new_tg
     db.commit()
-    return flash(_EMP_FLASH_URL, f"บันทึกข้อมูล '{emp.name}' แล้ว")
+    return flash(redirect_url, f"บันทึกข้อมูล '{emp.name}' แล้ว")
 
 
 @router.post("/employees/{eid}/toggle-active")

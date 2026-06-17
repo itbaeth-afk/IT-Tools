@@ -112,6 +112,14 @@ html, body {
 .sidebar .nav-link:hover { background: rgba(255,255,255,.06); color: #fff; }
 .sidebar .nav-link.active { background: var(--sidebar-active-tint); color: #fff; }
 
+/* Sidebar pending-approval badge -- the parent nav-link auto-routes to
+   /assets/inbox when count > 0 (single anchor, no nesting). Badge styling
+   keeps the count from overflowing the narrow sidebar. */
+.sidebar .nav-link .badge {
+  font-size: .72rem; padding: 2px 7px; line-height: 1.2;
+  min-width: 20px; text-align: center;
+}
+
 .sidebar-foot { border-top: 1px solid rgba(255,255,255,.08); padding-top: 12px; font-size: .85rem; }
 
 .content { flex: 1; padding: 22px 28px; max-width: calc(100vw - 240px); }
@@ -409,6 +417,67 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 .alert-strip .chip i.bi.text-warning  { color: var(--state-stalled-700) !important; }
 .alert-strip .chip i.bi.text-info     { color: var(--state-info-700)    !important; }
 .alert-strip .chip i.bi.text-success  { color: var(--state-done-700)    !important; }
+
+/* Pending-asset approval banner -- shown on /assets when collector
+   submissions are waiting for review. Subtle gradient + accent stripe
+   draws the eye without screaming "alert". */
+.inbox-banner {
+  display: flex; align-items: center; gap: 16px;
+  padding: 14px 18px;
+  background: linear-gradient(135deg, #eff6ff 0%, #f0f9ff 100%);
+  border: 1px solid #bfdbfe;
+  border-left: 4px solid var(--state-info-700, #2563eb);
+  border-radius: var(--radius-lg);
+  color: var(--ink);
+  text-decoration: none;
+  transition: box-shadow 150ms ease, transform 150ms ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+}
+.inbox-banner:hover {
+  text-decoration: none;
+  color: var(--ink);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, .15);
+  transform: translateY(-1px);
+}
+.inbox-banner-icon {
+  flex-shrink: 0;
+  width: 44px; height: 44px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: #2563eb;
+  color: #fff;
+  border-radius: 12px;
+  font-size: 1.4rem;
+}
+.inbox-banner-body { flex-grow: 1; min-width: 0; }
+.inbox-banner-title { font-weight: 600; font-size: 1rem; }
+.inbox-banner-title strong {
+  color: #1d4ed8;
+  background: #dbeafe;
+  padding: 1px 8px;
+  border-radius: 6px;
+  margin: 0 2px;
+}
+.inbox-banner-sub { color: var(--muted); font-size: .85rem; margin-top: 2px; }
+.inbox-banner-cta {
+  flex-shrink: 0;
+  display: inline-flex; align-items: center; gap: 6px;
+  font-weight: 600; color: #1d4ed8;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, .65);
+  border: 1px solid #bfdbfe;
+}
+.inbox-banner:hover .inbox-banner-cta {
+  background: #2563eb; color: #fff; border-color: #2563eb;
+}
+@media (max-width: 575px) {
+  .inbox-banner { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .inbox-banner-cta { align-self: stretch; justify-content: center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .inbox-banner { transition: none; }
+  .inbox-banner:hover { transform: none; }
+}
 
 /* Asset compact card view (mobile fallback) */
 .asset-card { background: var(--surface); border-radius: var(--radius-lg); padding: 12px 14px;

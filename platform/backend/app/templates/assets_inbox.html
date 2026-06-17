@@ -24,58 +24,51 @@
   </svg>
   <p class="empty-title">ไม่มีอุปกรณ์รออนุมัติ</p>
   <p class="empty-hint">
-    เครื่องที่ <strong>โปรแกรมเก็บข้อมูล</strong> ส่งมาใหม่จะปรากฏที่นี่ —
-    ติดตั้งโปรแกรมบน PC ใหม่แล้ว run sync ครั้งหนึ่งเพื่อให้รายการเข้ามา
+    อุปกรณ์ที่ส่งข้อมูลเข้ามาใหม่จะปรากฏที่นี่เพื่อรอการตรวจสอบและอนุมัติ
   </p>
 </div>
 {% else %}
 
 <form method="post" action="/assets/inbox/action" id="inbox-form">
-  {# === Sticky action bar (P1 from critique) ============================ #}
+  {# === Bulk action bar — simplified ====================================
+     The bulk "ผูกผู้ใช้ที่เลือก" + 100-entry dropdown was removed because
+     the dropdown breaks at scale and the use case (override the user the
+     collector reported) is rare. Workflow for that case is now:
+       * Click ✏ on the row to fix the linked Employee's data, then
+         approve as-collected; OR
+       * Approve as-collected, then use "ย้ายเครื่อง" on /assets/{id}
+         to re-link to a different Employee.
+     Each bulk button acts on:
+       * 0 ticked  → every row in the inbox
+       * ≥1 ticked → just the ticked rows. #}
   <div class="inbox-action-bar card mb-3">
     <div class="card-body">
-      <div class="row g-2 align-items-end">
-        <div class="col-12 col-lg-5">
-          <label class="form-label small text-muted mb-1" for="bulk-emp">
-            ผู้ใช้สำหรับ ‘อนุมัติ + ผูกกับผู้ใช้ที่เลือก’ (ตัวเลือกอื่นไม่ใช้ค่านี้)
-          </label>
-          <select class="form-select" name="bulk_employee_id" id="bulk-emp">
-            <option value="">-- ไม่เลือกผู้ใช้ (ใช้สำหรับปุ่มแรกเท่านั้น) --</option>
-            {% for e in employees %}
-            <option value="{{ e.id }}">{{ e.name }}{% if e.email %} · {{ e.email }}{% endif %}{% if e.department %} · {{ e.department }}{% endif %}{% if e.branch %} · {{ e.branch }}{% endif %}{% if e.asset_count %} · ⚠ มี {{ e.asset_count }} เครื่อง{% endif %}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div class="col-12 col-lg-7 d-flex flex-wrap gap-2">
-          <span class="selected-count text-muted small align-self-center me-2"
-                id="selected-count" aria-live="polite">เลือก 0 รายการ</span>
+      <div class="d-flex flex-wrap gap-2 align-items-center">
+        <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-toggle-all">
+          <i class="bi bi-check-all" aria-hidden="true"></i>
+          <span id="toggle-all-label">เลือกทั้งหมด</span>
+        </button>
+        <span class="selected-count text-muted small me-auto"
+              id="selected-count" aria-live="polite">ไม่ได้เลือกรายการ — มีผลกับทุกอุปกรณ์ ({{ rows|length }})</span>
 
-          {# === Cluster 1: assign (uses optional picker, never destructive) #}
-          <button type="submit" name="action" value="approve_as_collected"
-                  class="btn btn-success" id="btn-approve-collected">
-            <i class="bi bi-check2-square"></i> อนุมัติตามที่แจ้ง
-          </button>
-          <button type="submit" name="action" value="approve_with_emp"
-                  class="btn btn-outline-primary" id="btn-approve-with-emp" disabled
-                  title="เลือกผู้ใช้ในช่องด้านบนก่อน">
-            <i class="bi bi-person-check"></i> อนุมัติ + ผูกผู้ใช้ที่เลือก
-          </button>
+        <button type="submit" name="action" value="approve_as_collected"
+                class="btn btn-success" id="btn-approve-collected">
+          <i class="bi bi-check2-square"></i>
+          <span class="btn-label">อนุมัติทั้งหมด ({{ rows|length }})</span>
+        </button>
 
-          <div class="vr d-none d-md-block"></div>
+        <button type="submit" name="action" value="stock" class="btn btn-outline-primary"
+                id="btn-stock">
+          <i class="bi bi-box-seam"></i>
+          <span class="btn-label">เก็บเข้าสต็อกทั้งหมด ({{ rows|length }})</span>
+        </button>
 
-          {# === Cluster 2: shelve (no picker, no employee) === #}
-          <button type="submit" name="action" value="stock" class="btn btn-outline-primary">
-            <i class="bi bi-box-seam"></i> เก็บเข้าสต็อก
-          </button>
-
-          <div class="vr d-none d-md-block"></div>
-
-          {# === Cluster 3: discard (destructive — modal confirms with count) === #}
-          <button type="button" class="btn btn-outline-danger"
-                  data-bs-toggle="modal" data-bs-target="#rejectConfirmModal">
-            <i class="bi bi-trash"></i> ปฏิเสธ (ลบ)
-          </button>
-        </div>
+        <button type="button" class="btn btn-outline-danger"
+                id="btn-reject-open"
+                data-bs-toggle="modal" data-bs-target="#rejectConfirmModal">
+          <i class="bi bi-trash"></i>
+          <span class="btn-label">ลบทั้งหมด ({{ rows|length }})</span>
+        </button>
       </div>
     </div>
   </div>
@@ -91,9 +84,10 @@
             </th>
             <th scope="col">เครื่อง</th>
             <th scope="col">Brand / Model / Serial</th>
-            <th scope="col">ผู้ใช้ที่โปรแกรมเก็บข้อมูลแจ้ง</th>
+            <th scope="col">ผู้ใช้ที่ระบุในข้อมูล</th>
             <th scope="col">แผนก / สาขา</th>
             <th scope="col">วันที่ส่ง</th>
+            <th scope="col" class="text-end" style="width:200px">การจัดการ</th>
           </tr>
         </thead>
         <tbody>
@@ -130,6 +124,47 @@
             <td class="small">
               {% if a.last_sync %}{{ a.last_sync.strftime('%d/%m/%Y %H:%M') }}{% else %}—{% endif %}
             </td>
+            <td class="text-end">
+              <div class="btn-group btn-group-sm" role="group" aria-label="การจัดการ row">
+                <a href="/assets/{{ a.id }}" target="_blank" rel="noopener"
+                   class="btn btn-outline-secondary"
+                   title="ดูรายละเอียดอุปกรณ์"
+                   aria-label="ดู">
+                  <i class="bi bi-eye" aria-hidden="true"></i>
+                </a>
+                {% if a.employee %}
+                <button type="button" class="btn btn-outline-primary row-edit-emp-btn"
+                        data-bs-toggle="modal"
+                        data-bs-target="#editEmpModal"
+                        data-emp-id="{{ a.employee.id }}"
+                        data-emp-name="{{ a.employee.name or '' }}"
+                        data-emp-dept="{{ a.employee.department or '' }}"
+                        data-emp-branch="{{ a.employee.branch or '' }}"
+                        data-emp-email="{{ a.employee.email or '' }}"
+                        data-emp-phone="{{ a.employee.phone or '' }}"
+                        data-emp-tg="{{ a.employee.telegram_chat_id or '' }}"
+                        title="แก้ไขข้อมูลผู้ใช้"
+                        aria-label="แก้ไขผู้ใช้">
+                  <i class="bi bi-pencil" aria-hidden="true"></i>
+                </button>
+                {% endif %}
+                {# Row-level single-shot approve / reject. #}
+                <button type="button" class="btn btn-outline-success row-approve-btn"
+                        data-id="{{ a.id }}"
+                        data-label="{{ a.device_code or a.pc_name or a.serial_number }}"
+                        title="อนุมัติตามข้อมูลที่ส่งเข้ามา"
+                        aria-label="อนุมัติ">
+                  <i class="bi bi-check2" aria-hidden="true"></i>
+                </button>
+                <button type="button" class="btn btn-outline-danger row-reject-btn"
+                        data-id="{{ a.id }}"
+                        data-label="{{ a.device_code or a.pc_name or a.serial_number }}"
+                        title="ปฏิเสธและลบเครื่องนี้"
+                        aria-label="ลบ">
+                  <i class="bi bi-trash" aria-hidden="true"></i>
+                </button>
+              </div>
+            </td>
           </tr>
           {% endfor %}
         </tbody>
@@ -151,8 +186,8 @@
           <p>กำลังจะลบ <strong id="reject-count">0</strong> อุปกรณ์:</p>
           <ul id="reject-list" class="small text-muted" style="max-height:200px;overflow-y:auto"></ul>
           <p class="mt-3 text-muted small">
-            การลบเป็นการ <strong>ลบถาวร</strong> ไม่สามารถกู้คืนได้.
-            ใช้ใน case ที่ส่งเข้ามาผิด (เครื่อง demo, test) เท่านั้น
+            การลบเป็นการ <strong>ดำเนินการถาวร</strong> ไม่สามารถกู้คืนข้อมูลได้
+            กรุณาตรวจสอบให้แน่ใจก่อนยืนยัน
           </p>
           <div class="mt-3">
             <label for="reject-confirm-input" class="form-label small">
@@ -174,73 +209,210 @@
   </div>
 </form>
 
+{# Tiny hidden form fired by row-level approve/reject buttons. Submits
+   the same /assets/inbox/action endpoint with a single id, so the
+   single-device case avoids the bulk-select-then-modal dance. #}
+<form method="post" action="/assets/inbox/action" id="row-action-form" class="d-none">
+  <input type="hidden" name="action" id="row-action-input">
+  <input type="hidden" name="ids" id="row-action-ids">
+</form>
+
+{# Edit-employee modal — fired from the per-row pencil button. Lets admins
+   fix typos in name / department / branch / Telegram ID etc. BEFORE
+   approving the asset, so the approved row carries clean data. The
+   modal's form posts to /employees/{eid}/edit with next=/assets/inbox
+   so we land back here when done. #}
+<div class="modal fade" id="editEmpModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form id="edit-emp-form" method="post" action="" class="modal-content">
+      <input type="hidden" name="next" value="/assets/inbox">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-pencil-square"></i> แก้ไขข้อมูลผู้ใช้</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+      </div>
+      <div class="modal-body">
+        <div class="row g-2">
+          <div class="col-12">
+            <label class="form-label small">ชื่อ-นามสกุล <span class="text-danger">*</span></label>
+            <input type="text" class="form-control" name="name" id="edit-emp-name" required>
+          </div>
+          <div class="col-6">
+            <label class="form-label small">แผนก</label>
+            <input type="text" class="form-control" name="department" id="edit-emp-dept">
+          </div>
+          <div class="col-6">
+            <label class="form-label small">สาขา</label>
+            <select class="form-select" name="branch" id="edit-emp-branch">
+              <option value="">— ไม่ระบุ —</option>
+              <option value="Fac.1">Fac.1</option>
+              <option value="Fac.2">Fac.2</option>
+            </select>
+          </div>
+          <div class="col-12">
+            <label class="form-label small">อีเมล</label>
+            <input type="email" class="form-control" name="email" id="edit-emp-email">
+          </div>
+          <div class="col-6">
+            <label class="form-label small">เบอร์โทร</label>
+            <input type="text" class="form-control" name="phone" id="edit-emp-phone">
+          </div>
+          <div class="col-6">
+            <label class="form-label small">Telegram ID</label>
+            <input type="text" class="form-control" name="telegram_chat_id" id="edit-emp-tg"
+                   placeholder="ตัวเลข Telegram ID">
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary">
+          <i class="bi bi-check2"></i> บันทึก
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <script>
 (function () {
   const all = document.getElementById('select-all');
   const checks = document.querySelectorAll('.row-check');
   const counter = document.getElementById('selected-count');
-  const empSelect = document.getElementById('bulk-emp');
-  const btnWithEmp = document.getElementById('btn-approve-with-emp');
   const rejectList = document.getElementById('reject-list');
   const rejectCount = document.getElementById('reject-count');
   const rejectInput = document.getElementById('reject-confirm-input');
   const rejectBtn = document.getElementById('reject-confirm-btn');
 
+  const TOTAL = checks.length;
+  const btnApproveCollected = document.getElementById('btn-approve-collected');
+  const btnStock = document.getElementById('btn-stock');
+  const btnRejectOpen = document.getElementById('btn-reject-open');
+  const btnToggleAll = document.getElementById('btn-toggle-all');
+  const toggleAllLabel = document.getElementById('toggle-all-label');
+
   function selectedRows() {
     return Array.from(checks).filter(c => c.checked);
   }
-  function refresh() {
+  // Update labels + counter based on selection. With 0 ticked the bulk
+  // buttons act on every row (auto-select-all on submit) so we say
+  // "ทั้งหมด (N)" to make that intent obvious. With ≥1 ticked we show the
+  // explicit count.
+  function refreshLabels() {
     const n = selectedRows().length;
-    counter.textContent = 'เลือก ' + n + ' รายการ';
-    // Indeterminate state on select-all when partial
-    all.checked = (n > 0 && n === checks.length);
-    all.indeterminate = (n > 0 && n < checks.length);
-  }
-  function refreshApproveWithEmp() {
-    btnWithEmp.disabled = !(empSelect.value && selectedRows().length);
+    if (n === 0) {
+      counter.textContent = `ไม่ได้เลือกรายการ — มีผลกับทุกอุปกรณ์ (${TOTAL})`;
+    } else if (n === TOTAL) {
+      counter.textContent = `เลือกครบทุกอุปกรณ์ (${TOTAL})`;
+    } else {
+      counter.textContent = `เลือก ${n} อุปกรณ์ (จาก ${TOTAL})`;
+    }
+    btnApproveCollected.querySelector('.btn-label').textContent =
+      (n === 0 || n === TOTAL) ? `อนุมัติทั้งหมด (${TOTAL})` : `อนุมัติ ${n} เครื่อง`;
+    btnStock.querySelector('.btn-label').textContent =
+      (n === 0 || n === TOTAL) ? `เก็บเข้าสต็อกทั้งหมด (${TOTAL})` : `เก็บเข้าสต็อก ${n} เครื่อง`;
+    btnRejectOpen.querySelector('.btn-label').textContent =
+      (n === 0 || n === TOTAL) ? `ลบทั้งหมด (${TOTAL})` : `ลบ ${n} เครื่อง`;
+    // Toggle-all label flips when everything is already ticked.
+    toggleAllLabel.textContent = (n === TOTAL && TOTAL > 0)
+      ? 'ยกเลิกการเลือกทั้งหมด' : 'เลือกทั้งหมด';
+    // Select-all checkbox indicator (the one in the table header)
+    all.checked = (n > 0 && n === TOTAL);
+    all.indeterminate = (n > 0 && n < TOTAL);
   }
 
   all.addEventListener('change', () => {
     checks.forEach(c => { c.checked = all.checked; });
-    refresh(); refreshApproveWithEmp();
+    refreshLabels();
   });
-  checks.forEach(c => c.addEventListener('change', () => {
-    refresh(); refreshApproveWithEmp();
-  }));
-  empSelect.addEventListener('change', refreshApproveWithEmp);
+  checks.forEach(c => c.addEventListener('change', refreshLabels));
+  btnToggleAll.addEventListener('click', () => {
+    // Same as the header-row select-all checkbox but mirrored as a button
+    // -- some admins miss the tiny ☐ in the table header. Flip everything
+    // to the opposite of the current "all checked" state.
+    const everyone = selectedRows().length === TOTAL;
+    checks.forEach(c => { c.checked = !everyone; });
+    refreshLabels();
+  });
 
-  // Reject modal: populate the list of rows about to be deleted
+  // Reject modal: populate the list of rows about to be deleted. With 0
+  // ticked we treat the action as "delete all" (matches the button label
+  // "ลบทั้งหมด (N)") so the modal shows every row.
   document.getElementById('rejectConfirmModal').addEventListener('show.bs.modal', () => {
-    const sel = selectedRows();
-    if (!sel.length) {
-      // Defer — Bootstrap will still show; the modal body says 0 rows
-      rejectCount.textContent = '0';
-      rejectList.innerHTML = '<li class="text-muted">ยังไม่ได้เลือกอุปกรณ์</li>';
-      rejectBtn.disabled = true;
-      return;
-    }
-    rejectCount.textContent = sel.length;
-    rejectList.innerHTML = sel.slice(0, 20).map(c =>
+    let target = selectedRows();
+    const fullDelete = target.length === 0;
+    if (fullDelete) target = Array.from(checks);   // act on all rows
+    rejectCount.textContent = target.length;
+    rejectList.innerHTML = target.slice(0, 20).map(c =>
       '<li>' + c.dataset.label + '</li>').join('') +
-      (sel.length > 20 ? `<li class="text-muted">…และอีก ${sel.length - 20} เครื่อง</li>` : '');
+      (target.length > 20 ? `<li class="text-muted">…และอีก ${target.length - 20} เครื่อง</li>` : '');
     rejectBtn.disabled = true;
     rejectInput.value = '';
+    rejectInput.dataset.fullDelete = fullDelete ? '1' : '';
     setTimeout(() => rejectInput.focus(), 100);
   });
   rejectInput.addEventListener('input', () => {
-    rejectBtn.disabled = (rejectInput.value !== 'DELETE' || selectedRows().length === 0);
+    rejectBtn.disabled = (rejectInput.value !== 'DELETE');
   });
 
-  // Block submit if no rows ticked (other than the modal which has its
-  // own gate). The non-reject buttons need this guard.
-  document.getElementById('inbox-form').addEventListener('submit', e => {
+  // Auto-select-all on submit when nothing is ticked. The backend reads
+  // the ids[] checkbox values from the form, so we need to flip them on
+  // BEFORE the form serialises. Done here in the bubble phase so the
+  // global submit guard still kicks in afterward (one disable cycle).
+  document.getElementById('inbox-form').addEventListener('submit', () => {
     if (!selectedRows().length) {
-      e.preventDefault();
-      alert('กรุณาเลือกอุปกรณ์อย่างน้อย 1 เครื่อง');
+      checks.forEach(c => { c.checked = true; });
     }
   });
 
-  refresh(); refreshApproveWithEmp();
+  refreshLabels();
+
+  // Row-level single approve / reject (no checkbox or modal needed).
+  // Confirm() is fine here because the destructive action is targeted
+  // at one named device, not an opaque bulk set.
+  const rowForm = document.getElementById('row-action-form');
+  const rowActionInput = document.getElementById('row-action-input');
+  const rowIdsInput = document.getElementById('row-action-ids');
+  function fireRowAction(actionValue, id) {
+    rowActionInput.value = actionValue;
+    rowIdsInput.value = id;
+    rowForm.submit();
+  }
+  document.querySelectorAll('.row-approve-btn').forEach(b => {
+    b.addEventListener('click', () => {
+      const label = b.dataset.label || ('#' + b.dataset.id);
+      if (confirm(`อนุมัติ "${label}" ตามข้อมูลที่ส่งเข้ามา?`)) {
+        fireRowAction('approve_as_collected', b.dataset.id);
+      }
+    });
+  });
+  document.querySelectorAll('.row-reject-btn').forEach(b => {
+    b.addEventListener('click', () => {
+      const label = b.dataset.label || ('#' + b.dataset.id);
+      if (confirm(`ลบ "${label}" ออกถาวร?\n\nข้อมูลจะหายถาวร ไม่สามารถกู้คืนได้`)) {
+        fireRowAction('reject', b.dataset.id);
+      }
+    });
+  });
+
+  // Edit-employee modal — Bootstrap auto-opens it via data-bs-toggle on the
+  // trigger. We just listen for show.bs.modal to pre-fill the form from
+  // the clicked button's data-emp-* attributes. Using the event hook
+  // instead of `new bootstrap.Modal()` avoids a script-timing bug (this
+  // inline script runs before bootstrap.bundle is loaded).
+  const editModalEl = document.getElementById('editEmpModal');
+  if (editModalEl) {
+    editModalEl.addEventListener('show.bs.modal', (e) => {
+      const b = e.relatedTarget;
+      if (!b) return;
+      document.getElementById('edit-emp-form').action = `/employees/${b.dataset.empId}/edit`;
+      document.getElementById('edit-emp-name').value = b.dataset.empName || '';
+      document.getElementById('edit-emp-dept').value = b.dataset.empDept || '';
+      document.getElementById('edit-emp-branch').value = b.dataset.empBranch || '';
+      document.getElementById('edit-emp-email').value = b.dataset.empEmail || '';
+      document.getElementById('edit-emp-phone').value = b.dataset.empPhone || '';
+      document.getElementById('edit-emp-tg').value = b.dataset.empTg || '';
+    });
+  }
 })();
 </script>
 {% endif %}
