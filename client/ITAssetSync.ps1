@@ -80,21 +80,72 @@ function Get-SystemInfo {
     $ramBytes = (Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -Sum).Sum
     $ramGB    = if ($ramBytes) { [math]::Round($ramBytes / 1GB, 0) } else { 0 }
 
-    # Primary system disk
-    $sysDriveLetter = ($os.SystemDrive).TrimEnd(':')
+    # Storage — enumerate ALL physical disks (not just the system disk).
+    # Format: "NVMe SSD 477 GB [SN: PQRS123] | SSD 931 GB [SN: ABCD456]"
+    # so admins can see a 2-NVMe laptop properly + identify replacements
+    # by serial number.
     $diskDesc = ''
     try {
-        $partition = Get-Partition -DriveLetter $sysDriveLetter -ErrorAction Stop
-        $physDisk  = Get-PhysicalDisk | Where-Object { $_.DeviceId -eq $partition.DiskNumber } | Select-Object -First 1
-        if ($physDisk) {
-            $sizeGB = [math]::Round($physDisk.Size / 1GB, 0)
-            $media  = if ($physDisk.MediaType -and $physDisk.MediaType -ne 'Unspecified') { $physDisk.MediaType } else { 'Disk' }
-            $diskDesc = "$media $sizeGB GB"
+        $diskList = @()
+        Get-PhysicalDisk -ErrorAction Stop | Sort-Object DeviceId | ForEach-Object {
+            $sizeGB = [math]::Round($_.Size / 1GB, 0)
+            if ($sizeGB -le 0) { return }
+            # MediaType is more useful when combined with BusType -- NVMe
+            # SSDs show MediaType="SSD" + BusType="NVMe", which we want to
+            # surface as "NVMe SSD".
+            $media = if ($_.MediaType -and $_.MediaType -ne 'Unspecified') { $_.MediaType } else { 'Disk' }
+            $bus   = if ($_.BusType) { [string]$_.BusType } else { '' }
+            $type  = if ($media -eq 'SSD' -and $bus -eq 'NVMe') { 'NVMe SSD' } else { $media }
+            $sn    = if ($_.SerialNumber) { ($_.SerialNumber).Trim() } else { '' }
+            $entry = "$type $sizeGB GB"
+            if ($sn) { $entry += " [SN: $sn]" }
+            $diskList += $entry
         }
+        if ($diskList.Count -gt 0) { $diskDesc = ($diskList -join ' | ') }
     } catch {}
     if (-not $diskDesc) {
+        # Fallback for systems where Get-PhysicalDisk isn't available
+        # (very old Windows / locked-down VMs)
         $logical = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($os.SystemDrive)'"
         if ($logical) { $diskDesc = "Disk $([math]::Round($logical.Size / 1GB, 0)) GB" }
+    }
+
+    # Brand / Model -- Win32_ComputerSystem gives manufacturer; for the
+    # human-friendly model name Lenovo specifically stores it in
+    # Win32_ComputerSystemProduct.Version (Manufacturer.Model returns the
+    # MTM code like "20XW00DAUS" which means nothing to admins).
+    $brand = ''
+    $model = ''
+    try {
+        $cs  = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+        $csp = Get-CimInstance Win32_ComputerSystemProduct -ErrorAction Stop
+        $brand = if ($cs.Manufacturer) { ($cs.Manufacturer).Trim() } else { '' }
+        # Prefer csp.Version when it's a real string (Lenovo, some HPs).
+        # Skip placeholder values seen on Dell/desktops.
+        $version = if ($csp.Version) { ($csp.Version).Trim() } else { '' }
+        $isPlaceholder = ($version -eq '' -or
+                          $version -match '^(SystemProductName|To Be Filled By O\.E\.M\.|Default string|None|N/A)$')
+        $model = if (-not $isPlaceholder) { $version } else {
+                    if ($cs.Model) { ($cs.Model).Trim() } else { '' }
+                 }
+    } catch {}
+
+    # CPU Gen — derive from the CPU string so admins see "GEN 13" without
+    # a separate manual field. Intel marketing pattern: "13th Gen Intel(R)
+    # Core(TM) i5-13420H". Falls back to the i_-NNNNN model number when
+    # "Nth Gen" is missing (older silicon).
+    $cpuName = ($cpu.Name -replace '\s+', ' ').Trim()
+    $cpuGen = ''
+    if ($cpuName -match '(\d+)(st|nd|rd|th)\s+Gen') {
+        $cpuGen = "GEN $($matches[1])"
+    } elseif ($cpuName -match 'i[3579][- ](\d{4,5})') {
+        # i5-13420H → "13" ; i7-9700K → "9"
+        $modelNum = $matches[1]
+        $genDigits = if ($modelNum.Length -ge 5) { $modelNum.Substring(0, 2) } else { $modelNum.Substring(0, 1) }
+        if ($genDigits -match '^\d+$') { $cpuGen = "GEN $genDigits" }
+    } elseif ($cpuName -match 'Ryzen\s+\d+\s+(\d)(\d{3})') {
+        # AMD Ryzen N XXXX — first digit of the 4-digit model is the gen
+        $cpuGen = "Ryzen $($matches[1])000"
     }
 
     # Mainboard
@@ -158,12 +209,24 @@ function Get-SystemInfo {
         if ($cs -and $cs.UUID) { $serial = $cs.UUID }
     }
 
+    # If Win32_ComputerSystem gave us nothing useful, fall back to the
+    # mainboard manufacturer / product (Win32_BaseBoard). Most BTO laptops
+    # echo the same brand on both, so the user still sees something sane.
+    if (-not $brand -and $mainboard) {
+        $parts = $mainboard -split ' ', 2
+        if ($parts.Length -ge 1) { $brand = $parts[0] }
+        if ($parts.Length -ge 2 -and -not $model) { $model = $parts[1] }
+    }
+
     return [pscustomobject]@{
         PCName            = $env:COMPUTERNAME
         SerialNumber      = $serial
+        Brand             = $brand
+        Model             = $model
         Mainboard         = $mainboard
         BIOSVersion       = $biosVer
-        CPU               = ($cpu.Name -replace '\s+', ' ').Trim()
+        CPU               = $cpuName
+        CPUGen            = $cpuGen
         GPU               = $gpuStr
         RAM               = "$ramGB GB"
         RAMSlots          = $ramSlots
@@ -229,7 +292,7 @@ function Show-LoginDialog {
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
     $lbl1 = New-Object System.Windows.Forms.Label
-    $lbl1.Text = 'Username'
+    $lbl1.Text = 'ชื่อผู้ใช้'
     $lbl1.Location = New-Object System.Drawing.Point(20, 25)
     $lbl1.Size = New-Object System.Drawing.Size(80, 20)
     $form.Controls.Add($lbl1)
@@ -239,7 +302,7 @@ function Show-LoginDialog {
     $form.Controls.Add($tbUser)
 
     $lbl2 = New-Object System.Windows.Forms.Label
-    $lbl2.Text = 'Password'
+    $lbl2.Text = 'รหัสผ่าน'
     $lbl2.Location = New-Object System.Drawing.Point(20, 55)
     $lbl2.Size = New-Object System.Drawing.Size(80, 20)
     $form.Controls.Add($lbl2)
@@ -442,27 +505,30 @@ function Show-MainWindow {
     }
 
     # --- PC info section ---
-    Add-Section 'PC Information (auto-detected)'
-    Add-ReadOnlyRow 'PC Name'           $SysInfo.PCName
-    Add-ReadOnlyRow 'Serial Number'     $SysInfo.SerialNumber
-    Add-ReadOnlyRow 'Mainboard'         $SysInfo.Mainboard
-    Add-ReadOnlyRow 'BIOS Version'      $SysInfo.BIOSVersion
-    Add-ReadOnlyRow 'CPU'               $SysInfo.CPU
-    Add-ReadOnlyRow 'GPU'               $SysInfo.GPU
-    Add-ReadOnlyRow 'RAM'               $SysInfo.RAM
-    Add-ReadOnlyRow 'RAM Slots'         $SysInfo.RAMSlots
-    Add-ReadOnlyRow 'Storage'           $SysInfo.Storage
-    Add-ReadOnlyRow 'OS'                $SysInfo.OS
-    Add-ReadOnlyRow 'Windows Activation' $SysInfo.WindowsActivation
+    Add-Section 'ข้อมูลเครื่อง (ตรวจจับอัตโนมัติ)'
+    Add-ReadOnlyRow 'ชื่อเครื่อง (PC Name)' $SysInfo.PCName
+    Add-ReadOnlyRow 'เลขเครื่อง (Serial)'   $SysInfo.SerialNumber
+    Add-ReadOnlyRow 'ยี่ห้อ'                $SysInfo.Brand
+    Add-ReadOnlyRow 'รุ่น'                  $SysInfo.Model
+    Add-ReadOnlyRow 'Mainboard'             $SysInfo.Mainboard
+    Add-ReadOnlyRow 'BIOS'                  $SysInfo.BIOSVersion
+    Add-ReadOnlyRow 'CPU'                   $SysInfo.CPU
+    Add-ReadOnlyRow 'CPU Gen'               $SysInfo.CPUGen
+    Add-ReadOnlyRow 'GPU'                   $SysInfo.GPU
+    Add-ReadOnlyRow 'RAM'                   $SysInfo.RAM
+    Add-ReadOnlyRow 'ช่องเสียบ RAM'         $SysInfo.RAMSlots
+    Add-ReadOnlyRow 'ดิสก์'                 $SysInfo.Storage
+    Add-ReadOnlyRow 'OS'                    $SysInfo.OS
+    Add-ReadOnlyRow 'สถานะ Windows'         $SysInfo.WindowsActivation
 
     Add-Separator
 
     # --- User input section ---
-    Add-Section 'User Information (please fill in)'
+    Add-Section 'ข้อมูลผู้ใช้ (กรุณากรอก)'
 
     # Stock mode: skip user fields, asset goes to Available status
     $cbStock = New-Object System.Windows.Forms.CheckBox
-    $cbStock.Text = '📦 เก็บเป็น Stock (ไม่ผูกกับ user, สถานะจะเป็น Available)'
+    $cbStock.Text = '📦 เก็บเป็นสต็อก (ไม่ผูกกับผู้ใช้)'
     $cbStock.Location = New-Object System.Drawing.Point($labelX, $script:y)
     $cbStock.Size = New-Object System.Drawing.Size(515, 22)
     $cbStock.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
@@ -471,7 +537,7 @@ function Show-MainWindow {
 
     # User Name
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'User Name'
+    $l.Text = 'ชื่อผู้ใช้'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
     $form.Controls.Add($l)
@@ -484,7 +550,7 @@ function Show-MainWindow {
 
     # Department + Add
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'Department'
+    $l.Text = 'แผนก'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
     $form.Controls.Add($l)
@@ -494,12 +560,12 @@ function Show-MainWindow {
     $cbDept.Size = New-Object System.Drawing.Size(260, 22)
     $form.Controls.Add($cbDept)
     $btnAddDept = New-Object System.Windows.Forms.Button
-    $btnAddDept.Text = '+ Add'
+    $btnAddDept.Text = '+ เพิ่ม'
     $btnAddDept.Location = New-Object System.Drawing.Point(425, ($script:y - 1))
     $btnAddDept.Size = New-Object System.Drawing.Size(55, 25)
     $form.Controls.Add($btnAddDept)
     $btnRemDept = New-Object System.Windows.Forms.Button
-    $btnRemDept.Text = '− Del'
+    $btnRemDept.Text = '− ลบ'
     $btnRemDept.Location = New-Object System.Drawing.Point(485, ($script:y - 1))
     $btnRemDept.Size = New-Object System.Drawing.Size(55, 25)
     $form.Controls.Add($btnRemDept)
@@ -507,7 +573,7 @@ function Show-MainWindow {
 
     # Branch (สาขา) -- same pattern as Department, options come from server
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'Branch (สาขา)'
+    $l.Text = 'สาขา'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
     $form.Controls.Add($l)
@@ -517,12 +583,12 @@ function Show-MainWindow {
     $cbBranch.Size = New-Object System.Drawing.Size(260, 22)
     $form.Controls.Add($cbBranch)
     $btnAddBranch = New-Object System.Windows.Forms.Button
-    $btnAddBranch.Text = '+ Add'
+    $btnAddBranch.Text = '+ เพิ่ม'
     $btnAddBranch.Location = New-Object System.Drawing.Point(425, ($script:y - 1))
     $btnAddBranch.Size = New-Object System.Drawing.Size(55, 25)
     $form.Controls.Add($btnAddBranch)
     $btnRemBranch = New-Object System.Windows.Forms.Button
-    $btnRemBranch.Text = '− Del'
+    $btnRemBranch.Text = '− ลบ'
     $btnRemBranch.Location = New-Object System.Drawing.Point(485, ($script:y - 1))
     $btnRemBranch.Size = New-Object System.Drawing.Size(55, 25)
     $form.Controls.Add($btnRemBranch)
@@ -530,7 +596,7 @@ function Show-MainWindow {
 
     # Email (with autocomplete: past emails from Sheet + @domain auto-append)
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'Email'
+    $l.Text = 'อีเมล'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
     $form.Controls.Add($l)
@@ -568,7 +634,7 @@ function Show-MainWindow {
 
     # Phone
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'Phone'
+    $l.Text = 'เบอร์โทร'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
     $form.Controls.Add($l)
@@ -596,7 +662,7 @@ function Show-MainWindow {
     $form.Controls.Add($tbTelegram)
     $script:y += 2
     $lblTgHint = New-Object System.Windows.Forms.Label
-    $lblTgHint.Text = '(ทักบอท /myid เพื่อดูเลข Telegram ID ของคุณ — จะใส่หรือไม่ใส่ก็ได้)'
+    $lblTgHint.Text = '(ไม่บังคับ — ถาม IT ว่าใช้บอทตัวไหน แล้วพิมพ์ /myid; หรือปล่อยว่างก็ได้)'
     $lblTgHint.Location = New-Object System.Drawing.Point($inputX, ($script:y + $rowH - 4))
     $lblTgHint.Size = New-Object System.Drawing.Size($inputW, 16)
     $lblTgHint.ForeColor = [System.Drawing.Color]::FromArgb(110, 110, 110)
@@ -606,7 +672,7 @@ function Show-MainWindow {
 
     # Anti Virus + Add
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'Anti Virus'
+    $l.Text = 'โปรแกรมป้องกันไวรัส'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
     $form.Controls.Add($l)
@@ -616,12 +682,12 @@ function Show-MainWindow {
     $cbAV.Size = New-Object System.Drawing.Size(260, 22)
     $form.Controls.Add($cbAV)
     $btnAddAV = New-Object System.Windows.Forms.Button
-    $btnAddAV.Text = '+ Add'
+    $btnAddAV.Text = '+ เพิ่ม'
     $btnAddAV.Location = New-Object System.Drawing.Point(425, ($script:y - 1))
     $btnAddAV.Size = New-Object System.Drawing.Size(55, 25)
     $form.Controls.Add($btnAddAV)
     $btnRemAV = New-Object System.Windows.Forms.Button
-    $btnRemAV.Text = '− Del'
+    $btnRemAV.Text = '− ลบ'
     $btnRemAV.Location = New-Object System.Drawing.Point(485, ($script:y - 1))
     $btnRemAV.Size = New-Object System.Drawing.Size(55, 25)
     $form.Controls.Add($btnRemAV)
@@ -629,7 +695,7 @@ function Show-MainWindow {
 
     # AV Expire date
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'AV Expire Date'
+    $l.Text = 'วันหมดอายุ Antivirus'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
     $form.Controls.Add($l)
@@ -660,7 +726,7 @@ function Show-MainWindow {
     # so there is no runtime Settings dialog -- the user just clicks
     # "Send to Cloud". "Windows Config" is the only secondary action.
     $btnSysSet = New-Object System.Windows.Forms.Button
-    $btnSysSet.Text = 'Windows Config'
+    $btnSysSet.Text = 'ตั้งค่า Windows'
     $btnSysSet.Location = New-Object System.Drawing.Point($labelX, $script:y)
     $btnSysSet.Size = New-Object System.Drawing.Size(130, 38)
     $form.Controls.Add($btnSysSet)
@@ -669,7 +735,7 @@ function Show-MainWindow {
     # Re-pull dropdown options + existing-record info from the server. Useful
     # if admin just added a new department/branch in the web Settings page.
     $btnRefresh = New-Object System.Windows.Forms.Button
-    $btnRefresh.Text = '↻ Refresh'
+    $btnRefresh.Text = '↻ โหลดใหม่'
     $btnRefresh.Location = New-Object System.Drawing.Point(155, $script:y)
     $btnRefresh.Size = New-Object System.Drawing.Size(85, 38)
     $form.Controls.Add($btnRefresh)
@@ -686,7 +752,7 @@ function Show-MainWindow {
     })
 
     $btnSubmit = New-Object System.Windows.Forms.Button
-    $btnSubmit.Text = 'Send to Cloud'
+    $btnSubmit.Text = 'ส่งข้อมูล'
     $btnSubmit.Location = New-Object System.Drawing.Point(250, $script:y)
     $btnSubmit.Size = New-Object System.Drawing.Size(185, 38)
     $btnSubmit.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
@@ -696,7 +762,7 @@ function Show-MainWindow {
     $form.Controls.Add($btnSubmit)
 
     $btnClose = New-Object System.Windows.Forms.Button
-    $btnClose.Text = 'Close'
+    $btnClose.Text = 'ปิด'
     $btnClose.Location = New-Object System.Drawing.Point(450, $script:y)
     $btnClose.Size = New-Object System.Drawing.Size(85, 38)
     $form.Controls.Add($btnClose)
@@ -802,7 +868,7 @@ function Show-MainWindow {
                 $lblStatus.Text = "✓ ข้อมูลล่าสุดจาก server เมื่อ $stamp"
                 $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(0, 120, 0)
             } else {
-                $lblStatus.Text = 'ต่อ server ไม่ได้ — ตรวจสอบว่าเครื่องอยู่บน LAN เดียวกับ TrueNAS'
+                $lblStatus.Text = 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจสอบเครือข่ายและการตั้งค่า'
                 $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
             }
         } else {
@@ -834,7 +900,7 @@ function Show-MainWindow {
             $match = $cbDept.Items | Where-Object { $_.ToString().ToLower() -eq $r.name.ToString().ToLower() } | Select-Object -First 1
             if ($match) { $cbDept.SelectedItem = $match }
         } catch {
-            [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("เชื่อมต่อไม่ได้: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
         }
     })
 
@@ -855,7 +921,7 @@ function Show-MainWindow {
             Sync-FromServer | Out-Null
             Update-FormState
         } catch {
-            [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("เชื่อมต่อไม่ได้: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
         }
     })
 
@@ -876,7 +942,7 @@ function Show-MainWindow {
             $match = $cbAV.Items | Where-Object { $_.ToString().ToLower() -eq $r.name.ToString().ToLower() } | Select-Object -First 1
             if ($match) { $cbAV.SelectedItem = $match }
         } catch {
-            [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("เชื่อมต่อไม่ได้: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
         }
     })
 
@@ -897,7 +963,7 @@ function Show-MainWindow {
             Sync-FromServer | Out-Null
             Update-FormState
         } catch {
-            [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("เชื่อมต่อไม่ได้: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
         }
     })
 
@@ -919,7 +985,7 @@ function Show-MainWindow {
             $match = $cbBranch.Items | Where-Object { $_.ToString().ToLower() -eq $r.name.ToString().ToLower() } | Select-Object -First 1
             if ($match) { $cbBranch.SelectedItem = $match }
         } catch {
-            [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("เชื่อมต่อไม่ได้: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
         }
     })
 
@@ -940,7 +1006,7 @@ function Show-MainWindow {
             Sync-FromServer | Out-Null
             Update-FormState
         } catch {
-            [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("เชื่อมต่อไม่ได้: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
         }
     })
 
@@ -974,24 +1040,27 @@ function Show-MainWindow {
         $stockMode = $cbStock.Checked
         if (-not $stockMode) {
             if ([string]::IsNullOrWhiteSpace($tbUser.Text)) {
-                [System.Windows.Forms.MessageBox]::Show('Please enter User Name (หรือเลือก "เก็บเป็น Stock" ด้านบน)', 'Validation', 'OK', 'Warning') | Out-Null; return
+                [System.Windows.Forms.MessageBox]::Show('กรุณากรอกชื่อผู้ใช้ (หรือเลือก "เก็บเป็นสต็อก")', 'ตรวจสอบข้อมูล', 'OK', 'Warning') | Out-Null; return
             }
             if (-not $cbDept.SelectedItem) {
-                [System.Windows.Forms.MessageBox]::Show('Please select Department (or add a new one).', 'Validation', 'OK', 'Warning') | Out-Null; return
+                [System.Windows.Forms.MessageBox]::Show('กรุณาเลือกแผนก (หรือกดเพิ่มใหม่)', 'ตรวจสอบข้อมูล', 'OK', 'Warning') | Out-Null; return
             }
             if (-not $cbAV.SelectedItem) {
-                [System.Windows.Forms.MessageBox]::Show('Please select Anti Virus (or add a new one).', 'Validation', 'OK', 'Warning') | Out-Null; return
+                [System.Windows.Forms.MessageBox]::Show('กรุณาเลือกโปรแกรมป้องกันไวรัส (หรือกดเพิ่มใหม่)', 'ตรวจสอบข้อมูล', 'OK', 'Warning') | Out-Null; return
             }
         }
 
-        $btnSubmit.Enabled = $false; $btnSubmit.Text = 'Sending...'
+        $btnSubmit.Enabled = $false; $btnSubmit.Text = 'กำลังส่ง...'
         try {
             $payload = @{
                 SerialNumber      = $SysInfo.SerialNumber
                 PCName            = $SysInfo.PCName
+                Brand             = $SysInfo.Brand
+                Model             = $SysInfo.Model
                 Mainboard         = $SysInfo.Mainboard
                 BIOSVersion       = $SysInfo.BIOSVersion
                 CPU               = $SysInfo.CPU
+                CPUGen            = $SysInfo.CPUGen
                 GPU               = $SysInfo.GPU
                 RAM               = $SysInfo.RAM
                 RAMSlots          = $SysInfo.RAMSlots
@@ -1018,15 +1087,20 @@ function Show-MainWindow {
             }
             $r = Invoke-WebApp -Method POST -Action 'submit' -Body @{ data = $payload }
             if ($r.ok) {
-                $msg = if ($r.action -eq 'updated') { 'Existing record was updated successfully.' } else { 'New record was added successfully.' }
-                [System.Windows.Forms.MessageBox]::Show($msg, 'Sync Complete', 'OK', 'Information') | Out-Null
+                $msg = if ($r.action -eq 'updated') { 'อัปเดตข้อมูลเครื่องเดิมเรียบร้อย' } else { 'เพิ่มเครื่องใหม่เรียบร้อย' }
+                [System.Windows.Forms.MessageBox]::Show($msg, 'ส่งข้อมูลสำเร็จ', 'OK', 'Information') | Out-Null
             } else {
-                [System.Windows.Forms.MessageBox]::Show("Submit failed: $($r.error)", 'Error', 'OK', 'Error') | Out-Null
+                # Prefer the Thai-friendly message field when the backend supplies
+                # one (e.g. ownership_conflict). Fall back to the error code so
+                # legacy validation errors ("Missing SerialNumber") still show.
+                $errText = if ($r.message) { [string]$r.message } else { "Submit failed: $($r.error)" }
+                $title = if ($r.error -eq 'ownership_conflict') { 'ส่งข้อมูลไม่ได้ — มีเจ้าของอยู่แล้ว' } else { 'Error' }
+                [System.Windows.Forms.MessageBox]::Show($errText, $title, 'OK', 'Warning') | Out-Null
             }
         } catch {
-            [System.Windows.Forms.MessageBox]::Show("Network error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("เชื่อมต่อไม่ได้: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
         }
-        $btnSubmit.Enabled = $true; $btnSubmit.Text = 'Send to Cloud'
+        $btnSubmit.Enabled = $true; $btnSubmit.Text = 'ส่งข้อมูล'
     })
 
     $btnClose.Add_Click({ $form.Close() })

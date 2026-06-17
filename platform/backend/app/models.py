@@ -427,8 +427,9 @@ class WebNotificationKind:
     TICKET_ASSIGNED = "ticket_assigned"   # งานถูกมอบหมายให้คุณ
     TICKET_STATUS = "ticket_status"       # งานที่คุณดูแลเปลี่ยนสถานะ
     TICKET_COMMENT = "ticket_comment"     # มีความเห็นใหม่บนใบงานของคุณ
+    ASSET_PENDING = "asset_pending"       # อุปกรณ์ใหม่จาก Collector รออนุมัติ
     SYSTEM = "system"                     # account locked, security event ฯลฯ
-    ALL = (TICKET_ASSIGNED, TICKET_STATUS, TICKET_COMMENT, SYSTEM)
+    ALL = (TICKET_ASSIGNED, TICKET_STATUS, TICKET_COMMENT, ASSET_PENDING, SYSTEM)
 
 
 class Notification(Base):

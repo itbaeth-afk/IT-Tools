@@ -66,8 +66,13 @@ _chat_state: dict[str, dict] = {}
 
 
 # === Telegram HTTP helpers ==================================================
-def _call(token: str, method: str, *, timeout: float = 30.0, **params) -> dict:
-    """Synchronous Bot API call. Returns the parsed JSON envelope; never raises."""
+def _call(token: str, method: str, *, http_timeout: float = 30.0, **params) -> dict:
+    """Synchronous Bot API call. Returns the parsed JSON envelope; never raises.
+
+    `http_timeout` is the urlopen-level timeout (HTTP socket). The Telegram
+    long-poll parameter is also named "timeout" -- callers pass it via
+    **params, which used to collide with our kwarg and raise TypeError
+    inside the polling loop (bot silently stopped processing messages)."""
     url = API_BASE.format(token=token) + "/" + method
     data = json.dumps(params, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
@@ -75,7 +80,7 @@ def _call(token: str, method: str, *, timeout: float = 30.0, **params) -> dict:
         headers={"Content-Type": "application/json; charset=utf-8"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=http_timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = ""
@@ -116,7 +121,7 @@ def ack(token, callback_query_id, text=None):
 # === Inline keyboard builders ===============================================
 def kb_continue_or_end():
     return {"inline_keyboard": [[
-        {"text": "🔙 ดูเคสอื่น", "callback_data": "list"},
+        {"text": "🔙 ดูใบงานอื่น", "callback_data": "list"},
         {"text": "❌ จบการสนทนา", "callback_data": "end"},
     ]]}
 
@@ -124,7 +129,7 @@ def kb_continue_or_end():
 def kb_ticket_actions(ticket_id: int):
     return {"inline_keyboard": [
         [{"text": "📜 ดูประวัติทั้งหมด", "callback_data": f"history:{ticket_id}"}],
-        [{"text": "🔙 ดูเคสอื่น", "callback_data": "list"},
+        [{"text": "🔙 ดูใบงานอื่น", "callback_data": "list"},
          {"text": "❌ จบการสนทนา", "callback_data": "end"}],
     ]}
 
@@ -179,6 +184,12 @@ def _truncate(s: str, n: int = 30) -> str:
 
 # === Command handlers =======================================================
 def handle_start(token, chat_id):
+    """First contact. Email registration was removed -- the source of truth
+    for linking Telegram ⇄ Employee is now the Telegram ID field in the
+    Collector form (employee types it, Collector ships it on Send, backend
+    upserts Employee.telegram_chat_id). The bot just verifies the link
+    exists and surfaces the chat_id when it doesn't.
+    """
     with SessionLocal() as db:
         emp = _employee_for_chat(db, chat_id)
         if emp:
@@ -187,11 +198,18 @@ def handle_start(token, chat_id):
                 "ระบบจดจำท่านได้แล้ว — พิมพ์ /help เพื่อดูคำสั่งทั้งหมด"
             ))
             return
-    _chat_state[chat_id] = {"awaiting": "email"}
+    # Clear any stale state so unregistered users don't get stuck mid-flow.
+    _chat_state.pop(chat_id, None)
     send(token, chat_id, (
         "🛠 <b>IT-Tools Bot</b>\n\n"
-        "เพื่อยืนยันตัวตน กรุณาส่ง <b>อีเมล</b>ที่ใช้ในระบบของบริษัทมาในข้อความถัดไป\n"
-        "(ตัวอย่าง: somchai@company.com)"
+        "ยังไม่ได้ลงทะเบียน — มี 2 วิธีให้ผูกบัญชี:\n\n"
+        "<b>วิธีที่ 1</b> (แนะนำ): เปิดโปรแกรมเก็บข้อมูลของ IT\n"
+        f"  → ใส่ <b>Telegram ID: <code>{chat_id}</code></b>\n"
+        "  → กรอกข้อมูลให้ครบ → กดส่งข้อมูล\n\n"
+        "<b>วิธีที่ 2</b>: แจ้งเจ้าหน้าที่ IT พร้อมเลขนี้:\n"
+        f"  <code>{chat_id}</code>\n"
+        "  (แอดมินจะดำเนินการให้)\n\n"
+        "หลังผูกแล้ว พิมพ์ /start อีกครั้งเพื่อยืนยัน"
     ))
 
 
@@ -245,7 +263,7 @@ def handle_me(token, chat_id):
             send(token, chat_id, (
                 "ยังไม่ได้ลงทะเบียน พิมพ์ /start เพื่อเริ่มต้น\n\n"
                 f"<b>Telegram ID</b> ของคุณ: <code>{chat_id}</code>\n"
-                "(ใส่ในโปรแกรมเก็บข้อมูล เพื่อเชื่อมต่อโดยไม่ต้องใช้อีเมล)"
+                "(ใช้สำหรับเชื่อมต่อบัญชีในโปรแกรมเก็บข้อมูล)"
             ))
             return
         n_assets = len(emp.assets or [])
@@ -263,7 +281,7 @@ def handle_myid(token, chat_id):
     forward this to IT or paste into the collector's Telegram ID field."""
     send(token, chat_id, (
         f"<b>Telegram ID</b>: <code>{chat_id}</code>\n"
-        "(แตะเพื่อก็อปปี้ — ใส่ในโปรแกรมเก็บข้อมูลของ IT)"
+        "(แตะเพื่อคัดลอก สำหรับใช้ในโปรแกรมเก็บข้อมูล)"
     ))
 
 
@@ -356,8 +374,8 @@ def _pick_priority(token, chat_id, message_id, category: str, asset_id: int):
     edit(token, chat_id, message_id,
          f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n\n"
          f"เลือก<b>ความจำเป็น</b>:\n"
-         f"<i>ปกติ</i> — รอคิวตามลำดับ\n"
-         f"<i>ด่วน</i> — แจ้งเตือนแอดมินทันที",
+         f"<i>ปกติ</i> — รอรับงานตามลำดับ\n"
+         f"<i>ด่วน</i> — ต้องการให้แก้ไขเร่งด่วน",
          reply_markup={"inline_keyboard": rows})
 
 
@@ -375,7 +393,7 @@ def _ask_description(token, chat_id, message_id, category: str,
     }
     prio_label = "🔴 ด่วน" if priority == "high" else "🟢 ปกติ"
     rows = [
-        [{"text": "⏭ ข้าม (ส่งโดยไม่ระบุรายละเอียด)",
+        [{"text": "⏭ ข้าม (ไม่ระบุรายละเอียด)",
           "callback_data": f"skip_desc:{category}:{asset_id or 0}:{priority}"}],
         [{"text": "❌ ยกเลิก", "callback_data": "end"}],
     ]
@@ -383,7 +401,7 @@ def _ask_description(token, chat_id, message_id, category: str,
          f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
          f"ความจำเป็น: <b>{prio_label}</b>\n\n"
          f"<b>พิมพ์รายละเอียดปัญหา</b> ที่พบมาในข้อความถัดไป\n"
-         f"(หรือกด 'ข้าม' ถ้ายังไม่อยากพิมพ์ตอนนี้)",
+         f"(หรือกด 'ข้าม' หากไม่มีรายละเอียดเพิ่มเติม)",
          reply_markup={"inline_keyboard": rows})
 
 
@@ -587,15 +605,19 @@ def handle_callback(token, chat_id, message_id, data, cb_id):
                        priority=priority)
         return
     # Unknown
-    edit(token, chat_id, message_id, "คำสั่งหมดอายุ พิมพ์ /help")
+    edit(token, chat_id, message_id, "คำสั่งนี้ใช้ไม่ได้แล้ว — พิมพ์ /help เพื่อดูคำสั่งใหม่")
 
 
 # === Outbox dispatcher ======================================================
+_PRIORITY_LABEL = {"normal": "ปกติ", "high": "ด่วน", "urgent": "เร่งด่วน"}
+
+
 def _render_outbox(n: NotificationOutbox) -> tuple[str, dict | None]:
     try:
         p = json.loads(n.payload or "{}")
     except json.JSONDecodeError:
         p = {}
+    prio = _PRIORITY_LABEL.get(p.get("priority", ""), p.get("priority", "-"))
     if n.kind == NotificationKind.TICKET_STATUS:
         new = p.get("to_status", "")
         text = (
@@ -611,16 +633,16 @@ def _render_outbox(n: NotificationOutbox) -> tuple[str, dict | None]:
             f"📋 {p.get('code','')} — {p.get('title','')}\n"
             f"ผู้แจ้ง: {p.get('reporter','-')} "
             f"({p.get('department','-')})\n"
-            f"ความสำคัญ: {p.get('priority','-')}"
+            f"ความสำคัญ: {prio}"
         )
         return text, kb_ticket_actions(n.ticket_id) if n.ticket_id else None
     if n.kind == NotificationKind.TICKET_CREATED_ADMIN:
         text = (
-            f"📥 <b>มีใบงานเข้าพูล</b>\n"
+            f"📥 <b>ใบงานใหม่รอผู้รับผิดชอบ</b>\n"
             f"📋 {p.get('code','')} — {p.get('title','')}\n"
             f"ผู้แจ้ง: {p.get('reporter','-')} "
             f"({p.get('department','-')})\n"
-            f"ความสำคัญ: {p.get('priority','-')}"
+            f"ความสำคัญ: {prio}"
         )
         return text, kb_ticket_actions(n.ticket_id) if n.ticket_id else None
     return f"แจ้งเตือน: {n.kind}", None
@@ -707,7 +729,7 @@ def run(token: str, stop_event: threading.Event):
             params = {"timeout": 25, "limit": 50}
             if offset is not None:
                 params["offset"] = offset
-            res = _call(token, "getUpdates", timeout=35.0, **params)
+            res = _call(token, "getUpdates", http_timeout=35.0, **params)
             if res.get("ok"):
                 for update in res.get("result", []):
                     offset = update["update_id"] + 1

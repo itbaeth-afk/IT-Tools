@@ -12,9 +12,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from ..assignment import eligible_admins, web_notify
 from ..config import get_settings
 from ..database import get_db
-from ..models import Antivirus, Asset, AssetStatus, AssetType, Branch, Department, Employee
+from ..models import Antivirus, Asset, AssetStatus, AssetType, Branch, Department, Employee, WebNotificationKind
 from ..util import asset_snapshot, log_asset_changes, parse_date, parse_dt, parse_storage
 
 router = APIRouter()
@@ -26,9 +27,12 @@ settings = get_settings()
 FIELD_MAP = {
     "SerialNumber": "serial_number",
     "PCName": "pc_name",
+    "Brand": "brand",
+    "Model": "model",
     "Mainboard": "mainboard",
     "BIOSVersion": "bios_version",
     "CPU": "cpu",
+    "CPUGen": "cpu_gen",
     "GPU": "gpu",
     "RAM": "ram",
     "RAMSlots": "ram_slots",
@@ -43,17 +47,22 @@ FIELD_MAP = {
 }
 
 
-def _resolve_employee(db: Session, data: dict) -> Employee | None:
+def _resolve_employee(db: Session, data: dict,
+                      *, create_if_missing: bool = True) -> Employee | None:
     """Find an existing Employee that matches the collector's user info,
-    or create a fresh row. Match order:
+    or (optionally) create a fresh row. Match order:
 
-      1. by email (case-insensitive) — most reliable identifier
-      2. by name + department (case-insensitive)
-      3. otherwise insert a new row with whatever was supplied
+      1. by telegram_chat_id (unique, set by the user via /myid + Collector)
+      2. by email (case-insensitive)
+      3. by name + department (case-insensitive)
+      4. otherwise insert a new row with whatever was supplied
+         (skipped when create_if_missing=False -- used during the
+         ownership-conflict check on re-submits, where we just want to
+         know whether the incoming user is the SAME person as the
+         asset's current owner without side-effecting a stray row).
 
-    Returns None when the collector didn't supply a user name (manual
-    PCs in a stockroom, for example -- the Asset will be left
-    unassigned).
+    Returns None when the collector didn't supply a user name, OR when
+    create_if_missing=False and no existing row matched.
     """
     name = (data.get("User") or "").strip()
     if not name:
@@ -65,13 +74,25 @@ def _resolve_employee(db: Session, data: dict) -> Employee | None:
     telegram_chat_id = (data.get("TelegramChatId") or "").strip() or None
 
     def backfill(e: Employee) -> Employee:
-        """Update missing fields from collector payload — never overwrite
-        non-empty data (HR is the source of truth, collector backfills)."""
-        if branch and not e.branch:           e.branch = branch
-        if department and not e.department:   e.department = department
-        if phone and not e.phone:             e.phone = phone
-        if email and not e.email:             e.email = email
-        if telegram_chat_id and not e.telegram_chat_id:
+        """Sync the matched Employee with what the collector currently
+        reports. Collector is treated as the source of truth -- users
+        self-service their own row (move desk, change branch, fix typos),
+        and admins can still override via /assets/inbox or asset detail
+        pages, so a stale value here doesn't get stuck. We ONLY skip
+        a field when the collector sent it empty -- never use empty to
+        wipe a known value, since collectors with missing fields
+        (e.g. user left phone blank) shouldn't blank out HR's record."""
+        if name and e.name != name:
+            e.name = name
+        if branch and e.branch != branch:
+            e.branch = branch
+        if department and e.department != department:
+            e.department = department
+        if phone and e.phone != phone:
+            e.phone = phone
+        if email and e.email != email:
+            e.email = email
+        if telegram_chat_id and e.telegram_chat_id != telegram_chat_id:
             e.telegram_chat_id = telegram_chat_id
         return e
 
@@ -96,6 +117,9 @@ def _resolve_employee(db: Session, data: dict) -> Employee | None:
     e = q.first()
     if e:
         return backfill(e)
+
+    if not create_if_missing:
+        return None
 
     e = Employee(name=name, email=email, department=department,
                  branch=branch, phone=phone,
@@ -130,9 +154,12 @@ def _asset_to_legacy_dict(a: Asset) -> dict:
         "Email":    _fmt(emp.email if emp else ""),
         "Phone":    _fmt(emp.phone if emp else ""),
         "TelegramChatId": _fmt(emp.telegram_chat_id if emp else ""),
+        "Brand": _fmt(a.brand),
+        "Model": _fmt(a.model),
         "Mainboard": _fmt(a.mainboard),
         "BIOSVersion": _fmt(a.bios_version),
         "CPU": _fmt(a.cpu),
+        "CPUGen": _fmt(a.cpu_gen),
         "GPU": _fmt(a.gpu),
         "RAM": _fmt(a.ram),
         "RAMSlots": _fmt(a.ram_slots),
@@ -231,9 +258,46 @@ def _submit(db: Session, data, actor: str = "collector") -> dict:
         if a.status != AssetStatus.REPAIR:
             a.status = AssetStatus.AVAILABLE
     else:
+        # Ownership-conflict guard for RE-SUBMITS of an existing asset.
+        # Rules (per user request):
+        #   * new asset → just resolve+assign (existing behaviour)
+        #   * existing asset, no current owner → assign incoming
+        #   * existing asset, current owner == incoming → allow, update
+        #     hardware fields freely (RAM upgrade, +SSD, etc.)
+        #   * existing asset, current owner != incoming (or incoming
+        #     doesn't match any known employee) → BLOCK with a 409-style
+        #     error that names the current owner so the user can ask
+        #     admin to move/delete it first.
+        if not is_new and a.employee_id is not None:
+            incoming = _resolve_employee(db, data, create_if_missing=False)
+            if incoming is None or incoming.id != a.employee_id:
+                current = db.get(Employee, a.employee_id)
+                cur_name = (current.name if current else "(ไม่ทราบ)")
+                cur_dept = (current.department if current else "") or "-"
+                cur_branch = (current.branch if current else "") or "-"
+                incoming_name = (data.get("User") or "").strip() or "(ไม่ระบุ)"
+                return {
+                    "ok": False,
+                    "error": "ownership_conflict",
+                    "message": (
+                        f"เลขเครื่อง {serial} มีเจ้าของอยู่แล้ว: "
+                        f"{cur_name} (แผนก {cur_dept} / สาขา {cur_branch}).\n"
+                        f"ข้อมูลที่ส่งมา (User: {incoming_name}) "
+                        f"ไม่ตรงกับเจ้าของในระบบ\n\n"
+                        f"กรุณาแจ้งแอดมินให้ย้ายเครื่องหรือลบเจ้าของเดิมก่อน"
+                    ),
+                    "current_owner": {
+                        "name": cur_name,
+                        "department": current.department if current else None,
+                        "branch": current.branch if current else None,
+                    },
+                }
+            # Same owner -- backfill new fields from collector and keep going
+            # (already handled inside _resolve_employee's backfill).
+
         # Resolve / create the Employee that owns this device, then point
         # the asset at them. Person-level columns no longer live on Asset.
-        employee = _resolve_employee(db, data)
+        employee = _resolve_employee(db, data, create_if_missing=True)
         if employee is not None:
             a.employee_id = employee.id
             if a.status == AssetStatus.AVAILABLE:
@@ -258,6 +322,19 @@ def _submit(db: Session, data, actor: str = "collector") -> dict:
     # or the User.username when a Bearer token was used. Lets `AssetHistory`
     # show who pushed the row in.
     log_asset_changes(db, a, before, actor=actor or "collector")
+
+    # Bell notification for every eligible admin when a brand-new asset
+    # lands in PENDING -- they used to have no clue something showed up
+    # in the inbox unless they happened to glance at the sidebar badge.
+    if is_new and a.status == AssetStatus.PENDING:
+        who = (data.get("User") or "").strip() or "Collector"
+        device = a.pc_name or a.serial_number or f"#{a.id}"
+        title = f"อุปกรณ์ใหม่รออนุมัติ · {device}"
+        body = f"ส่งมาจาก {who} — กดเพื่อตรวจสอบและอนุมัติ"
+        link = "/assets/inbox"
+        for admin in eligible_admins(db):
+            web_notify(db, admin.id, WebNotificationKind.ASSET_PENDING,
+                       title=title, body=body, link=link)
 
     db.commit()
     return {"ok": True, "action": "inserted" if is_new else "updated"}
