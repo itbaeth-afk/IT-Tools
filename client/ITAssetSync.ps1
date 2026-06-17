@@ -31,24 +31,40 @@ if ($script:AppsScriptCode.Trim() -eq '##APPSSCRIPT##' -or [string]::IsNullOrWhi
 
 # === Config management ======================================================
 function Read-Config {
+    # Start with the embedded/sibling config (token + defaultEmailDomain are
+    # the values build.ps1 baked in; webAppUrl is the build-time default that
+    # the user can later override via the Server Setup dialog).
+    $base = $null
     # 1. Embedded at build time (build.ps1 replaces ##CONFIG## with the JSON
     #    body of client/config.json). This is the canonical source for a
     #    distributed .exe -- everything else is for dev convenience.
     if ($embeddedConfig -and $embeddedConfig -ne '##CONFIG##') {
-        try { return $embeddedConfig | ConvertFrom-Json } catch {}
+        try { $base = $embeddedConfig | ConvertFrom-Json } catch {}
     }
     # 2. Sibling config.json -- used when the script is run directly (dev mode
     #    via launch.cmd) and the marker hasn't been replaced yet.
-    $sd = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
-    $sibling = Join-Path $sd 'config.json'
-    if (Test-Path $sibling) {
-        try {
-            $c = Get-Content $sibling -Raw | ConvertFrom-Json
-            if ($c.webAppUrl -notmatch 'PASTE_YOUR') { return $c }
-        } catch {}
+    if (-not $base) {
+        $sd = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+        $sibling = Join-Path $sd 'config.json'
+        if (Test-Path $sibling) {
+            try {
+                $c = Get-Content $sibling -Raw | ConvertFrom-Json
+                if ($c.webAppUrl -notmatch 'PASTE_YOUR') { $base = $c }
+            } catch {}
+        }
     }
-    # 3. Empty default -- triggers the "not built with config" status line.
-    return [pscustomobject]@{ webAppUrl = ''; token = ''; defaultEmailDomain = '' }
+    # 3. Empty default -- triggers the Server Setup dialog at startup.
+    if (-not $base) {
+        $base = [pscustomobject]@{ webAppUrl = ''; token = ''; defaultEmailDomain = '' }
+    }
+    # 4. Per-machine URL override (saved by Show-ServerSetupDialog at runtime).
+    #    The token + email-domain stay from the embedded config so the .exe
+    #    can be retargeted at any backend without rebuilding.
+    $override = Read-ServerOverride
+    if ($override -and $override.webAppUrl) {
+        $base.webAppUrl = $override.webAppUrl
+    }
+    return $base
 }
 
 function Get-ConfigDomain {
@@ -69,6 +85,71 @@ function Test-ConfigValid {
     # so we no longer second-guess it client-side — any non-empty token
     # is considered "configured".
     return $true
+}
+
+# URL-only validity check (token isn't required for Bearer-auth flow). Used
+# to decide whether to show the first-run Server Setup dialog.
+function Test-ConfigUrlValid {
+    param($Cfg)
+    if (-not $Cfg) { return $false }
+    if (-not $Cfg.webAppUrl -or [string]::IsNullOrWhiteSpace($Cfg.webAppUrl)) { return $false }
+    if ($Cfg.webAppUrl -match 'PASTE_YOUR') { return $false }
+    return $true
+}
+
+# === Server URL override (per-machine, persisted) ============================
+# Lets the user point the .exe at any backend (DuckDNS, intranet, dev) without
+# rebuilding. Saved to %LOCALAPPDATA%\ITAssetSync\server.json and applied as an
+# override on top of the embedded config in Read-Config.
+function Get-ServerOverridePath {
+    $dir = Join-Path $env:LOCALAPPDATA 'ITAssetSync'
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    return (Join-Path $dir 'server.json')
+}
+
+function Read-ServerOverride {
+    $p = Get-ServerOverridePath
+    if (-not (Test-Path $p)) { return $null }
+    try {
+        $s = Get-Content $p -Raw | ConvertFrom-Json
+        if ($s.webAppUrl) { return $s }
+    } catch {}
+    return $null
+}
+
+function Write-ServerOverride {
+    param([string]$WebAppUrl)
+    Get-ServerOverridePath | Out-Null
+    @{ webAppUrl = $WebAppUrl } | ConvertTo-Json -Compress |
+        Set-Content -Path (Get-ServerOverridePath) -Encoding UTF8
+}
+
+function Clear-ServerOverride {
+    $p = Get-ServerOverridePath
+    if (Test-Path $p) { Remove-Item $p -Force -ErrorAction SilentlyContinue }
+}
+
+# Lightweight connectivity check — does the URL respond with any HTTP status?
+# 401 / 404 / etc. all count as "reachable" (server is up, just refused this
+# specific request). Only DNS/connect/timeout failures are treated as bad.
+function Test-ServerReachable {
+    param([string]$Url)
+    # Strip /exec and hit the login page (public, returns 200 unauthenticated)
+    # -- avoids accidentally relying on /exec's auth semantics here.
+    $base = $Url -replace '/exec/?$', ''
+    if (-not $base.EndsWith('/')) { $base += '/' }
+    try {
+        $resp = Invoke-WebRequest -Uri ($base + 'login') -Method GET `
+            -TimeoutSec 8 -ErrorAction Stop -UseBasicParsing
+        return @{ ok = $true; status = [int]$resp.StatusCode; reason = '' }
+    } catch [System.Net.WebException] {
+        if ($_.Exception.Response) {
+            return @{ ok = $true; status = [int]$_.Exception.Response.StatusCode; reason = '' }
+        }
+        return @{ ok = $false; status = 0; reason = $_.Exception.Message }
+    } catch {
+        return @{ ok = $false; status = 0; reason = $_.Exception.Message }
+    }
 }
 
 # === System info ============================================================
@@ -282,45 +363,174 @@ function Get-AuthBase {
     return ($url -replace '/exec/?$', '')
 }
 
-function Show-LoginDialog {
+function Show-ServerSetupDialog {
+    # First-run / change-server dialog. Asks the user for the backend URL,
+    # verifies the URL responds, then persists it to %LOCALAPPDATA% so the
+    # next launch skips straight to the login screen. Returns $true on
+    # successful save, $false if the user cancelled.
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'IT Asset Sync — เข้าสู่ระบบ'
-    $form.Size = New-Object System.Drawing.Size(380, 230)
+    $form.Text = 'IT Asset Sync — ตั้งค่าเซิร์ฟเวอร์'
+    $form.Size = New-Object System.Drawing.Size(480, 305)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false; $form.MinimizeBox = $false
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
+    $lblTitle = New-Object System.Windows.Forms.Label
+    $lblTitle.Text = 'เชื่อมต่อระบบ IT'
+    $lblTitle.Location = New-Object System.Drawing.Point(20, 15)
+    $lblTitle.Size = New-Object System.Drawing.Size(440, 24)
+    $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $form.Controls.Add($lblTitle)
+
+    $lblHint = New-Object System.Windows.Forms.Label
+    $lblHint.Text = 'กรอก URL ของระบบที่บริษัทตั้งไว้ — โปรแกรมจะทดสอบเชื่อมต่อก่อนจดจำไว้'
+    $lblHint.Location = New-Object System.Drawing.Point(20, 42)
+    $lblHint.Size = New-Object System.Drawing.Size(440, 36)
+    $lblHint.ForeColor = [System.Drawing.Color]::FromArgb(110, 110, 110)
+    $form.Controls.Add($lblHint)
+
+    $lblUrl = New-Object System.Windows.Forms.Label
+    $lblUrl.Text = 'URL ของระบบ'
+    $lblUrl.Location = New-Object System.Drawing.Point(20, 90)
+    $lblUrl.Size = New-Object System.Drawing.Size(120, 22)
+    $form.Controls.Add($lblUrl)
+
+    $tbUrl = New-Object System.Windows.Forms.TextBox
+    $tbUrl.Location = New-Object System.Drawing.Point(20, 112)
+    $tbUrl.Size = New-Object System.Drawing.Size(440, 24)
+    if ($script:Config -and $script:Config.webAppUrl -and $script:Config.webAppUrl -notmatch 'PASTE_YOUR') {
+        $tbUrl.Text = $script:Config.webAppUrl
+    }
+    $form.Controls.Add($tbUrl)
+
+    $lblExample = New-Object System.Windows.Forms.Label
+    $lblExample.Text = 'ตัวอย่าง: https://yourname.duckdns.org  หรือ  https://it.yourcompany.com'
+    $lblExample.Location = New-Object System.Drawing.Point(20, 140)
+    $lblExample.Size = New-Object System.Drawing.Size(440, 18)
+    $lblExample.ForeColor = [System.Drawing.Color]::FromArgb(150, 150, 150)
+    $lblExample.Font = New-Object System.Drawing.Font('Segoe UI', 8)
+    $form.Controls.Add($lblExample)
+
+    $lblStatus = New-Object System.Windows.Forms.Label
+    $lblStatus.Location = New-Object System.Drawing.Point(20, 170)
+    $lblStatus.Size = New-Object System.Drawing.Size(440, 50)
+    $form.Controls.Add($lblStatus)
+
+    $btnTest = New-Object System.Windows.Forms.Button
+    $btnTest.Text = 'ทดสอบและบันทึก'
+    $btnTest.Location = New-Object System.Drawing.Point(220, 230)
+    $btnTest.Size = New-Object System.Drawing.Size(150, 34)
+    $btnTest.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
+    $btnTest.ForeColor = [System.Drawing.Color]::White
+    $btnTest.FlatStyle = 'Flat'
+    $form.Controls.Add($btnTest)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = 'ออก'
+    $btnCancel.Location = New-Object System.Drawing.Point(380, 230)
+    $btnCancel.Size = New-Object System.Drawing.Size(80, 34)
+    $form.Controls.Add($btnCancel)
+    $btnCancel.Add_Click({ $form.DialogResult = 'Cancel'; $form.Close() })
+
+    $btnTest.Add_Click({
+        $url = $tbUrl.Text.Trim()
+        if (-not $url) {
+            $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+            $lblStatus.Text = 'กรุณากรอก URL'
+            return
+        }
+        # Normalize: must start with http(s):// and end with /exec
+        if ($url -notmatch '^https?://') {
+            $url = 'https://' + $url
+        }
+        if ($url -notmatch '/exec/?$') {
+            $url = $url.TrimEnd('/') + '/exec'
+        }
+        $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
+        $lblStatus.Text = 'กำลังทดสอบเชื่อมต่อ...'
+        $btnTest.Enabled = $false
+        $form.Refresh()
+        $r = Test-ServerReachable -Url $url
+        $btnTest.Enabled = $true
+        if ($r.ok) {
+            Write-ServerOverride -WebAppUrl $url
+            $script:Config.webAppUrl = $url
+            # Different server = different sessions; drop any cached Bearer.
+            Clear-Session
+            $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(0, 130, 0)
+            $lblStatus.Text = "เชื่อมต่อสำเร็จ — ($($r.status)) บันทึก URL แล้ว"
+            $form.Refresh()
+            Start-Sleep -Milliseconds 700
+            $form.DialogResult = 'OK'
+            $form.Close()
+        } else {
+            $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+            $reason = if ($r.reason.Length -gt 120) { $r.reason.Substring(0, 120) + '...' } else { $r.reason }
+            $lblStatus.Text = "เชื่อมต่อไม่ได้:`r`n$reason"
+        }
+    })
+
+    $tbUrl.Add_KeyDown({ if ($_.KeyCode -eq 'Enter') { $btnTest.PerformClick() } })
+
+    $form.AcceptButton = $btnTest
+    $form.CancelButton = $btnCancel
+    [void]$form.ShowDialog()
+    return ($form.DialogResult -eq 'OK')
+}
+
+function Show-LoginDialog {
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'IT Asset Sync — เข้าสู่ระบบ'
+    $form.Size = New-Object System.Drawing.Size(380, 290)
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false; $form.MinimizeBox = $false
+    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+
+    # Show the server the user is connecting to -- helps catch "I'm logging
+    # in to the wrong environment" mistakes when one .exe gets re-pointed.
+    $lblServer = New-Object System.Windows.Forms.Label
+    $lblServer.Location = New-Object System.Drawing.Point(20, 12)
+    $lblServer.Size = New-Object System.Drawing.Size(320, 28)
+    $lblServer.ForeColor = [System.Drawing.Color]::FromArgb(110, 110, 110)
+    $lblServer.Font = New-Object System.Drawing.Font('Segoe UI', 8)
+    $serverDisplay = if ($script:Config -and $script:Config.webAppUrl) {
+        ($script:Config.webAppUrl -replace '/exec/?$', '')
+    } else { '(ยังไม่ตั้งค่าเซิร์ฟเวอร์)' }
+    $lblServer.Text = 'เซิร์ฟเวอร์: ' + $serverDisplay
+    $form.Controls.Add($lblServer)
+
     $lbl1 = New-Object System.Windows.Forms.Label
     $lbl1.Text = 'ชื่อผู้ใช้'
-    $lbl1.Location = New-Object System.Drawing.Point(20, 25)
+    $lbl1.Location = New-Object System.Drawing.Point(20, 50)
     $lbl1.Size = New-Object System.Drawing.Size(80, 20)
     $form.Controls.Add($lbl1)
     $tbUser = New-Object System.Windows.Forms.TextBox
-    $tbUser.Location = New-Object System.Drawing.Point(110, 22)
+    $tbUser.Location = New-Object System.Drawing.Point(110, 47)
     $tbUser.Size = New-Object System.Drawing.Size(230, 22)
     $form.Controls.Add($tbUser)
 
     $lbl2 = New-Object System.Windows.Forms.Label
     $lbl2.Text = 'รหัสผ่าน'
-    $lbl2.Location = New-Object System.Drawing.Point(20, 55)
+    $lbl2.Location = New-Object System.Drawing.Point(20, 80)
     $lbl2.Size = New-Object System.Drawing.Size(80, 20)
     $form.Controls.Add($lbl2)
     $tbPass = New-Object System.Windows.Forms.TextBox
     $tbPass.UseSystemPasswordChar = $true
-    $tbPass.Location = New-Object System.Drawing.Point(110, 52)
+    $tbPass.Location = New-Object System.Drawing.Point(110, 77)
     $tbPass.Size = New-Object System.Drawing.Size(230, 22)
     $form.Controls.Add($tbPass)
 
     $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.Location = New-Object System.Drawing.Point(20, 85)
+    $lblStatus.Location = New-Object System.Drawing.Point(20, 110)
     $lblStatus.Size = New-Object System.Drawing.Size(320, 40)
     $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
     $form.Controls.Add($lblStatus)
 
     $btnLogin = New-Object System.Windows.Forms.Button
     $btnLogin.Text = 'เข้าสู่ระบบ'
-    $btnLogin.Location = New-Object System.Drawing.Point(110, 140)
+    $btnLogin.Location = New-Object System.Drawing.Point(110, 165)
     $btnLogin.Size = New-Object System.Drawing.Size(110, 32)
     $btnLogin.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
     $btnLogin.ForeColor = [System.Drawing.Color]::White
@@ -329,10 +539,27 @@ function Show-LoginDialog {
 
     $btnCancel = New-Object System.Windows.Forms.Button
     $btnCancel.Text = 'ยกเลิก'
-    $btnCancel.Location = New-Object System.Drawing.Point(230, 140)
+    $btnCancel.Location = New-Object System.Drawing.Point(230, 165)
     $btnCancel.Size = New-Object System.Drawing.Size(110, 32)
     $form.Controls.Add($btnCancel)
     $btnCancel.Add_Click({ $form.DialogResult = 'Cancel'; $form.Close() })
+
+    # "เปลี่ยน URL" link -- escape hatch when the user is on the wrong server
+    # or the saved URL has gone stale. Sets a script-level flag that
+    # Ensure-LoggedIn picks up, runs the Server Setup dialog, then re-shows
+    # the login form pointing at the new URL.
+    $lnkChange = New-Object System.Windows.Forms.LinkLabel
+    $lnkChange.Text = 'เปลี่ยน URL ของเซิร์ฟเวอร์'
+    $lnkChange.Location = New-Object System.Drawing.Point(20, 215)
+    $lnkChange.Size = New-Object System.Drawing.Size(320, 20)
+    $lnkChange.TextAlign = 'MiddleCenter'
+    $lnkChange.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
+    $form.Controls.Add($lnkChange)
+    $lnkChange.Add_LinkClicked({
+        $script:LoginRequestChangeUrl = $true
+        $form.DialogResult = 'Cancel'
+        $form.Close()
+    })
 
     $btnLogin.Add_Click({
         $lblStatus.Text = 'กำลังเข้าสู่ระบบ...'
@@ -369,12 +596,23 @@ function Show-LoginDialog {
 }
 
 # Ensure a valid Bearer is available — try cache first, fall back to dialog.
-# Returns $true if logged in, $false if user cancelled.
+# Returns $true if logged in, $false if user cancelled outright.
+# If the user clicked "เปลี่ยน URL" in the login dialog, runs the Server
+# Setup dialog and loops back to login pointing at the new URL.
 function Ensure-LoggedIn {
     if ($script:Session -and $script:Session.token) { return $true }
     $cached = Read-Session
     if ($cached) { $script:Session = $cached; return $true }
-    return (Show-LoginDialog)
+    while ($true) {
+        $script:LoginRequestChangeUrl = $false
+        $ok = Show-LoginDialog
+        if ($ok) { return $true }
+        if (-not $script:LoginRequestChangeUrl) { return $false }
+        # User asked to change server. Run setup -> re-read config -> retry.
+        $setupOk = Show-ServerSetupDialog
+        if (-not $setupOk) { return $false }
+        $script:Config = Read-Config
+    }
 }
 
 # === Web App client ==========================================================
@@ -1679,11 +1917,24 @@ if (-not $env:ITASSET_LIBRARY_MODE) {
     try {
         $script:Config = Read-Config
         $script:Session = $null
-        # Phase B: prompt for login before showing the main window, unless a
-        # valid cached token already exists. If user cancels, fall through
-        # to the main window with no Bearer — Invoke-WebApp will use legacy
-        # ?token= auth and the user keeps the (deprecated) workflow.
-        if (Test-ConfigValid $script:Config) { Ensure-LoggedIn | Out-Null }
+        # Step 1: ensure we have a server URL. First-run installations have no
+        # baked URL (or one the user wants to override -- e.g. dev build later
+        # repointed at DuckDNS), so the Server Setup dialog runs before login.
+        # Subsequent launches read the saved override from %LOCALAPPDATA% and
+        # skip straight to step 2.
+        if (-not (Test-ConfigUrlValid $script:Config)) {
+            $ok = Show-ServerSetupDialog
+            if (-not $ok) { exit 0 }
+            # Re-read so Read-ServerOverride applies on the next access
+            $script:Config = Read-Config
+        }
+        # Step 2: Bearer login. Reuses any cached session at
+        # %LOCALAPPDATA%\ITAssetSync\session.json. If user cancels, fall
+        # through to the main window with no Bearer -- Invoke-WebApp will
+        # use legacy ?token= auth (deprecated; production deployments
+        # should always use Bearer).
+        Ensure-LoggedIn | Out-Null
+        # Step 3: main application window
         Show-MainWindow (Get-SystemInfo)
     } catch {
         [System.Windows.Forms.MessageBox]::Show("Fatal error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
