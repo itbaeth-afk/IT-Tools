@@ -29,13 +29,20 @@ if (-not (Test-Path $cfgPath)) { throw "Config not found: $cfgPath" }
 $source = Get-Content $srcPath -Raw
 $configText = (Get-Content $cfgPath -Raw).Trim()
 
-# Sanity check config
+# Sanity check config. Allow the placeholder token when webAppUrl is
+# localhost -- that's a dev/test build that won't be distributed (the
+# backend's default API_TOKEN matches the placeholder, so the .exe can
+# still authenticate against the local dev backend).
 $cfg = $configText | ConvertFrom-Json
+$isLocal = $cfg.webAppUrl -match '(127\.0\.0\.1|localhost)'
 if ($cfg.webAppUrl -match 'PASTE_YOUR_DEPLOYMENT_ID') {
     throw 'config.json still has placeholder webAppUrl. Edit it before building.'
 }
-if ($cfg.token -match '^CHANGE_ME') {
-    throw 'config.json still has placeholder token. Edit it before building.'
+if ($cfg.token -match '^CHANGE_ME' -and -not $isLocal) {
+    throw 'config.json still has placeholder token. Edit it before building a production .exe.'
+}
+if ($cfg.token -match '^CHANGE_ME' -and $isLocal) {
+    Write-Host 'Note: building with placeholder token + localhost URL -- dev build only.' -ForegroundColor Yellow
 }
 
 # Read the Apps Script source so it can be displayed in the Settings dialog.
