@@ -190,6 +190,7 @@ class Asset(Base):
     storage = Column(String(200))                        # raw "SSD 512 GB"
     os_build = Column(String(100))
     windows_activation = Column(String(100))
+    mac_address = Column(String(300))
 
     # last_sync is read by the "stale sync" alert chip on the dashboard;
     # the *_expiry columns above already index=True for the same reason.

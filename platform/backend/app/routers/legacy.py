@@ -44,6 +44,7 @@ FIELD_MAP = {
     # date / datetime handled specially:
     "AVExpireDate": "antivirus_expiry",
     "LastSync": "last_sync",
+    "MacAddress": "mac_address",
 }
 
 
@@ -167,6 +168,7 @@ def _asset_to_legacy_dict(a: Asset) -> dict:
         "OS": _fmt(a.os),
         "OSBuild": _fmt(a.os_build),
         "WindowsActivation": _fmt(a.windows_activation),
+        "MacAddress": _fmt(a.mac_address),
         "Antivirus": _fmt(a.antivirus),
         "AVExpireDate": _fmt(a.antivirus_expiry),
         "LastSync": _fmt(a.last_sync),

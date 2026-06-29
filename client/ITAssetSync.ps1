@@ -284,6 +284,25 @@ function Get-SystemInfo {
     } catch {}
     $ramSlots = "$slotsUsed / $slotsMax"
 
+    # MAC addresses — physical adapters only (skip virtual/loopback).
+    $macStr = ''
+    try {
+        $macs = Get-NetAdapter -ErrorAction Stop |
+            Where-Object { $_.HardwareInterface -eq $true -and $_.Status -ne 'Not Present' } |
+            Sort-Object InterfaceIndex |
+            Select-Object -ExpandProperty MacAddress
+        if ($macs) {
+            $macStr = ($macs | ForEach-Object { $_ -replace '-', ':' }) -join ', '
+        }
+    } catch {
+        try {
+            $macs = Get-CimInstance Win32_NetworkAdapterConfiguration -ErrorAction Stop |
+                Where-Object { $_.MACAddress -and $_.IPEnabled } |
+                Select-Object -ExpandProperty MACAddress
+            if ($macs) { $macStr = $macs -join ', ' }
+        } catch {}
+    }
+
     $serial = if ($bios.SerialNumber) { ($bios.SerialNumber).Trim() } else { '' }
     if (-not $serial -or $serial -match '^(To be filled|Default string|System Serial Number|None)$') {
         $cs = Get-CimInstance Win32_ComputerSystemProduct
@@ -315,6 +334,7 @@ function Get-SystemInfo {
         OS                = "$($os.Caption) $($os.OSArchitecture)".Trim()
         OSBuild           = $os.BuildNumber
         WindowsActivation = $windowsActivation
+        MacAddress        = $macStr
         CurrentUser       = $env:USERNAME
     }
 }
@@ -1306,6 +1326,7 @@ function Show-MainWindow {
                 OS                = $SysInfo.OS
                 OSBuild           = $SysInfo.OSBuild
                 WindowsActivation = $SysInfo.WindowsActivation
+                MacAddress        = $SysInfo.MacAddress
                 LastSync          = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
                 StockOnly         = $stockMode
             }
