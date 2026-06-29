@@ -385,18 +385,25 @@
           <div class="card-body">
             <h2 class="card-title">แผนก</h2>
             <form method="post" action="/options/department/new" class="d-flex gap-2 mb-3">
-              <input class="form-control" name="name" required>
+              <input class="form-control" name="name" placeholder="ชื่อแผนกใหม่" required>
               <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
             </form>
             {% if departments %}
             <ul class="list-group">
               {% for d in departments %}
               <li class="list-group-item d-flex justify-content-between align-items-center">
-                {{ d.name }}
-                <form method="post" action="/options/department/{{ d.id }}/delete" class="d-inline"
-                      onsubmit="return confirm('ลบ {{ d.name }}?')">
-                  <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
-                </form>
+                <span>{{ d.name }}</span>
+                <span class="d-flex gap-1">
+                  <button type="button" class="btn btn-sm btn-outline-secondary"
+                          data-bs-toggle="modal" data-bs-target="#renameOptionModal"
+                          data-opt-type="department" data-opt-id="{{ d.id }}" data-opt-name="{{ d.name | e }}">
+                    <i class="bi bi-pencil"></i>
+                  </button>
+                  <form method="post" action="/options/department/{{ d.id }}/delete" class="d-inline"
+                        onsubmit="return confirm('ลบแผนก \'{{ d.name }}\' ? หากยังมีพนักงานอยู่ในแผนกนี้ ระบบจะไม่อนุญาต')">
+                    <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
+                  </form>
+                </span>
               </li>
               {% endfor %}
             </ul>
@@ -409,18 +416,25 @@
           <div class="card-body">
             <h2 class="card-title">สาขา</h2>
             <form method="post" action="/options/branch/new" class="d-flex gap-2 mb-3">
-              <input class="form-control" name="name" required>
+              <input class="form-control" name="name" placeholder="ชื่อสาขาใหม่" required>
               <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
             </form>
             {% if branches %}
             <ul class="list-group">
               {% for b in branches %}
               <li class="list-group-item d-flex justify-content-between align-items-center">
-                {{ b.name }}
-                <form method="post" action="/options/branch/{{ b.id }}/delete" class="d-inline"
-                      onsubmit="return confirm('ลบ {{ b.name }}?')">
-                  <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
-                </form>
+                <span>{{ b.name }}</span>
+                <span class="d-flex gap-1">
+                  <button type="button" class="btn btn-sm btn-outline-secondary"
+                          data-bs-toggle="modal" data-bs-target="#renameOptionModal"
+                          data-opt-type="branch" data-opt-id="{{ b.id }}" data-opt-name="{{ b.name | e }}">
+                    <i class="bi bi-pencil"></i>
+                  </button>
+                  <form method="post" action="/options/branch/{{ b.id }}/delete" class="d-inline"
+                        onsubmit="return confirm('ลบสาขา \'{{ b.name }}\' ? หากยังมีพนักงานอยู่ในสาขานี้ ระบบจะไม่อนุญาต')">
+                    <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
+                  </form>
+                </span>
               </li>
               {% endfor %}
             </ul>
@@ -433,18 +447,25 @@
           <div class="card-body">
             <h2 class="card-title">Antivirus</h2>
             <form method="post" action="/options/antivirus/new" class="d-flex gap-2 mb-3">
-              <input class="form-control" name="name" required>
+              <input class="form-control" name="name" placeholder="ชื่อโปรแกรมใหม่" required>
               <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
             </form>
             {% if antiviruses %}
             <ul class="list-group">
               {% for av in antiviruses %}
               <li class="list-group-item d-flex justify-content-between align-items-center">
-                {{ av.name }}
-                <form method="post" action="/options/antivirus/{{ av.id }}/delete" class="d-inline"
-                      onsubmit="return confirm('ลบ {{ av.name }}?')">
-                  <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
-                </form>
+                <span>{{ av.name }}</span>
+                <span class="d-flex gap-1">
+                  <button type="button" class="btn btn-sm btn-outline-secondary"
+                          data-bs-toggle="modal" data-bs-target="#renameOptionModal"
+                          data-opt-type="antivirus" data-opt-id="{{ av.id }}" data-opt-name="{{ av.name | e }}">
+                    <i class="bi bi-pencil"></i>
+                  </button>
+                  <form method="post" action="/options/antivirus/{{ av.id }}/delete" class="d-inline"
+                        onsubmit="return confirm('ลบ \'{{ av.name }}\' ? หากยังมีเครื่องที่ใช้โปรแกรมนี้อยู่ ระบบจะไม่อนุญาต')">
+                    <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
+                  </form>
+                </span>
               </li>
               {% endfor %}
             </ul>
@@ -454,6 +475,40 @@
       </div>
     </div>
   </div>
+
+  {# Shared rename modal for department / branch / antivirus #}
+  <div class="modal fade" id="renameOptionModal" tabindex="-1" aria-labelledby="renameOptionLabel" aria-hidden="true">
+    <div class="modal-dialog modal-sm">
+      <div class="modal-content">
+        <form id="renameOptionForm" method="post">
+          <div class="modal-header">
+            <h5 class="modal-title" id="renameOptionLabel">แก้ไขชื่อ</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+          </div>
+          <div class="modal-body">
+            <label class="form-label">ชื่อใหม่</label>
+            <input type="text" class="form-control" name="name" id="renameOptionInput" required>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+            <button type="submit" class="btn btn-primary">บันทึก</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+  <script>
+  document.getElementById('renameOptionModal').addEventListener('show.bs.modal', function(e) {
+    var btn = e.relatedTarget;
+    var type = btn.getAttribute('data-opt-type');
+    var id   = btn.getAttribute('data-opt-id');
+    var name = btn.getAttribute('data-opt-name');
+    var labels = {department: 'แผนก', branch: 'สาขา', antivirus: 'Antivirus'};
+    document.getElementById('renameOptionLabel').textContent = 'แก้ไข' + (labels[type] || type);
+    document.getElementById('renameOptionInput').value = name;
+    document.getElementById('renameOptionForm').action = '/options/' + type + '/' + id + '/edit';
+  });
+  </script>
 
   {# ===== 5. หัวข้อแจ้งซ่อม (Telegram bot topics) ===== #}
   <div class="tab-pane fade {% if active_tab=='topics' %}show active{% endif %}" id="tab-topics" role="tabpanel">

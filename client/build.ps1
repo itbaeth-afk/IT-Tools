@@ -45,25 +45,15 @@ if ($cfg.token -match '^CHANGE_ME' -and $isLocal) {
     Write-Host 'Note: building with placeholder token + localhost URL -- dev build only.' -ForegroundColor Yellow
 }
 
-# Read the Apps Script source so it can be displayed in the Settings dialog.
-$gsPath = Join-Path $scriptDir '..\server\AppsScript.gs'
-$gsCode = ''
-if (Test-Path $gsPath) {
-    $gsCode = Get-Content $gsPath -Raw
-    # Defensive: a literal apostrophe-at at column 0 would terminate the here-string we embed into.
-    $closeMarker = [char]39 + '@'
-    if ($gsCode -match ('(?m)^' + [regex]::Escape($closeMarker))) {
-        throw "AppsScript.gs has a line starting with the here-string close marker. Indent that line before building."
-    }
-} else {
-    Write-Host "Warning: $gsPath not found. Apps Script code will not be embedded." -ForegroundColor Yellow
-}
+# Inject config as base64 to avoid here-string parse issues in ps2exe
+$configBytes  = [System.Text.Encoding]::UTF8.GetBytes($configText)
+$configBase64 = [Convert]::ToBase64String($configBytes)
+$injected = $source.Replace('##CONFIG_B64##', $configBase64)
 
-# Inject config + Apps Script source
-$injected = $source.Replace('##CONFIG##', $configText).Replace('##APPSSCRIPT##', $gsCode)
-
-$tempPs1 = Join-Path $scriptDir '_ITAssetSync.build.ps1'
-$outExe  = Join-Path $scriptDir 'ITAssetSync.exe'
+$tempPs1  = Join-Path $scriptDir '_ITAssetSync.build.ps1'
+$outDir   = Join-Path $scriptDir 'output'
+if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
+$outExe   = Join-Path $outDir 'ITAssetSync.exe'
 
 Set-Content -Path $tempPs1 -Value $injected -Encoding UTF8
 

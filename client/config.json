@@ -1,5 +1,5 @@
 {
-  "webAppUrl": "http://127.0.0.1:8765/exec",
-  "token": "CHANGE_ME_TO_A_LONG_RANDOM_STRING_AT_LEAST_32_CHARS",
+  "webAppUrl": "http://192.168.0.177:47821/exec",
+  "token": "BD6rjqhdVqlXRVtHExaDWWgLcoS30bd81_5rPmyXVzoad-OUVE8aKH9uB59HeMT_OjrsXxv6zUG6xCKiprqk3A",
   "defaultEmailDomain": "bitsoft.app"
 }

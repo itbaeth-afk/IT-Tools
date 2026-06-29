@@ -430,7 +430,10 @@ class WebNotificationKind:
     TICKET_COMMENT = "ticket_comment"     # มีความเห็นใหม่บนใบงานของคุณ
     ASSET_PENDING = "asset_pending"       # อุปกรณ์ใหม่จาก Collector รออนุมัติ
     SYSTEM = "system"                     # account locked, security event ฯลฯ
-    ALL = (TICKET_ASSIGNED, TICKET_STATUS, TICKET_COMMENT, ASSET_PENDING, SYSTEM)
+    WARRANTY_EXPIRING = "warranty_expiring"   # ประกันใกล้หมดอายุ / หมดอายุแล้ว
+    ANTIVIRUS_EXPIRING = "antivirus_expiring" # Antivirus ใกล้หมดอายุ / หมดอายุแล้ว
+    ALL = (TICKET_ASSIGNED, TICKET_STATUS, TICKET_COMMENT, ASSET_PENDING, SYSTEM,
+           WARRANTY_EXPIRING, ANTIVIRUS_EXPIRING)
 
 
 class Notification(Base):

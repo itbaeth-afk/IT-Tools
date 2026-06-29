@@ -1084,7 +1084,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
     # The user renews antivirus per-department, so they want a sortable list
     # of "what's about to die" with employee + department visible, not a
     # bucketed chart. Limit to 12 nearest per side; expired-first via asc().
-    cutoff = today + timedelta(days=90)
+    cutoff = today + timedelta(days=30)
     warranty_expiring = (
         db.query(Asset)
         .filter(Asset.warranty_expiry.isnot(None),
@@ -2516,12 +2516,39 @@ def options_dept_new(db: Session = Depends(get_db), name: str = Form(...)):
     return flash(_OPTIONS_FLASH_URL, f"เพิ่มแผนก '{n}' แล้ว")
 
 
+@router.post("/options/department/{did}/edit")
+def options_dept_edit(did: int, name: str = Form(...), db: Session = Depends(get_db)):
+    d = db.get(Department, did)
+    if not d:
+        return flash(_OPTIONS_FLASH_URL, "ไม่พบแผนกนี้", "danger")
+    new_name = name.strip()
+    if not new_name:
+        return flash(_OPTIONS_FLASH_URL, "ชื่อต้องไม่ว่าง", "danger")
+    if new_name == d.name:
+        return flash(_OPTIONS_FLASH_URL, "ไม่มีการเปลี่ยนแปลง", "warning")
+    if db.query(Department).filter(func.lower(Department.name) == new_name.lower(), Department.id != did).first():
+        return flash(_OPTIONS_FLASH_URL, f"มีแผนก '{new_name}' อยู่แล้ว", "danger")
+    old_name = d.name
+    d.name = new_name
+    affected = db.query(Employee).filter(Employee.department == old_name).update({"department": new_name})
+    db.commit()
+    msg = f"เปลี่ยนชื่อแผนกเป็น '{new_name}' แล้ว"
+    if affected:
+        msg += f" (อัปเดตพนักงาน {affected} คน)"
+    return flash(_OPTIONS_FLASH_URL, msg)
+
+
 @router.post("/options/department/{did}/delete")
 def options_dept_delete(did: int, db: Session = Depends(get_db)):
     d = db.get(Department, did)
-    if d:
-        db.delete(d); db.commit()
-    return flash(_OPTIONS_FLASH_URL, "ลบแผนกแล้ว")
+    if not d:
+        return flash(_OPTIONS_FLASH_URL, "ไม่พบแผนกนี้", "danger")
+    in_use = db.query(func.count(Employee.id)).filter(Employee.department == d.name).scalar()
+    if in_use:
+        return flash(_OPTIONS_FLASH_URL, f"ลบไม่ได้ — มีพนักงาน {in_use} คนอยู่ในแผนกนี้", "danger")
+    db.delete(d)
+    db.commit()
+    return flash(_OPTIONS_FLASH_URL, f"ลบแผนก '{d.name}' แล้ว")
 
 
 @router.post("/options/branch/new")
@@ -2536,12 +2563,39 @@ def options_branch_new(db: Session = Depends(get_db), name: str = Form(...)):
     return flash(_OPTIONS_FLASH_URL, f"เพิ่มสาขา '{n}' แล้ว")
 
 
+@router.post("/options/branch/{bid}/edit")
+def options_branch_edit(bid: int, name: str = Form(...), db: Session = Depends(get_db)):
+    b = db.get(Branch, bid)
+    if not b:
+        return flash(_OPTIONS_FLASH_URL, "ไม่พบสาขานี้", "danger")
+    new_name = name.strip()
+    if not new_name:
+        return flash(_OPTIONS_FLASH_URL, "ชื่อต้องไม่ว่าง", "danger")
+    if new_name == b.name:
+        return flash(_OPTIONS_FLASH_URL, "ไม่มีการเปลี่ยนแปลง", "warning")
+    if db.query(Branch).filter(func.lower(Branch.name) == new_name.lower(), Branch.id != bid).first():
+        return flash(_OPTIONS_FLASH_URL, f"มีสาขา '{new_name}' อยู่แล้ว", "danger")
+    old_name = b.name
+    b.name = new_name
+    affected = db.query(Employee).filter(Employee.branch == old_name).update({"branch": new_name})
+    db.commit()
+    msg = f"เปลี่ยนชื่อสาขาเป็น '{new_name}' แล้ว"
+    if affected:
+        msg += f" (อัปเดตพนักงาน {affected} คน)"
+    return flash(_OPTIONS_FLASH_URL, msg)
+
+
 @router.post("/options/branch/{bid}/delete")
 def options_branch_delete(bid: int, db: Session = Depends(get_db)):
     b = db.get(Branch, bid)
-    if b:
-        db.delete(b); db.commit()
-    return flash(_OPTIONS_FLASH_URL, "ลบสาขาแล้ว")
+    if not b:
+        return flash(_OPTIONS_FLASH_URL, "ไม่พบสาขานี้", "danger")
+    in_use = db.query(func.count(Employee.id)).filter(Employee.branch == b.name).scalar()
+    if in_use:
+        return flash(_OPTIONS_FLASH_URL, f"ลบไม่ได้ — มีพนักงาน {in_use} คนอยู่ในสาขานี้", "danger")
+    db.delete(b)
+    db.commit()
+    return flash(_OPTIONS_FLASH_URL, f"ลบสาขา '{b.name}' แล้ว")
 
 
 @router.post("/options/antivirus/new")
@@ -2556,12 +2610,39 @@ def options_av_new(db: Session = Depends(get_db), name: str = Form(...)):
     return flash(_OPTIONS_FLASH_URL, f"เพิ่ม Antivirus '{n}' แล้ว")
 
 
+@router.post("/options/antivirus/{aid}/edit")
+def options_av_edit(aid: int, name: str = Form(...), db: Session = Depends(get_db)):
+    av = db.get(Antivirus, aid)
+    if not av:
+        return flash(_OPTIONS_FLASH_URL, "ไม่พบ Antivirus นี้", "danger")
+    new_name = name.strip()
+    if not new_name:
+        return flash(_OPTIONS_FLASH_URL, "ชื่อต้องไม่ว่าง", "danger")
+    if new_name == av.name:
+        return flash(_OPTIONS_FLASH_URL, "ไม่มีการเปลี่ยนแปลง", "warning")
+    if db.query(Antivirus).filter(func.lower(Antivirus.name) == new_name.lower(), Antivirus.id != aid).first():
+        return flash(_OPTIONS_FLASH_URL, f"มี '{new_name}' อยู่แล้ว", "danger")
+    old_name = av.name
+    av.name = new_name
+    affected = db.query(Asset).filter(Asset.antivirus == old_name).update({"antivirus": new_name})
+    db.commit()
+    msg = f"เปลี่ยนชื่อเป็น '{new_name}' แล้ว"
+    if affected:
+        msg += f" (อัปเดตเครื่อง {affected} เครื่อง)"
+    return flash(_OPTIONS_FLASH_URL, msg)
+
+
 @router.post("/options/antivirus/{aid}/delete")
 def options_av_delete(aid: int, db: Session = Depends(get_db)):
-    a = db.get(Antivirus, aid)
-    if a:
-        db.delete(a); db.commit()
-    return flash(_OPTIONS_FLASH_URL, "ลบ Antivirus แล้ว")
+    av = db.get(Antivirus, aid)
+    if not av:
+        return flash(_OPTIONS_FLASH_URL, "ไม่พบ Antivirus นี้", "danger")
+    in_use = db.query(func.count(Asset.id)).filter(Asset.antivirus == av.name).scalar()
+    if in_use:
+        return flash(_OPTIONS_FLASH_URL, f"ลบไม่ได้ — มีเครื่อง {in_use} เครื่องใช้ Antivirus นี้อยู่", "danger")
+    db.delete(av)
+    db.commit()
+    return flash(_OPTIONS_FLASH_URL, f"ลบ '{av.name}' แล้ว")
 
 
 # === Ticket topics (Settings → หัวข้อแจ้งซ่อม) =============================

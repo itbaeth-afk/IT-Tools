@@ -97,7 +97,12 @@
   <div class="card-body">
     <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
       <h2 class="card-title mb-0"><i class="bi bi-shield-check"></i> ประกันและ Antivirus ใกล้หมดอายุ</h2>
-      <small class="text-muted">คลิกรายการเพื่อดูข้อมูลเครื่อง</small>
+      <small class="text-muted">
+        <span class="days-badge ok" style="font-size:.75rem;padding:1px 6px">≤30 วัน</span>
+        <span class="days-badge soon" style="font-size:.75rem;padding:1px 6px">≤15 วัน</span>
+        <span class="days-badge expired" style="font-size:.75rem;padding:1px 6px">≤7 วัน</span>
+        &nbsp;คลิกรายการเพื่อดูข้อมูลเครื่อง
+      </small>
     </div>
     <div class="row g-3">
       <div class="col-md-6">
@@ -108,7 +113,7 @@
           {% set days = (a.warranty_expiry - today).days %}
           <li>
             <a href="/assets/{{ a.id }}" class="expiring-row">
-              <span class="days-badge {% if days < 0 %}expired{% elif days <= 30 %}soon{% elif days <= 90 %}warn{% else %}ok{% endif %}">
+              <span class="days-badge {% if days <= 7 %}expired{% elif days <= 15 %}soon{% else %}ok{% endif %}">
                 {% if days < 0 %}หมด {{ -days }} วัน
                 {% elif days == 0 %}วันนี้
                 {% else %}เหลือ {{ days }} วัน
@@ -129,7 +134,7 @@
           {% endfor %}
         </ul>
         {% else %}
-          <p class="text-muted small">ไม่มีประกันที่ใกล้หมดอายุภายใน 90 วัน</p>
+          <p class="text-muted small">ไม่มีประกันที่ใกล้หมดอายุภายใน 30 วัน</p>
         {% endif %}
       </div>
       <div class="col-md-6">
@@ -140,7 +145,7 @@
           {% set days = (a.antivirus_expiry - today).days %}
           <li>
             <a href="/assets/{{ a.id }}" class="expiring-row">
-              <span class="days-badge {% if days < 0 %}expired{% elif days <= 30 %}soon{% elif days <= 90 %}warn{% else %}ok{% endif %}">
+              <span class="days-badge {% if days <= 7 %}expired{% elif days <= 15 %}soon{% else %}ok{% endif %}">
                 {% if days < 0 %}หมด {{ -days }} วัน
                 {% elif days == 0 %}วันนี้
                 {% else %}เหลือ {{ days }} วัน
@@ -161,7 +166,7 @@
           {% endfor %}
         </ul>
         {% else %}
-          <p class="text-muted small">ไม่มี Antivirus ที่ใกล้หมดอายุภายใน 90 วัน</p>
+          <p class="text-muted small">ไม่มี Antivirus ที่ใกล้หมดอายุภายใน 30 วัน</p>
         {% endif %}
       </div>
     </div>

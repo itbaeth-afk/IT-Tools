@@ -1,7 +1,5 @@
 ﻿# IT Asset Sync - Combined Client
-# Single-window app: shows PC info, lets user fill in extras, submits to Google Sheet.
-# Settings dialog lets the user configure / edit the Web App URL + token at runtime,
-# and shows the Apps Script code to paste into the Google Apps Script editor.
+# Single-window app: shows PC info, lets user fill in extras, submits to the IT backend.
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -10,24 +8,11 @@ Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName Microsoft.VisualBasic
 
 # === Embedded resources (build.ps1 may replace these markers at compile time) ===
-$embeddedConfig = @'
-##CONFIG##
-'@.Trim()
+$_ecb64 = '##CONFIG_B64##'
+$embeddedConfig = if ($_ecb64 -ne '##CONFIG_B64##') {
+    [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_ecb64))
+} else { '' }
 
-$script:AppsScriptCode = @'
-##APPSSCRIPT##
-'@
-
-# Dev-mode fallback: load Apps Script source from server/ folder if marker not replaced.
-if ($script:AppsScriptCode.Trim() -eq '##APPSSCRIPT##' -or [string]::IsNullOrWhiteSpace($script:AppsScriptCode)) {
-    $sd = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
-    $devGs = Join-Path $sd '..\server\AppsScript.gs'
-    if (Test-Path $devGs) {
-        $script:AppsScriptCode = Get-Content $devGs -Raw
-    } else {
-        $script:AppsScriptCode = "// AppsScript.gs not embedded in this build.`r`n// Copy it from the project's server/ folder."
-    }
-}
 
 # === Config management ======================================================
 function Read-Config {
@@ -44,9 +29,9 @@ function Read-Config {
     # 2. Sibling config.json -- used when the script is run directly (dev mode
     #    via launch.cmd) and the marker hasn't been replaced yet.
     if (-not $base) {
-        $sd = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
-        $sibling = Join-Path $sd 'config.json'
-        if (Test-Path $sibling) {
+        $sd = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { $null }
+        $sibling = if ($sd) { Join-Path $sd 'config.json' } else { $null }
+        if ($sibling -and (Test-Path $sibling)) {
             try {
                 $c = Get-Content $sibling -Raw | ConvertFrom-Json
                 if ($c.webAppUrl -notmatch 'PASTE_YOUR') { $base = $c }
@@ -384,6 +369,7 @@ function Get-AuthBase {
 }
 
 function Show-ServerSetupDialog {
+    param([string]$InitialError = '')
     # First-run / change-server dialog. Asks the user for the backend URL,
     # verifies the URL responds, then persists it to %LOCALAPPDATA% so the
     # next launch skips straight to the login screen. Returns $true on
@@ -435,6 +421,10 @@ function Show-ServerSetupDialog {
     $lblStatus = New-Object System.Windows.Forms.Label
     $lblStatus.Location = New-Object System.Drawing.Point(20, 170)
     $lblStatus.Size = New-Object System.Drawing.Size(440, 50)
+    if ($InitialError) {
+        $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+        $lblStatus.Text = $InitialError
+    }
     $form.Controls.Add($lblStatus)
 
     $btnTest = New-Object System.Windows.Forms.Button
@@ -1130,7 +1120,10 @@ function Show-MainWindow {
                 $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
             }
         } else {
-            $lblStatus.Text = 'โปรแกรมไม่ได้ build ด้วย config ที่ถูกต้อง — โปรดติดต่อฝ่าย IT'
+            $issues = @()
+            if (-not $script:Config -or [string]::IsNullOrWhiteSpace($script:Config.webAppUrl)) { $issues += 'URL ว่าง' }
+            if (-not $script:Config -or [string]::IsNullOrWhiteSpace($script:Config.token))     { $issues += 'Token ว่าง' }
+            $lblStatus.Text = 'การตั้งค่าไม่ครบ: ' + ($issues -join ', ') + ' — โปรดติดต่อฝ่าย IT'
             $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
         }
     }
@@ -1946,8 +1939,14 @@ if (-not $env:ITASSET_LIBRARY_MODE) {
         if (-not (Test-ConfigUrlValid $script:Config)) {
             $ok = Show-ServerSetupDialog
             if (-not $ok) { exit 0 }
-            # Re-read so Read-ServerOverride applies on the next access
             $script:Config = Read-Config
+        } else {
+            $reach = Test-ServerReachable -Url $script:Config.webAppUrl
+            if (-not $reach.ok) {
+                $ok = Show-ServerSetupDialog -InitialError "เชื่อมต่อไม่ได้: $($reach.reason)`r`nกรุณาตรวจสอบ URL หรือติดต่อผู้ดูแลระบบ"
+                if (-not $ok) { exit 0 }
+                $script:Config = Read-Config
+            }
         }
         # Step 2: Bearer login. Reuses any cached session at
         # %LOCALAPPDATA%\ITAssetSync\session.json. If user cancels, fall

@@ -21,6 +21,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import PlainTextResponse, RedirectResponse
 
+import threading
+import time
+
 from .auth import hash_password
 from .config import get_settings
 from .database import Base, SessionLocal, engine
@@ -36,6 +39,71 @@ from .models import (
     UserRole,
 )
 from .routers import auth_api, legacy, web
+
+
+# === Warranty / AV expiry notification worker ================================
+
+def _warranty_checker_loop() -> None:
+    """Background thread: daily check for expiring warranties/AV licenses.
+    Sends one web notification at T-3 days and one at T-0 (expired).
+    Also cleans up read notifications older than 30 days.
+    """
+    from datetime import date
+    from .models import Asset, Notification, User, WebNotificationKind
+    from .assignment import web_notify
+
+    log = logging.getLogger("uvicorn.error")
+    time.sleep(5)  # let DB initialise on first boot
+    while True:
+        try:
+            with SessionLocal() as db:
+                now = datetime.now()
+                today = date.today()
+
+                # Auto-delete read notifications older than 30 days
+                db.query(Notification).filter(
+                    Notification.read_at.isnot(None),
+                    Notification.read_at < now - timedelta(days=30),
+                ).delete(synchronize_session=False)
+                db.commit()
+
+                admin_ids = [
+                    row[0] for row in
+                    db.query(User.id).filter(User.is_active == True).all()
+                ]
+                if admin_ids:
+                    for trigger_days in (3, 0):
+                        target = today + timedelta(days=trigger_days)
+                        suffix = f"{trigger_days}d"
+                        checks = [
+                            (Asset.warranty_expiry,  WebNotificationKind.WARRANTY_EXPIRING,  "ประกัน"),
+                            (Asset.antivirus_expiry, WebNotificationKind.ANTIVIRUS_EXPIRING, "Antivirus"),
+                        ]
+                        for field, kind, label in checks:
+                            for asset in db.query(Asset).filter(field == target).all():
+                                dedup = f"[dedup:{kind}_{asset.id}_{suffix}]"
+                                if db.query(Notification).filter(
+                                    Notification.kind == kind,
+                                    Notification.body.contains(dedup),
+                                ).first():
+                                    continue
+                                name = asset.pc_name or asset.device_code or asset.serial_number or f"#{asset.id}"
+                                if trigger_days == 0:
+                                    title = f"{label}หมดอายุแล้ว: {name}"
+                                    body  = f"{label}ของ {name} หมดอายุวันนี้ {dedup}"
+                                else:
+                                    title = f"{label}ใกล้หมดอายุ: {name}"
+                                    body  = f"{label}ของ {name} จะหมดอายุในอีก {trigger_days} วัน {dedup}"
+                                for uid in admin_ids:
+                                    web_notify(db, uid, kind, title, body=body, link=f"/assets/{asset.id}")
+                    db.commit()
+        except Exception:
+            log.exception("Warranty checker error")
+        time.sleep(86400)  # run once per day
+
+
+def _start_warranty_checker() -> None:
+    threading.Thread(target=_warranty_checker_loop, name="warranty-checker", daemon=True).start()
 
 # Defaults seeded on first boot. Each list has its own Setting flag
 # (`*_seeded`) so a user's later deletions stick -- we never re-seed.
@@ -145,6 +213,11 @@ async def lifespan(app: FastAPI):
                      "(set in /settings?tab=system or TELEGRAM_BOT_TOKEN).")
     except Exception:
         log.exception("Failed to start Telegram bot worker.")
+    try:
+        _start_warranty_checker()
+        log.info("Warranty checker started.")
+    except Exception:
+        log.exception("Failed to start warranty checker.")
     try:
         yield
     finally:

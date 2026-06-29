@@ -7,7 +7,7 @@ human-facing intro is in `README.md`; this file is the codebase tour + the
 ## What this is
 
 Self-hosted IT asset + repair-ticket platform for ~300-employee orgs. Three
-surfaces share one SQLite/PostgreSQL DB:
+surfaces share one PostgreSQL DB:
 
 ```
 Web dashboard (Jinja+Bootstrap)  ─┐
@@ -19,11 +19,32 @@ Migrated from a Google Sheets + Apps Script + AppSheet stack. The
 `/exec` endpoint preserves the Apps Script contract so the collector
 could be retargeted without rewriting it.
 
+## Production deployment
+
+Running on TrueNAS Scale at **192.168.0.177:47821** via Docker Compose.
+
+| Item | Value |
+|---|---|
+| TrueNAS pool | `BAE_Network` |
+| Files | `/mnt/BAE_Network/it-tools/` |
+| Compose file | `/mnt/BAE_Network/it-tools/platform/docker-compose.yml` |
+| DB data | `/mnt/BAE_Network/it-tools/platform/data/pgdata/` |
+| Auto-start | systemd service `itasset.service` |
+
+TrueNAS shell commands:
+```bash
+cd /mnt/BAE_Network/it-tools/platform
+docker compose ps                    # check status
+docker compose logs app --tail=50    # view app logs
+docker compose restart app           # restart after code update
+git pull && docker compose restart app  # pull + restart
+```
+
 ## Code map
 
 | Path | What's in it |
 |---|---|
-| `platform/backend/app/main.py` | FastAPI app, startup hooks (bot worker, admin bootstrap) |
+| `platform/backend/app/main.py` | FastAPI app, startup hooks (bot worker, warranty checker, admin bootstrap) |
 | `platform/backend/app/models.py` | SQLAlchemy models + string-constant "enums" (`AssetStatus`, `TicketStatus`, `NotificationKind`, `WebNotificationKind`, …) |
 | `platform/backend/app/routers/web.py` | All the HTML routes the dashboard uses. Big file, organised by feature group |
 | `platform/backend/app/routers/legacy.py` | The `/exec` endpoint the collector talks to (Apps Script-compatible) |
@@ -33,8 +54,9 @@ could be retargeted without rewriting it.
 | `platform/backend/app/runtime_config.py` | DB-backed runtime settings (bot token, SMTP, app URL) |
 | `platform/backend/app/templates/` | Jinja templates — one `base.html` + per-feature pages |
 | `client/ITAssetSync.ps1` | Collector — Windows Forms WMI/CIM, posts to `/exec` |
-| `client/build.ps1` | ps2exe wrapper. Bakes `config.json` into the binary |
-| `server/AppsScript.gs` | Legacy Apps Script source, embedded into the .exe for reference |
+| `client/build.ps1` | ps2exe wrapper. Bakes `config.json` into the binary as base64 |
+| `client/output/ITAssetSync.exe` | Built collector binary (gitignored) |
+| `server/AppsScript.gs` | Legacy Apps Script source (reference only, NOT embedded in .exe) |
 
 ## Authentication model
 
@@ -99,6 +121,15 @@ channels get the same text. See `_enqueue_new_ticket_admin_pings()`.
 Web `Notification.link` is followed automatically when the bell row
 is clicked → user lands on the relevant page.
 
+**Auto-cleanup**: read notifications older than 30 days are deleted
+automatically by the warranty checker thread (runs every 24h). Unread
+notifications are never auto-deleted.
+
+**Warranty/AV notifications**: `_warranty_checker_loop()` in `main.py`
+fires one notification at T-3 days and one at T-0 (expired) per asset.
+Deduplication uses a `[dedup:<kind>_<asset_id>_<trigger>]` tag in the
+`body` field — check before inserting to avoid re-sending.
+
 ## UI text conventions
 
 Set by the user in P0-P3 reviews (commit `27ea7ca`):
@@ -141,10 +172,18 @@ the 4 category labels).
   -Scope CurrentUser` first on fresh machines (admin not required).
 - `ps2exe` v1.0.18, installed via `Install-Module ps2exe -Scope
   CurrentUser`. `build.ps1` handles this.
-- The collector's `config.json` is baked into the `.exe` at build time.
-  Users can override `webAppUrl` at runtime via the Server Setup
-  dialog (persisted to `%LOCALAPPDATA%\ITAssetSync\server.json`); the
-  token stays from the baked config.
+- Config is baked into the `.exe` as **base64** (not a here-string) to
+  avoid ps2exe parse failures. The marker is `##CONFIG_B64##`; build.ps1
+  base64-encodes `config.json` before injecting.
+- `AppsScript.gs` is **not** embedded in the `.exe` — the here-string
+  embedding caused ps2exe runtime parse errors and the variable was
+  unused. The file exists as reference only.
+- Built binary goes to `client/output/ITAssetSync.exe`.
+- If the `.exe` cannot reach the backend on startup, it automatically
+  shows the Server Setup dialog so the user can correct the URL.
+- Users can override `webAppUrl` at runtime via the Server Setup dialog
+  (persisted to `%LOCALAPPDATA%\ITAssetSync\server.json`); the token
+  stays from the baked config.
 
 ## Common tasks
 
@@ -159,9 +198,12 @@ rendered globally by `base.html`.
 
 **Add a model field**: edit `models.py`, then add to
 `legacy.FIELD_MAP` if the collector should round-trip it, and to
-`_asset_to_legacy_dict` for the GET path. No migrations system —
-SQLite auto-recreates on startup if you delete `itasset.db`, but
-prod runs against persistent volume so add the column carefully.
+`_asset_to_legacy_dict` for the GET path. Production runs PostgreSQL on
+TrueNAS — add new columns with `ALTER TABLE` via:
+```bash
+docker compose exec db psql -U itasset -d itasset -c "ALTER TABLE assets ADD COLUMN <col> <type>;"
+docker compose restart app
+```
 
 **Add a bot command**: hook in `telegram_bot._dispatch()` (the
 `if cmd.startswith("/...")` chain). Reply via `send(token,
@@ -169,6 +211,13 @@ chat_id, text)`. State across messages goes in `_chat_state[chat_id]`.
 
 **Add a web notification**: `web_notify(db, user_id, kind, title=…,
 body=…, link=…)`. Kinds live in `WebNotificationKind.ALL`.
+
+**Build collector .exe**: edit `client/config.json` with the correct
+`webAppUrl` and `token`, then:
+```powershell
+powershell -ExecutionPolicy Bypass -File client\build.ps1
+# output: client\output\ITAssetSync.exe
+```
 
 ## Things to NOT do
 
@@ -180,30 +229,50 @@ body=…, link=…)`. Kinds live in `WebNotificationKind.ALL`.
   them. Most code uses explicit queries.
 - Don't expose internal field names / enums / status codes in
   user-facing text — see "UI text conventions" above.
-- Don't commit `client/ITAssetSync.exe` — it's gitignored.
+- Don't commit `client/output/ITAssetSync.exe` — it's gitignored.
 - Don't commit `.env` — never. Use `.env.example` for templates.
 - Don't skip git hooks (`--no-verify`) without explicit user request.
+- Don't embed `AppsScript.gs` back into the `.exe` — it caused ps2exe
+  here-string parse failures at runtime (the code is unused anyway).
 
 ## Useful one-liners
 
 ```powershell
-# Reset admin password
+# Build collector .exe (Windows build machine)
+powershell -ExecutionPolicy Bypass -File client\build.ps1
+
+# Run backend locally for development
+cd platform\backend
+.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8765 --no-access-log
+
+# Reset admin password (local dev)
 .venv\Scripts\python.exe -c "from app.database import SessionLocal; \
 from app.models import User; from app.auth import hash_password; \
 db=SessionLocal(); u=db.query(User).filter(User.username=='admin').one(); \
 u.password_hash=hash_password('admin'); u.locked_until=None; \
 u.failed_attempts=0; db.commit(); print('reset')"
+```
 
-# Verify Telegram bot token
-.venv\Scripts\python.exe check_bot.py
+```bash
+# TrueNAS — check / restart / update
+cd /mnt/BAE_Network/it-tools/platform
+docker compose ps
+docker compose logs app --tail=50
+docker compose restart app
 
-# Re-run failed update via /dispatch
-.venv\Scripts\python.exe debug_dispatch.py
+# TrueNAS — pull latest code and restart
+cd /mnt/BAE_Network/it-tools
+git pull
+docker compose -f platform/docker-compose.yml restart app
 
-# Build collector .exe
-powershell -ExecutionPolicy Bypass -File client\build.ps1
-
-# Run backend (no access log keeps the terminal clean for tail-debugging)
-cd platform\backend
-.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8765 --no-access-log
+# TrueNAS — reset admin password in production
+docker compose exec app python -c "
+from app.database import SessionLocal
+from app.models import User
+from app.auth import hash_password
+db=SessionLocal()
+u=db.query(User).filter(User.username=='admin').one()
+u.password_hash=hash_password('admin'); u.locked_until=None; u.failed_attempts=0
+db.commit(); print('reset')
+"
 ```
