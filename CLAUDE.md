@@ -34,11 +34,14 @@ Running on TrueNAS Scale at **192.168.0.177:47821** via Docker Compose.
 TrueNAS shell commands:
 ```bash
 cd /mnt/BAE_Network/it-tools/platform
-docker compose ps                    # check status
-docker compose logs app --tail=50    # view app logs
-docker compose restart app           # restart after code update
-git pull && docker compose restart app  # pull + restart
+docker compose ps                         # check status
+docker compose logs app --tail=50         # view app logs
+docker compose up -d --build app          # rebuild image + restart (required after code changes)
 ```
+
+> **Important**: the `app` service uses `build: ./backend` — code is baked into the Docker
+> image, NOT bind-mounted. `docker compose restart app` alone does NOT pick up new Python
+> files. Always use `up -d --build app` after a `git pull`.
 
 ## Code map
 
@@ -53,7 +56,7 @@ git pull && docker compose restart app  # pull + restart
 | `platform/backend/app/telegram_bot.py` | Long-polling worker, `/start /new /status …`, outbox dispatcher |
 | `platform/backend/app/runtime_config.py` | DB-backed runtime settings (bot token, SMTP, app URL) |
 | `platform/backend/app/templates/` | Jinja templates — one `base.html` + per-feature pages |
-| `client/ITAssetSync.ps1` | Collector — Windows Forms WMI/CIM, posts to `/exec`. User field is a dropdown backed by `getOptions.employees`; selecting an employee auto-fills dept/branch/email/phone/Telegram |
+| `client/ITAssetSync.ps1` | Collector — Windows Forms WMI/CIM, posts to `/exec`. Employee dropdown (`DropDownList`) backed by `getOptions.employees`; selecting a name auto-fills and locks dept/branch/email/phone/Telegram for non-empty fields; empty fields remain editable. Submit button disabled until employee is selected (or stock mode). If `getAsset` returns an asset that already has an owner, the **entire form is locked** and submit is disabled — user must ask admin to free the machine via web dashboard. No add/remove buttons for dept/branch — managed via web dashboard only. |
 | `client/build.ps1` | ps2exe wrapper. Bakes `config.json` + `settings.ico` into the binary as base64 |
 | `client/output/ITAssetSync.exe` | Built collector binary (gitignored) |
 | `server/AppsScript.gs` | Legacy Apps Script source (reference only, NOT embedded in .exe) |
@@ -185,6 +188,31 @@ the 4 category labels).
 - The decoded config is stored as **`$script:embeddedConfig`** (not bare
   `$embeddedConfig`) so that `Read-Config` can see it across the
   ps2exe-compiled scope boundary. Do not remove the `$script:` qualifier.
+- The guard that checks whether the marker was replaced uses **`try/catch`
+  on `[Convert]::FromBase64String`** — not a string comparison. The old
+  `-ne '##CONFIG_B64##'` guard caused build.ps1's `Replace()` to replace
+  both occurrences (marker AND the guard string), making the guard always
+  false and the token always empty. Do not revert to the string comparison.
+- **`Invoke-RestMethod` is NOT used** for HTTP calls — it misreads UTF-8
+  Thai text on PS 5.1. All requests go through `Invoke-HttpUtf8`, which
+  uses `System.Net.HttpWebRequest` with an explicit `StreamReader(…, UTF8)`
+  to guarantee correct decoding. Do not replace it with `Invoke-RestMethod`.
+- **`[string]$param = $null` becomes `""` in PS 5.1** — `$null -ne $param`
+  is always `$true`. Use `if ($param)` (falsy-check) to test for a missing
+  optional string. This matters in `Invoke-HttpUtf8`: the `$BodyJson`
+  parameter uses `if ($BodyJson)` so GET requests don't write a body.
+  Reverting to `$null -ne $BodyJson` will make every GET attempt to open a
+  request stream and crash with "Cannot send a content-body with this verb."
+- **`HttpWebRequest.GetResponse()` throws for any non-2xx** — wrap it in
+  `try/catch [System.Net.WebException]` and read `$_.Exception.Response`
+  stream to extract the actual error body before re-throwing. Without this,
+  callers only see "500 Internal Server Error" with no context.
+- **Submit button enable/disable rules** (managed by `Apply-EmployeeLock` +
+  the existing-owner check in `Update-FormState`):
+  - No employee selected → disabled
+  - Employee selected → enabled (if config valid)
+  - Stock mode (cbStock checked) → enabled regardless of employee
+  - Machine already has owner in backend (`$script:Existing.User` non-empty) → disabled + all fields locked, message shown
 - `build.ps1` embeds `settings.ico` (repo root) as the exe icon if the
   file exists; uses hashtable splatting for `Invoke-PS2EXE` parameters.
 - `AppsScript.gs` is **not** embedded in the `.exe` — the here-string
@@ -207,6 +235,13 @@ context dict.
 **Add a flash message**: `return flash(redirect_url, "ข้อความ",
 "success"|"warning"|"danger")`. Reads as `?msg=…&kind=…` in the URL,
 rendered globally by `base.html`.
+
+**Add a field to `getOptions`** (the collector's dropdown data): edit
+`_get_options()` in `legacy.py`. The collector reads
+`departments`, `branches`, `antiviruses`, `emails`, and `employees`
+(name/department/branch/email/phone/telegram_chat_id for all active
+employees). After changing the backend, run `docker compose up -d --build app`
+on TrueNAS — `restart` alone won't pick up the new code.
 
 **Add a model field**: edit `models.py`, then add to
 `legacy.FIELD_MAP` if the collector should round-trip it, and to
@@ -250,6 +285,14 @@ all dropdowns will be empty.
 - Don't skip git hooks (`--no-verify`) without explicit user request.
 - Don't embed `AppsScript.gs` back into the `.exe` — it caused ps2exe
   here-string parse failures at runtime (the code is unused anyway).
+- Don't replace `Invoke-HttpUtf8` with `Invoke-RestMethod` — PS 5.1
+  `Invoke-RestMethod` decodes Thai UTF-8 as Latin-1, garbling all text.
+- Don't run `docker compose restart app` after Python code changes on
+  TrueNAS — the image is baked, use `up -d --build app` instead.
+- Don't shrink `assets.storage` or `assets.storage_capacity` below
+  `VARCHAR(500)` — storage strings include drive serial numbers and can
+  exceed 200 characters on multi-drive machines (caused a production 500
+  until migrated with `ALTER TABLE … TYPE VARCHAR(500)`).
 
 ## Useful one-liners
 
@@ -276,10 +319,10 @@ docker compose ps
 docker compose logs app --tail=50
 docker compose restart app
 
-# TrueNAS — pull latest code and restart
+# TrueNAS — pull latest code and rebuild image (required when Python files change)
 cd /mnt/BAE_Network/it-tools
 git pull
-docker compose -f platform/docker-compose.yml restart app
+docker compose -f platform/docker-compose.yml up -d --build app
 
 # TrueNAS — reset admin password in production
 docker compose exec app python -c "

@@ -168,8 +168,8 @@ class Asset(Base):
     cpu = Column(String(300))
     cpu_gen = Column(String(50))                         # "GEN 11"
     ram = Column(String(100))
-    storage_type = Column(String(50))                    # SSD / HDD / NVMe
-    storage_capacity = Column(String(100))               # "512 GB"
+    storage_type = Column(String(50))
+    storage_capacity = Column(String(500))
     os = Column(String(200))
     antivirus = Column(String(200))
     antivirus_expiry = Column(Date, index=True)
@@ -187,7 +187,7 @@ class Asset(Base):
     bios_version = Column(String(200))
     gpu = Column(String(400))
     ram_slots = Column(String(50))
-    storage = Column(String(200))                        # raw "SSD 512 GB"
+    storage = Column(String(500))
     os_build = Column(String(100))
     windows_activation = Column(String(100))
     mac_address = Column(String(300))

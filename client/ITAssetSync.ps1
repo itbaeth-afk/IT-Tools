@@ -629,6 +629,45 @@ function Ensure-LoggedIn {
 }
 
 # === Web App client ==========================================================
+function Invoke-HttpUtf8 {
+    param(
+        [string]$Uri,
+        [string]$Method = 'GET',
+        [hashtable]$Headers = @{},
+        [string]$BodyJson = $null
+    )
+    $req = [System.Net.HttpWebRequest]::Create($Uri)
+    $req.Method = $Method
+    $req.Timeout = 30000
+    $req.AllowAutoRedirect = $true
+    $req.MaximumAutomaticRedirections = 10
+    foreach ($k in $Headers.Keys) { $req.Headers[$k] = $Headers[$k] }
+    if ($BodyJson) {
+        $req.ContentType = 'application/json; charset=utf-8'
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($BodyJson)
+        $req.ContentLength = $bytes.Length
+        $reqStream = $req.GetRequestStream()
+        $reqStream.Write($bytes, 0, $bytes.Length)
+        $reqStream.Close()
+    }
+    try {
+        $resp = $req.GetResponse()
+    } catch [System.Net.WebException] {
+        $errResp = $_.Exception.Response
+        if ($errResp) {
+            $errReader = New-Object System.IO.StreamReader($errResp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+            $errBody = $errReader.ReadToEnd(); $errReader.Close()
+            throw "HTTP $([int]$errResp.StatusCode): $errBody"
+        }
+        throw
+    }
+    $reader = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+    $text = $reader.ReadToEnd()
+    $reader.Close()
+    $resp.Dispose()
+    return $text | ConvertFrom-Json
+}
+
 function Invoke-WebApp {
     param(
         [Parameter(Mandatory)] [string]$Action,
@@ -636,9 +675,6 @@ function Invoke-WebApp {
         [ValidateSet('GET','POST')] [string]$Method = 'GET'
     )
 
-    # Build the Authorization header from the cached Bearer token (Phase B).
-    # If no token (first run, cache cleared, etc.) the server falls back to
-    # the legacy ?token= query path so old builds still work during rollout.
     $headers = @{}
     if ($script:Session -and $script:Session.token) {
         $headers['Authorization'] = 'Bearer ' + $script:Session.token
@@ -649,13 +685,9 @@ function Invoke-WebApp {
         foreach ($k in $Body.Keys) { $payload[$k] = $Body[$k] }
         $json = $payload | ConvertTo-Json -Depth 10 -Compress
         try {
-            return Invoke-RestMethod -Uri $script:Config.webAppUrl -Method Post `
-                -Body $json -ContentType 'application/json' -Headers $headers `
-                -MaximumRedirection 10 -UseBasicParsing -TimeoutSec 30
-        } catch {
-            # On 401 the cached Bearer has expired or was revoked — clear it
-            # so the next launch re-prompts. The current call still bubbles up.
-            if ($_.Exception.Response.StatusCode.value__ -eq 401) { Clear-Session }
+            return Invoke-HttpUtf8 -Uri $script:Config.webAppUrl -Method POST -Headers $headers -BodyJson $json
+        } catch [System.Net.WebException] {
+            if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401) { Clear-Session }
             throw
         }
     }
@@ -667,10 +699,9 @@ function Invoke-WebApp {
         [void]$qs.Append('&').Append($k).Append('=').Append([uri]::EscapeDataString([string]$Body[$k]))
     }
     try {
-        return Invoke-RestMethod -Uri ($script:Config.webAppUrl + $qs.ToString()) `
-            -Method Get -Headers $headers -MaximumRedirection 10 -UseBasicParsing -TimeoutSec 30
-    } catch {
-        if ($_.Exception.Response.StatusCode.value__ -eq 401) { Clear-Session }
+        return Invoke-HttpUtf8 -Uri ($script:Config.webAppUrl + $qs.ToString()) -Headers $headers
+    } catch [System.Net.WebException] {
+        if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401) { Clear-Session }
         throw
     }
 }
@@ -680,8 +711,9 @@ function Invoke-WebApp {
 function Show-MainWindow {
     param($SysInfo)
 
-    $script:Options  = $null
-    $script:Existing = $null
+    $script:Options     = $null
+    $script:Existing    = $null
+    $script:SelectedEmp = $null
 
     function Sync-FromServer {
         if (-not (Test-ConfigValid $script:Config)) { return $false }
@@ -786,19 +818,15 @@ function Show-MainWindow {
     $form.Controls.Add($cbStock)
     $script:y += 26
 
-    # User Name — dropdown of active employees; editable so new names can be typed
     $l = New-Object System.Windows.Forms.Label
     $l.Text = 'ชื่อผู้ใช้'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
     $form.Controls.Add($l)
     $cbUser = New-Object System.Windows.Forms.ComboBox
-    $cbUser.DropDownStyle = 'DropDown'
-    $cbUser.AutoCompleteMode = [System.Windows.Forms.AutoCompleteMode]::SuggestAppend
-    $cbUser.AutoCompleteSource = [System.Windows.Forms.AutoCompleteSource]::ListItems
+    $cbUser.DropDownStyle = 'DropDownList'
     $cbUser.Location = New-Object System.Drawing.Point($inputX, $script:y)
     $cbUser.Size = New-Object System.Drawing.Size($inputW, 22)
-    $cbUser.Text = if ($script:Existing -and $script:Existing.User) { [string]$script:Existing.User } else { $SysInfo.CurrentUser }
     $form.Controls.Add($cbUser)
     $script:y += $rowH
 
@@ -811,18 +839,8 @@ function Show-MainWindow {
     $cbDept = New-Object System.Windows.Forms.ComboBox
     $cbDept.DropDownStyle = 'DropDownList'
     $cbDept.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $cbDept.Size = New-Object System.Drawing.Size(260, 22)
+    $cbDept.Size = New-Object System.Drawing.Size($inputW, 22)
     $form.Controls.Add($cbDept)
-    $btnAddDept = New-Object System.Windows.Forms.Button
-    $btnAddDept.Text = '+ เพิ่ม'
-    $btnAddDept.Location = New-Object System.Drawing.Point(425, ($script:y - 1))
-    $btnAddDept.Size = New-Object System.Drawing.Size(55, 25)
-    $form.Controls.Add($btnAddDept)
-    $btnRemDept = New-Object System.Windows.Forms.Button
-    $btnRemDept.Text = '− ลบ'
-    $btnRemDept.Location = New-Object System.Drawing.Point(485, ($script:y - 1))
-    $btnRemDept.Size = New-Object System.Drawing.Size(55, 25)
-    $form.Controls.Add($btnRemDept)
     $script:y += $rowH
 
     # Branch (สาขา) -- same pattern as Department, options come from server
@@ -834,18 +852,8 @@ function Show-MainWindow {
     $cbBranch = New-Object System.Windows.Forms.ComboBox
     $cbBranch.DropDownStyle = 'DropDownList'
     $cbBranch.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $cbBranch.Size = New-Object System.Drawing.Size(260, 22)
+    $cbBranch.Size = New-Object System.Drawing.Size($inputW, 22)
     $form.Controls.Add($cbBranch)
-    $btnAddBranch = New-Object System.Windows.Forms.Button
-    $btnAddBranch.Text = '+ เพิ่ม'
-    $btnAddBranch.Location = New-Object System.Drawing.Point(425, ($script:y - 1))
-    $btnAddBranch.Size = New-Object System.Drawing.Size(55, 25)
-    $form.Controls.Add($btnAddBranch)
-    $btnRemBranch = New-Object System.Windows.Forms.Button
-    $btnRemBranch.Text = '− ลบ'
-    $btnRemBranch.Location = New-Object System.Drawing.Point(485, ($script:y - 1))
-    $btnRemBranch.Size = New-Object System.Drawing.Size(55, 25)
-    $form.Controls.Add($btnRemBranch)
     $script:y += $rowH
 
     # Email (with autocomplete: past emails from Sheet + @domain auto-append)
@@ -1043,6 +1051,27 @@ function Show-MainWindow {
     $form.Controls.Add($tbPreview)
     $script:y += 75
 
+    function Apply-EmployeeLock {
+        param($emp)
+        $locked   = [System.Drawing.Color]::FromArgb(235, 235, 235)
+        $unlocked = [System.Drawing.Color]::White
+        if ($null -eq $emp) {
+            $cbDept.Enabled      = $false
+            $cbBranch.Enabled    = $false
+            $tbEmail.ReadOnly    = $true;  $tbEmail.BackColor    = $locked
+            $tbPhone.ReadOnly    = $true;  $tbPhone.BackColor    = $locked
+            $tbTelegram.ReadOnly = $true;  $tbTelegram.BackColor = $locked
+            $btnSubmit.Enabled   = $false
+            return
+        }
+        $btnSubmit.Enabled = (Test-ConfigValid $script:Config)
+        $cbDept.Enabled      = -not ($emp.department -and $cbDept.Items.Contains([string]$emp.department))
+        $cbBranch.Enabled    = -not ($emp.branch     -and $cbBranch.Items.Contains([string]$emp.branch))
+        $tbEmail.ReadOnly    = [bool]$emp.email;            $tbEmail.BackColor    = if ($emp.email)            { $locked } else { $unlocked }
+        $tbPhone.ReadOnly    = [bool]$emp.phone;            $tbPhone.BackColor    = if ($emp.phone)            { $locked } else { $unlocked }
+        $tbTelegram.ReadOnly = [bool]$emp.telegram_chat_id; $tbTelegram.BackColor = if ($emp.telegram_chat_id) { $locked } else { $unlocked }
+    }
+
     function Update-Preview {
         $lines = New-Object System.Collections.Generic.List[string]
         if ($cbStock.Checked) {
@@ -1065,11 +1094,16 @@ function Show-MainWindow {
     # When user picks an employee from the dropdown, auto-fill all their fields.
     $cbUser.Add_SelectedIndexChanged({
         $selectedName = $cbUser.Text
-        if (-not $selectedName -or -not $script:Options) { Update-Preview; return }
+        if (-not $selectedName -or -not $script:Options) {
+            $script:SelectedEmp = $null
+            Apply-EmployeeLock $null
+            Update-Preview; return
+        }
         $emp = $null
         if ($script:Options.PSObject.Properties['employees'] -and $script:Options.employees) {
             $emp = $script:Options.employees | Where-Object { $_.name -eq $selectedName } | Select-Object -First 1
         }
+        $script:SelectedEmp = $emp
         if ($emp) {
             if ($emp.department -and $cbDept.Items.Contains([string]$emp.department)) {
                 $cbDept.SelectedItem = [string]$emp.department
@@ -1081,6 +1115,7 @@ function Show-MainWindow {
             if ($emp.phone)            { $tbPhone.Text    = [string]$emp.phone }
             if ($emp.telegram_chat_id) { $tbTelegram.Text = [string]$emp.telegram_chat_id }
         }
+        Apply-EmployeeLock $emp
         Update-Preview
     })
 
@@ -1106,6 +1141,8 @@ function Show-MainWindow {
             if ($script:Options.PSObject.Properties['employees'] -and $script:Options.employees) {
                 foreach ($e in $script:Options.employees) { [void]$cbUser.Items.Add([string]$e.name) }
             }
+            $wantUser = if ($script:Existing -and $script:Existing.User) { [string]$script:Existing.User } else { $SysInfo.CurrentUser }
+            if ($wantUser -and $cbUser.Items.Contains($wantUser)) { $cbUser.SelectedItem = $wantUser }
             foreach ($d in $script:Options.departments) { [void]$cbDept.Items.Add([string]$d) }
             if ($script:Options.PSObject.Properties['branches'] -and $script:Options.branches) {
                 foreach ($b in $script:Options.branches) { [void]$cbBranch.Items.Add([string]$b) }
@@ -1131,13 +1168,9 @@ function Show-MainWindow {
         # Add / Del go through the server, so they need a valid config and a
         # reachable backend.
         $serverReady = (Test-ConfigValid $script:Config) -and $script:Options
-        $btnSubmit.Enabled    = (Test-ConfigValid $script:Config)
-        $btnAddDept.Enabled   = $serverReady
-        $btnRemDept.Enabled   = $serverReady
-        $btnAddBranch.Enabled = $serverReady
-        $btnRemBranch.Enabled = $serverReady
-        $btnAddAV.Enabled     = $serverReady
-        $btnRemAV.Enabled     = $serverReady
+        $btnSubmit.Enabled = (Test-ConfigValid $script:Config)
+        $btnAddAV.Enabled  = $serverReady
+        $btnRemAV.Enabled  = $serverReady
 
         if (Test-ConfigValid $script:Config) {
             if ($script:Options) {
@@ -1155,56 +1188,32 @@ function Show-MainWindow {
             $lblStatus.Text = 'การตั้งค่าไม่ครบ: ' + ($issues -join ', ') + ' — โปรดติดต่อฝ่าย IT'
             $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
         }
+        Apply-EmployeeLock $script:SelectedEmp
+
+        # If the backend already has an owner for this serial, lock the entire
+        # user section — only admin can free the machine (via web dashboard).
+        if ($script:Existing -and -not [string]::IsNullOrWhiteSpace($script:Existing.User)) {
+            $locked = [System.Drawing.Color]::FromArgb(235, 235, 235)
+            $cbUser.Enabled      = $false
+            $cbDept.Enabled      = $false
+            $cbBranch.Enabled    = $false
+            $tbEmail.ReadOnly    = $true;  $tbEmail.BackColor    = $locked
+            $tbPhone.ReadOnly    = $true;  $tbPhone.BackColor    = $locked
+            $tbTelegram.ReadOnly = $true;  $tbTelegram.BackColor = $locked
+            $cbAV.Enabled        = $false
+            $btnAddAV.Enabled    = $false
+            $btnRemAV.Enabled    = $false
+            $dtExpire.Enabled    = $false
+            $cbStock.Enabled     = $false
+            $btnSubmit.Enabled   = $false
+            $lblStatus.Text      = "เครื่องนี้ลงทะเบียนไว้กับ: $($script:Existing.User) — ติดต่อแอดมินเพื่อแก้ไข"
+            $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(160, 80, 0)
+        }
     }
     Update-FormState
     Update-Preview
 
     # --- Button handlers ---
-    # All four go through the server -- a single source of truth across
-    # every client. Server adds/removes the row, then we re-Sync and refresh
-    # the dropdown contents so other changes on the same server are pulled in.
-    $btnAddDept.Add_Click({
-        if (-not (Test-ConfigValid $script:Config)) { return }
-        $newName = [Microsoft.VisualBasic.Interaction]::InputBox('ใส่ชื่อแผนกใหม่:', 'Add Department', '')
-        if (-not $newName) { return }
-        $name = $newName.Trim()
-        if (-not $name) { return }
-        try {
-            $r = Invoke-WebApp -Method POST -Action 'addDepartment' -Body @{ name = $name }
-            if (-not $r.ok) {
-                [System.Windows.Forms.MessageBox]::Show("เพิ่มไม่ได้: $($r.error)", 'Error', 'OK', 'Error') | Out-Null
-                return
-            }
-            Sync-FromServer | Out-Null
-            Update-FormState
-            $match = $cbDept.Items | Where-Object { $_.ToString().ToLower() -eq $r.name.ToString().ToLower() } | Select-Object -First 1
-            if ($match) { $cbDept.SelectedItem = $match }
-        } catch {
-            [System.Windows.Forms.MessageBox]::Show("เชื่อมต่อไม่ได้: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
-        }
-    })
-
-    $btnRemDept.Add_Click({
-        if (-not (Test-ConfigValid $script:Config)) { return }
-        $sel = [string]$cbDept.SelectedItem
-        if (-not $sel) { return }
-        $ans = [System.Windows.Forms.MessageBox]::Show(
-            "ลบ '$sel' จาก server?`n(จะหายจากทุกเครื่องที่ดึงรายการนี้)",
-            'ยืนยันการลบ', 'YesNo', 'Question')
-        if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
-        try {
-            $r = Invoke-WebApp -Method POST -Action 'removeDepartment' -Body @{ name = $sel }
-            if (-not $r.ok) {
-                [System.Windows.Forms.MessageBox]::Show("ลบไม่ได้: $($r.error)", 'Error', 'OK', 'Error') | Out-Null
-                return
-            }
-            Sync-FromServer | Out-Null
-            Update-FormState
-        } catch {
-            [System.Windows.Forms.MessageBox]::Show("เชื่อมต่อไม่ได้: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
-        }
-    })
-
     $btnAddAV.Add_Click({
         if (-not (Test-ConfigValid $script:Config)) { return }
         $newName = [Microsoft.VisualBasic.Interaction]::InputBox('ใส่ชื่อ Anti Virus ใหม่:', 'Add Anti Virus', '')
@@ -1247,49 +1256,6 @@ function Show-MainWindow {
         }
     })
 
-    # --- Branch Add/Del (same shape as Dept/AV) -----------------------------
-    $btnAddBranch.Add_Click({
-        if (-not (Test-ConfigValid $script:Config)) { return }
-        $newName = [Microsoft.VisualBasic.Interaction]::InputBox('ใส่ชื่อสาขาใหม่ (เช่น Fac.1, Fac.2):', 'Add Branch', '')
-        if (-not $newName) { return }
-        $name = $newName.Trim()
-        if (-not $name) { return }
-        try {
-            $r = Invoke-WebApp -Method POST -Action 'addBranch' -Body @{ name = $name }
-            if (-not $r.ok) {
-                [System.Windows.Forms.MessageBox]::Show("เพิ่มไม่ได้: $($r.error)", 'Error', 'OK', 'Error') | Out-Null
-                return
-            }
-            Sync-FromServer | Out-Null
-            Update-FormState
-            $match = $cbBranch.Items | Where-Object { $_.ToString().ToLower() -eq $r.name.ToString().ToLower() } | Select-Object -First 1
-            if ($match) { $cbBranch.SelectedItem = $match }
-        } catch {
-            [System.Windows.Forms.MessageBox]::Show("เชื่อมต่อไม่ได้: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
-        }
-    })
-
-    $btnRemBranch.Add_Click({
-        if (-not (Test-ConfigValid $script:Config)) { return }
-        $sel = [string]$cbBranch.SelectedItem
-        if (-not $sel) { return }
-        $ans = [System.Windows.Forms.MessageBox]::Show(
-            "ลบ '$sel' จาก server?`n(จะหายจากทุกเครื่องที่ดึงรายการนี้)",
-            'ยืนยันการลบ', 'YesNo', 'Question')
-        if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
-        try {
-            $r = Invoke-WebApp -Method POST -Action 'removeBranch' -Body @{ name = $sel }
-            if (-not $r.ok) {
-                [System.Windows.Forms.MessageBox]::Show("ลบไม่ได้: $($r.error)", 'Error', 'OK', 'Error') | Out-Null
-                return
-            }
-            Sync-FromServer | Out-Null
-            Update-FormState
-        } catch {
-            [System.Windows.Forms.MessageBox]::Show("เชื่อมต่อไม่ได้: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
-        }
-    })
-
     # Stock checkbox: when ticked, disable the User/Department/Email/Phone
     # /AV fields and submit StockOnly=true so the server keeps the asset
     # unassigned with status=Available.
@@ -1297,16 +1263,17 @@ function Show-MainWindow {
         $userMode = -not $cbStock.Checked
         $serverReady = $userMode -and (Test-ConfigValid $script:Config) -and $script:Options
         $cbUser.Enabled = $userMode
-        $cbDept.Enabled = $userMode
-        $btnAddDept.Enabled   = $serverReady
-        $btnRemDept.Enabled   = $serverReady
-        $cbBranch.Enabled = $userMode
-        $btnAddBranch.Enabled = $serverReady
-        $btnRemBranch.Enabled = $serverReady
-        $tbEmail.Enabled = $userMode
-        $tbPhone.Enabled = $userMode
-        $tbTelegram.Enabled = $userMode
-        $cbAV.Enabled = $userMode
+        if (-not $userMode) {
+            $cbDept.Enabled      = $false
+            $cbBranch.Enabled    = $false
+            $tbEmail.ReadOnly    = $true
+            $tbPhone.ReadOnly    = $true
+            $tbTelegram.ReadOnly = $true
+            $btnSubmit.Enabled   = (Test-ConfigValid $script:Config)
+        } else {
+            Apply-EmployeeLock $script:SelectedEmp
+        }
+        $cbAV.Enabled     = $userMode
         $btnAddAV.Enabled = $serverReady
         $btnRemAV.Enabled = $serverReady
         $dtExpire.Enabled = $userMode
@@ -1319,8 +1286,8 @@ function Show-MainWindow {
         }
         $stockMode = $cbStock.Checked
         if (-not $stockMode) {
-            if ([string]::IsNullOrWhiteSpace($cbUser.Text)) {
-                [System.Windows.Forms.MessageBox]::Show('กรุณาเลือกหรือกรอกชื่อผู้ใช้ (หรือเลือก "เก็บเป็นสต็อก")', 'ตรวจสอบข้อมูล', 'OK', 'Warning') | Out-Null; return
+            if (-not $cbUser.SelectedItem) {
+                [System.Windows.Forms.MessageBox]::Show('กรุณาเลือกชื่อเจ้าของเครื่องจากรายการ (หรือติ๊ก "เก็บเป็นสต็อก")', 'ตรวจสอบข้อมูล', 'OK', 'Warning') | Out-Null; return
             }
             if (-not $cbDept.SelectedItem) {
                 [System.Windows.Forms.MessageBox]::Show('กรุณาเลือกแผนก (หรือกดเพิ่มใหม่)', 'ตรวจสอบข้อมูล', 'OK', 'Warning') | Out-Null; return
