@@ -237,7 +237,7 @@
    defaults OFF — admin opts in if they want it. #}
 <div class="dashboard-carousel mb-3">
   <div id="chartCarousel" class="carousel slide" data-bs-ride="false"
-       data-bs-interval="8000" data-bs-pause="false">
+       data-bs-interval="15000" data-bs-pause="false">
 
     <div class="carousel-inner">
       <div class="carousel-item active">
@@ -534,7 +534,7 @@ new ApexCharts(document.getElementById('chart-asset-type'), {
 // admin's choice within the tab (carryover from when default was rotate).
 const PAUSE_KEY = 'dashboardCarouselPaused';
 const carouselEl = document.getElementById('chartCarousel');
-const carousel = bootstrap.Carousel.getOrCreateInstance(carouselEl, { ride: false, interval: false });
+const carousel = bootstrap.Carousel.getOrCreateInstance(carouselEl, { ride: false, interval: 15000 });
 const pauseBtn = document.getElementById('chartPauseBtn');
 
 function isPaused() {
