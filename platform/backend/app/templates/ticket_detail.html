@@ -157,12 +157,12 @@
           </div>
           <div id="iatfSection">
             <div class="mb-2">
-              <label class="form-label">สาเหตุที่แท้จริง <small class="text-muted">(Root Cause)</small></label>
-              <textarea class="form-control" name="root_cause" rows="2">{{ ticket.root_cause or '' }}</textarea>
+              <label class="form-label">สาเหตุที่แท้จริง <small class="text-muted">(Root Cause)</small> <span class="text-danger">*</span></label>
+              <textarea class="form-control" name="root_cause" id="rootCauseField" rows="2" required>{{ ticket.root_cause or '' }}</textarea>
             </div>
             <div class="mb-2">
-              <label class="form-label">การป้องกันไม่ให้เกิดซ้ำ</label>
-              <textarea class="form-control" name="preventive_action" rows="2">{{ ticket.preventive_action or '' }}</textarea>
+              <label class="form-label">การป้องกันไม่ให้เกิดซ้ำ <span class="text-danger">*</span></label>
+              <textarea class="form-control" name="preventive_action" id="preventiveActionField" rows="2" required>{{ ticket.preventive_action or '' }}</textarea>
             </div>
             <div class="mb-3">
               <label class="form-label">อะไหล่ / วัสดุที่ใช้</label>
@@ -179,11 +179,15 @@
           var sel = document.getElementById('resultSelect');
           var iatf = document.getElementById('iatfSection');
           var dupNote = document.getElementById('duplicateNote');
+          var rcField = document.getElementById('rootCauseField');
+          var paField = document.getElementById('preventiveActionField');
           function toggle(){
             var v = sel.value;
             var isDup = v === 'duplicate';
             iatf.style.display = isDup ? 'none' : '';
             dupNote.style.display = isDup ? '' : 'none';
+            rcField.required = !isDup;
+            paField.required = !isDup;
           }
           sel.addEventListener('change', toggle);
           toggle();
