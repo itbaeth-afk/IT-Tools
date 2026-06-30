@@ -283,6 +283,7 @@ class TicketResult:
 - Old DB rows with `result="resolved"` or `result="breakdown"` render via `LABELS` — do not write new rows with those values.
 - `ticket_resolve()` auto-sets `ticket.status = TicketStatus.DONE` for all three result types.
 - `verified_by` is pre-filled from the logged-in user's name; editable before submit. The input uses a `<datalist>` backed by `localStorage` key `verified_by_history` (max 20 entries, most-recent-first) — previous values autocomplete as the user types. No server storage needed; it's per-browser by design.
+- `root_cause` and `preventive_action` are **required** for non-DUPLICATE results (enforced at both server and client). The resolve form uses `novalidate` + JS: on submit it scans for visible required fields with empty values, adds Bootstrap `is-invalid` to each, and scrolls/focuses the first bad field; the red border clears as soon as the user starts typing. If server validation fires anyway (bypass), `ticket_resolve()` redirects back with `?highlight=<field_name>`; the same JS reads that param on page load and re-applies the highlight. `DUPLICATE` result exempts both fields entirely.
 
 ## Branch management
 
@@ -465,6 +466,10 @@ all dropdowns will be empty.
 - Don't move `verified_by` autocomplete history to the server — it lives in
   `localStorage` (`verified_by_history`) by design so it's per-browser with
   zero backend cost.
+- Don't remove `novalidate` from the resolve form in `ticket_detail.html` —
+  it's intentional; validation is handled by the custom JS block (Bootstrap
+  `is-invalid`) rather than the browser's native popup, which also supports
+  the server-side `?highlight=` redirect pattern.
 - Don't remove the `while ($true)` loop around `Show-MainWindow` in the
   collector entry point — it's what makes logout + re-login work without
   restarting the `.exe`.
