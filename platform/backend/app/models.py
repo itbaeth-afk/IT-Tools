@@ -100,9 +100,17 @@ class TicketCategory:
 
 
 class TicketResult:
-    RESOLVED = "resolved"     # ระบบสามารถกลับมาใช้งานได้
-    BREAKDOWN = "breakdown"   # Break Down (เสีย/ต้องเปลี่ยน)
-    ALL = (RESOLVED, BREAKDOWN)
+    DONE = "done"                     # เสร็จสิ้น ปิดงาน
+    DUPLICATE = "duplicate"           # งานซ้ำ (ปิดโดยไม่บันทึก IATF)
+    WAITING_PARTS = "waiting_parts"   # รออะไหล่ (คำนวณ downtime)
+    ALL = (DONE, DUPLICATE, WAITING_PARTS)
+    LABELS = {
+        "done": "เสร็จสิ้น ปิดงาน",
+        "duplicate": "งานซ้ำ",
+        "waiting_parts": "รออะไหล่",
+        "resolved": "เสร็จสิ้น (เก่า)",
+        "breakdown": "Break Down (เก่า)",
+    }
 
 
 class Priority:
@@ -312,6 +320,7 @@ class Branch(Base):
     __tablename__ = "branches"
     id = Column(Integer, primary_key=True)
     name = Column(String(50), unique=True, nullable=False)
+    enabled = Column(Boolean, default=True, nullable=False, server_default="true")
     created_at = Column(DateTime, server_default=func.now())
 
 

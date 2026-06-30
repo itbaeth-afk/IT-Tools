@@ -186,7 +186,7 @@ async def _read_params(request: Request) -> dict:
 
 def _get_options(db: Session) -> dict:
     depts = [d.name for d in db.query(Department).order_by(Department.name).all()]
-    branches = [b.name for b in db.query(Branch).order_by(Branch.name).all()]
+    branches = [b.name for b in db.query(Branch).filter(Branch.enabled == True).order_by(Branch.name).all()]
     avs = [a.name for a in db.query(Antivirus).order_by(Antivirus.name).all()]
     emails = [
         row[0] for row in

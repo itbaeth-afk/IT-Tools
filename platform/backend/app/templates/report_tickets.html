@@ -18,7 +18,10 @@
 {# Print-only header #}
 <div class="print-header mb-3">
   <h2 class="mb-0">รายงานสรุปใบแจ้งซ่อม IT</h2>
-  <p class="text-muted mb-0">ช่วงเวลา: <strong>{{ label_period }}</strong></p>
+  <p class="text-muted mb-0">
+    ช่วงเวลา: <strong>{{ label_period }}</strong>
+    {% if selected_branch %} · สาขา: <strong>{{ selected_branch }}</strong>{% endif %}
+  </p>
   <hr>
 </div>
 
@@ -69,6 +72,19 @@
               <button class="btn btn-sm btn-outline-primary" id="btn-range">ดู</button>
             </div>
           </div>
+
+          {% if all_branches %}
+          <div>
+            <label class="form-label mb-1 small text-muted">สาขา</label>
+            <select class="form-select form-select-sm" name="branch" id="sel-branch" style="width:auto"
+                    onchange="this.form.submit()">
+              <option value="">ทุกสาขา</option>
+              {% for b in all_branches %}
+              <option value="{{ b.name }}" {% if selected_branch == b.name %}selected{% endif %}>{{ b.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          {% endif %}
         </div>
       </div>
     </form>
@@ -77,6 +93,7 @@
 
 <p class="text-muted mb-3">
   <i class="bi bi-calendar3"></i> ช่วงเวลา: <strong>{{ label_period }}</strong>
+  {% if selected_branch %}<span class="ms-2"><i class="bi bi-geo-alt"></i> สาขา: <strong>{{ selected_branch }}</strong></span>{% endif %}
 </p>
 
 {# ── Summary cards ── #}
@@ -181,14 +198,30 @@
         <h2 class="card-title h5 mt-3"><i class="bi bi-check2-circle"></i> ผลการแก้ไข (งานที่ปิดแล้ว)</h2>
         <table class="table table-sm mb-0">
           <tbody>
+            {% if resolved_count > 0 %}
             <tr>
-              <td><span class="badge text-bg-success">กลับมาใช้งานได้</span></td>
+              <td><span class="badge text-bg-success">เสร็จสิ้น ปิดงาน</span></td>
               <td class="text-end fw-semibold">{{ resolved_count }}</td>
             </tr>
+            {% endif %}
+            {% if waiting_parts_count > 0 %}
             <tr>
-              <td><span class="badge text-bg-danger">Break Down</span></td>
+              <td><span class="badge text-bg-warning text-dark">รออะไหล่</span></td>
+              <td class="text-end fw-semibold">{{ waiting_parts_count }}</td>
+            </tr>
+            {% endif %}
+            {% if duplicate_count > 0 %}
+            <tr>
+              <td><span class="badge text-bg-secondary">งานซ้ำ</span></td>
+              <td class="text-end fw-semibold">{{ duplicate_count }}</td>
+            </tr>
+            {% endif %}
+            {% if breakdown_count > 0 %}
+            <tr>
+              <td><span class="badge text-bg-danger">Break Down (เก่า)</span></td>
               <td class="text-end fw-semibold">{{ breakdown_count }}</td>
             </tr>
+            {% endif %}
             {% if no_result_count > 0 %}
             <tr>
               <td><span class="badge text-bg-secondary">ไม่ระบุ</span></td>
@@ -253,8 +286,13 @@
               <span class="badge bg-status-{{ t.status }}">{{ STATUS_LABELS.get(t.status, t.status) }}</span>
             </td>
             <td class="text-nowrap">
-              {% if t.result == 'resolved' %}<span class="badge text-bg-success">ใช้งานได้</span>
-              {% elif t.result == 'breakdown' %}<span class="badge text-bg-danger">Break Down</span>
+              {% if t.result %}
+                {% set rl = TICKET_RESULT_LABELS.get(t.result, t.result) %}
+                {% if t.result in ('done', 'resolved') %}<span class="badge text-bg-success">{{ rl }}</span>
+                {% elif t.result == 'waiting_parts' %}<span class="badge text-bg-warning text-dark">{{ rl }}</span>
+                {% elif t.result == 'duplicate' %}<span class="badge text-bg-secondary">{{ rl }}</span>
+                {% elif t.result == 'breakdown' %}<span class="badge text-bg-danger">{{ rl }}</span>
+                {% else %}<span class="badge text-bg-secondary">{{ rl }}</span>{% endif %}
               {% else %}—{% endif %}
             </td>
           </tr>

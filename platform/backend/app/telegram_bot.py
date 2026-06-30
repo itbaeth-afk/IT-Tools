@@ -60,9 +60,32 @@ API_BASE = "https://api.telegram.org/bot{token}"
 STATUS_EMOJI = {"stalled": "⏸", "working": "🔧", "done": "✅"}
 STATUS_LABEL = {"stalled": "งานค้าง", "working": "กำลังทำ", "done": "เสร็จแล้ว"}
 
-# Per-chat ephemeral state (only used for the one text-reply step in /start).
-# Inline-keyboard flows pass everything in callback_data so they don't need state.
+# Per-chat ephemeral state for multi-step text-reply flows.
 _chat_state: dict[str, dict] = {}
+
+# Tracks expiry timestamp for every active inline keyboard.
+# Key = "chat_id:message_id", value = unix timestamp when buttons expire.
+_KB_TTL = 300  # 5 minutes
+_kb_expires: dict[str, float] = {}
+
+
+def _kb_key(chat_id, message_id) -> str:
+    return f"{chat_id}:{message_id}"
+
+
+def _set_kb_expiry(chat_id, message_id):
+    key = _kb_key(chat_id, message_id)
+    _kb_expires[key] = time.time() + _KB_TTL
+    # Cap dict size to avoid unbounded growth on long-running servers
+    if len(_kb_expires) > 2000:
+        cutoff = time.time()
+        stale = [k for k, v in _kb_expires.items() if v < cutoff]
+        for k in stale:
+            _kb_expires.pop(k, None)
+
+
+def _clear_kb_expiry(chat_id, message_id):
+    _kb_expires.pop(_kb_key(chat_id, message_id), None)
 
 
 # === Telegram HTTP helpers ==================================================
@@ -100,7 +123,12 @@ def send(token, chat_id, text, *, reply_markup=None):
          "disable_web_page_preview": True}
     if reply_markup is not None:
         p["reply_markup"] = reply_markup
-    return _call(token, "sendMessage", **p)
+    result = _call(token, "sendMessage", **p)
+    if reply_markup and reply_markup.get("inline_keyboard"):
+        mid = (result.get("result") or {}).get("message_id")
+        if mid:
+            _set_kb_expiry(chat_id, mid)
+    return result
 
 
 def edit(token, chat_id, message_id, text, *, reply_markup=None):
@@ -108,7 +136,12 @@ def edit(token, chat_id, message_id, text, *, reply_markup=None):
          "parse_mode": "HTML", "disable_web_page_preview": True}
     if reply_markup is not None:
         p["reply_markup"] = reply_markup
-    return _call(token, "editMessageText", **p)
+    result = _call(token, "editMessageText", **p)
+    if reply_markup and reply_markup.get("inline_keyboard"):
+        _set_kb_expiry(chat_id, message_id)
+    else:
+        _clear_kb_expiry(chat_id, message_id)
+    return result
 
 
 def ack(token, callback_query_id, text=None):
@@ -349,6 +382,8 @@ def _pick_asset(token, chat_id, message_id, category: str):
     rows = [[{"text": _truncate(_asset_label(a), 40),
               "callback_data": f"asset:{category}:{a.id}"}]
             for a in assets]
+    rows.append([{"text": "✏️ พิมพ์ชื่ออุปกรณ์เอง",
+                  "callback_data": f"asset:{category}:manual"}])
     rows.append([{"text": "🔧 ไม่ระบุอุปกรณ์",
                   "callback_data": f"asset:{category}:0"}])
     rows.append([{"text": "❌ ยกเลิก", "callback_data": "end"}])
@@ -358,10 +393,25 @@ def _pick_asset(token, chat_id, message_id, category: str):
          reply_markup={"inline_keyboard": rows})
 
 
+def _ask_device_name(token, chat_id, message_id, category: str):
+    """User chose to type a device name manually."""
+    _chat_state[chat_id] = {
+        "flow": "new_ticket",
+        "step": "device_name",
+        "category": category,
+        "message_id": message_id,
+    }
+    edit(token, chat_id, message_id,
+         f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n\n"
+         f"<b>พิมพ์ชื่ออุปกรณ์</b> ในข้อความถัดไป\n"
+         f"(เช่น คอมพิวเตอร์โต๊ะ Dell, เครื่องพิมพ์ ชั้น 2)",
+         reply_markup={"inline_keyboard": [
+             [{"text": "❌ ยกเลิก", "callback_data": "end"}],
+         ]})
+
+
 def _pick_priority(token, chat_id, message_id, category: str, asset_id: int):
-    """Step 3 of /new: ask urgency. Maps to Ticket.priority. F-IT-01 only
-    has ปกติ/ด่วน (2 options) — we expose those two and reserve URGENT
-    for admin escalation in the web UI."""
+    """Step 3 of /new: ask urgency. Maps to Ticket.priority."""
     if category not in TicketCategory.ALL:
         return
     rows = [
@@ -379,27 +429,60 @@ def _pick_priority(token, chat_id, message_id, category: str, asset_id: int):
          reply_markup={"inline_keyboard": rows})
 
 
+def _ask_due_date(token, chat_id, message_id, category: str,
+                  asset_id: int, asset_note: str | None = None):
+    """Extra step for "ด่วน" priority — ask for a deadline date."""
+    _chat_state[chat_id] = {
+        "flow": "new_ticket",
+        "step": "due_date",
+        "category": category,
+        "asset_id": asset_id or 0,
+        "asset_note": asset_note,
+        "priority": "high",
+        "message_id": message_id,
+    }
+    edit(token, chat_id, message_id,
+         f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
+         f"ความจำเป็น: <b>🔴 ด่วน</b>\n\n"
+         f"<b>ระบุวันที่ต้องการ</b> ในรูปแบบ วว/ดด/ปปปป\n"
+         f"(หรือกด 'ข้าม' เพื่อไม่ระบุ)",
+         reply_markup={"inline_keyboard": [
+             [{"text": "⏭ ข้าม",
+               "callback_data": f"skip_due:{category}:{asset_id or 0}"}],
+             [{"text": "❌ ยกเลิก", "callback_data": "end"}],
+         ]})
+
+
 def _ask_description(token, chat_id, message_id, category: str,
-                     asset_id: int, priority: str = "normal"):
-    """Step 4 of /new: ask user to type the problem details. Stash
-    {category, asset_id, priority} in state; the message handler picks
-    up the text reply and calls _create_ticket()."""
+                     asset_id: int, priority: str = "normal",
+                     asset_note: str | None = None,
+                     due_date: str | None = None):
+    """Final text-input step of /new: ask user to type the problem details."""
     _chat_state[chat_id] = {
         "flow": "new_ticket",
         "step": "description",
         "category": category,
         "asset_id": asset_id or 0,
         "priority": priority,
+        "asset_note": asset_note,
+        "due_date": due_date,
+        "message_id": message_id,
     }
     prio_label = "🔴 ด่วน" if priority == "high" else "🟢 ปกติ"
+    # Build a compact summary of what was chosen so far
+    summary = (f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
+               f"ความจำเป็น: <b>{prio_label}</b>")
+    if asset_note:
+        summary += f"\nอุปกรณ์: <b>{_truncate(asset_note, 40)}</b>"
+    if due_date:
+        summary += f"\nกำหนดเสร็จ: <b>{due_date}</b>"
     rows = [
         [{"text": "⏭ ข้าม (ไม่ระบุรายละเอียด)",
           "callback_data": f"skip_desc:{category}:{asset_id or 0}:{priority}"}],
         [{"text": "❌ ยกเลิก", "callback_data": "end"}],
     ]
     edit(token, chat_id, message_id,
-         f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
-         f"ความจำเป็น: <b>{prio_label}</b>\n\n"
+         f"{summary}\n\n"
          f"<b>พิมพ์รายละเอียดปัญหา</b> ที่พบมาในข้อความถัดไป\n"
          f"(หรือกด 'ข้าม' หากไม่มีรายละเอียดเพิ่มเติม)",
          reply_markup={"inline_keyboard": rows})
@@ -407,11 +490,11 @@ def _ask_description(token, chat_id, message_id, category: str,
 
 def _create_ticket(token, chat_id, category: str, asset_id: int | None,
                    description: str | None, message_id: int | None = None,
-                   priority: str = Priority.NORMAL):
+                   priority: str = Priority.NORMAL,
+                   asset_note: str | None = None,
+                   due_date_str: str | None = None):
     if category not in TicketCategory.ALL:
         return
-    # Whitelist accepted priorities — bot only sets normal/high; URGENT is
-    # for admin escalation only.
     if priority not in (Priority.NORMAL, Priority.HIGH):
         priority = Priority.NORMAL
     with SessionLocal() as db:
@@ -421,9 +504,24 @@ def _create_ticket(token, chat_id, category: str, asset_id: int | None,
         asset = db.get(Asset, asset_id) if asset_id else None
         cat_label = CATEGORY_LABEL[category]
         desc = (description or "").strip() or None
-        # Title = first line of description or fallback to category label
+
+        # When user typed a manual device name, prepend it to description
+        device_label = (asset_note or "").strip()
+        if device_label and not asset:
+            note_prefix = f"[อุปกรณ์: {device_label}]\n"
+            desc = (note_prefix + (desc or "")).strip() or None
+
         title = (desc.splitlines()[0][:80] if desc
                  else f"แจ้งปัญหา {cat_label}")
+
+        # Parse optional due date (dd/mm/yyyy)
+        due_date_obj = None
+        if due_date_str:
+            try:
+                due_date_obj = datetime.strptime(due_date_str.strip(), "%d/%m/%Y").date()
+            except ValueError:
+                pass
+
         t = Ticket(
             code=gen_ticket_code(db),
             asset_id=asset.id if asset else None,
@@ -436,6 +534,7 @@ def _create_ticket(token, chat_id, category: str, asset_id: int | None,
             priority=priority,
             title=title,
             description=desc,
+            due_date=due_date_obj,
             status=TicketStatus.STALLED,
         )
         db.add(t)
@@ -449,6 +548,10 @@ def _create_ticket(token, chat_id, category: str, asset_id: int | None,
                f"ลักษณะปัญหา: {cat_label}\n")
         if asset:
             msg += f"อุปกรณ์: {_asset_label(asset)}\n"
+        elif device_label:
+            msg += f"อุปกรณ์: {_truncate(device_label, 40)}\n"
+        if due_date_obj:
+            msg += f"กำหนดเสร็จ: {due_date_obj.strftime('%d/%m/%Y')}\n"
         if desc:
             msg += f"รายละเอียด: {_truncate(desc, 80)}\n"
         if assigned_to:
@@ -457,7 +560,6 @@ def _create_ticket(token, chat_id, category: str, asset_id: int | None,
         else:
             msg += "<i>รอแอดมินรับงาน</i>\n"
         msg += "\nจะมีแจ้งเตือนเมื่อสถานะเปลี่ยน"
-    # State cleanup
     _chat_state.pop(chat_id, None)
     if message_id:
         edit(token, chat_id, message_id, msg, reply_markup=kb_continue_or_end())
@@ -529,6 +631,20 @@ def _enqueue_new_ticket_admin_pings(db, ticket: Ticket, assigned_to: User | None
 # === Callback dispatcher ====================================================
 def handle_callback(token, chat_id, message_id, data, cb_id):
     ack(token, cb_id)
+
+    # ── 5-minute button expiry ───────────────────────────────────────────────
+    # "end" is always allowed so the user can dismiss expired messages cleanly.
+    if data != "end":
+        key = _kb_key(chat_id, message_id)
+        if key in _kb_expires and time.time() > _kb_expires[key]:
+            _clear_kb_expiry(chat_id, message_id)
+            _chat_state.pop(chat_id, None)
+            edit(token, chat_id, message_id,
+                 "⏱ หมดเวลา — ปุ่มนี้ใช้ไม่ได้แล้ว\n\n"
+                 "พิมพ์ /new เพื่อแจ้งซ่อมใหม่ หรือ /help เพื่อดูคำสั่ง",
+                 reply_markup={"inline_keyboard": []})
+            return
+
     if data == "end":
         edit(token, chat_id, message_id,
              "ปิดการสนทนาเรียบร้อย 👋\nพิมพ์ /help เมื่อต้องการใช้งานอีกครั้ง")
@@ -574,35 +690,56 @@ def handle_callback(token, chat_id, message_id, data, cb_id):
             edit(token, chat_id, message_id, "\n".join(lines),
                  reply_markup=kb_continue_or_end())
         return
-    # /new flow callbacks (4-step):
-    #   cat:<key> → asset:<key>:<id> → prio:<key>:<id>:<priority> →
-    #   description text (via _chat_state) OR skip_desc:<key>:<id>:<priority>
+    # /new flow callbacks:
+    #   cat:<key> → asset:<key>:<id|manual> → prio:<key>:<id>:<priority> →
+    #   [due_date text step if priority==high] → description text OR skip_desc
     if data.startswith("cat:"):
         _pick_asset(token, chat_id, message_id, data.split(":", 1)[1])
         return
     if data.startswith("asset:"):
         _, category, asset_id_s = data.split(":", 2)
-        asset_id = int(asset_id_s) if asset_id_s != "0" else None
-        _pick_priority(token, chat_id, message_id, category, asset_id or 0)
+        if asset_id_s == "manual":
+            _ask_device_name(token, chat_id, message_id, category)
+        else:
+            asset_id = int(asset_id_s) if asset_id_s != "0" else None
+            _pick_priority(token, chat_id, message_id, category, asset_id or 0)
         return
     if data.startswith("prio:"):
         _, category, asset_id_s, priority = data.split(":", 3)
         asset_id = int(asset_id_s) if asset_id_s != "0" else None
+        state = _chat_state.get(chat_id, {})
+        asset_note = state.get("asset_note")
+        if priority == "high":
+            _ask_due_date(token, chat_id, message_id, category,
+                          asset_id or 0, asset_note=asset_note)
+        else:
+            _ask_description(token, chat_id, message_id,
+                             category, asset_id or 0, priority=priority,
+                             asset_note=asset_note)
+        return
+    if data.startswith("skip_due:"):
+        _, category, asset_id_s = data.split(":", 2)
+        asset_id = int(asset_id_s) if asset_id_s != "0" else None
+        state = _chat_state.get(chat_id, {})
+        asset_note = state.get("asset_note")
         _ask_description(token, chat_id, message_id,
-                         category, asset_id or 0, priority=priority)
+                         category, asset_id or 0, priority="high",
+                         asset_note=asset_note, due_date=None)
         return
     if data.startswith("skip_desc:"):
         parts = data.split(":", 3)
-        # Backward-compat with old 3-part callbacks (no priority)
         if len(parts) == 4:
             _, category, asset_id_s, priority = parts
         else:
             _, category, asset_id_s = parts
             priority = Priority.NORMAL
         asset_id = int(asset_id_s) if asset_id_s != "0" else None
+        state = _chat_state.get(chat_id, {})
         _create_ticket(token, chat_id, category, asset_id,
                        description=None, message_id=message_id,
-                       priority=priority)
+                       priority=priority,
+                       asset_note=state.get("asset_note"),
+                       due_date_str=state.get("due_date"))
         return
     # Unknown
     edit(token, chat_id, message_id, "คำสั่งนี้ใช้ไม่ได้แล้ว — พิมพ์ /help เพื่อดูคำสั่งใหม่")
@@ -696,15 +833,38 @@ def _dispatch(token, update):
             if state.get("awaiting") == "email":
                 handle_register_email(token, chat_id, text)
             elif (state.get("flow") == "new_ticket"
+                  and state.get("step") == "device_name"):
+                # User typed a manual device name — stash it and show priority picker.
+                # State is kept (no step key) so the prio callback can read asset_note.
+                category = state.get("category")
+                mid = state.get("message_id")
+                _chat_state[chat_id] = {
+                    "flow": "new_ticket",
+                    "category": category,
+                    "asset_note": text.strip(),
+                }
+                _pick_priority(token, chat_id, mid, category, 0)
+            elif (state.get("flow") == "new_ticket"
+                  and state.get("step") == "due_date"):
+                # User typed a due date (dd/mm/yyyy) for a "ด่วน" ticket
+                category = state.get("category")
+                asset_id = state.get("asset_id") or 0
+                asset_note = state.get("asset_note")
+                mid = state.get("message_id")
+                _ask_description(token, chat_id, mid,
+                                 category, asset_id, priority="high",
+                                 asset_note=asset_note, due_date=text.strip())
+            elif (state.get("flow") == "new_ticket"
                   and state.get("step") == "description"):
-                # Final step of /new: user typed the problem details.
-                # Priority was set in the earlier _pick_priority step.
                 _create_ticket(
                     token, chat_id,
                     category=state.get("category"),
                     asset_id=state.get("asset_id") or None,
                     description=text,
+                    message_id=state.get("message_id"),
                     priority=state.get("priority", "normal"),
+                    asset_note=state.get("asset_note"),
+                    due_date_str=state.get("due_date"),
                 )
             else:
                 send(token, chat_id, "พิมพ์ /help เพื่อดูคำสั่ง")

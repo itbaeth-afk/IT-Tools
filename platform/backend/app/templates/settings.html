@@ -347,7 +347,7 @@
                       <div class="col-md-6"><label class="form-label">สาขา</label>
                         <select class="form-select" name="branch">
                           <option value="">-- ไม่ระบุ --</option>
-                          {% for b in branches %}
+                          {% for b in active_branches %}
                           <option value="{{ b.name }}" {% if emp.branch == b.name %}selected{% endif %}>{{ b.name }}</option>
                           {% endfor %}
                         </select></div>
@@ -431,8 +431,17 @@
             <ul class="list-group">
               {% for b in branches %}
               <li class="list-group-item d-flex justify-content-between align-items-center">
-                <span>{{ b.name }}</span>
+                <span>
+                  {{ b.name }}
+                  {% if not b.enabled %}<span class="badge text-bg-secondary ms-1">ปิดใช้งาน</span>{% endif %}
+                </span>
                 <span class="d-flex gap-1">
+                  <form method="post" action="/options/branch/{{ b.id }}/toggle" class="d-inline">
+                    <button class="btn btn-sm {% if b.enabled %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
+                            title="{% if b.enabled %}ปิดใช้งาน{% else %}เปิดใช้งาน{% endif %}">
+                      <i class="bi bi-{% if b.enabled %}toggle-on{% else %}toggle-off{% endif %}"></i>
+                    </button>
+                  </form>
                   <button type="button" class="btn btn-sm btn-outline-secondary"
                           data-bs-toggle="modal" data-bs-target="#renameOptionModal"
                           data-opt-type="branch" data-opt-id="{{ b.id }}" data-opt-name="{{ b.name | e }}">
@@ -1019,7 +1028,7 @@
           <div class="col-md-6"><label class="form-label">สาขา</label>
             <select class="form-select" name="branch">
               <option value="">-- ไม่ระบุ --</option>
-              {% for b in branches %}<option value="{{ b.name }}">{{ b.name }}</option>{% endfor %}
+              {% for b in active_branches %}<option value="{{ b.name }}">{{ b.name }}</option>{% endfor %}
             </select></div>
           <div class="col-md-6"><label class="form-label">อีเมล</label>
             <input class="form-control" name="email"></div>

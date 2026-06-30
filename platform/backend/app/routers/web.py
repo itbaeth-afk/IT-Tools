@@ -1169,7 +1169,9 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
         Ticket.created_at >= month_start,
         Ticket.status == TicketStatus.DONE,
     ).all()
-    repaired_this_month = [t for t in done_this_month if t.resolved_at and t.created_at]
+    repaired_this_month = [t for t in done_this_month
+                           if t.resolved_at and t.created_at
+                           and t.result != TicketResult.DUPLICATE]
     mttr_this_month = None
     if repaired_this_month:
         total_mins = sum(
@@ -1184,6 +1186,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
         Ticket.created_at >= month_start,
         Ticket.status == TicketStatus.DONE,
         Ticket.root_cause.is_(None),
+        Ticket.result != TicketResult.DUPLICATE,
     ).scalar() or 0
 
     chart_data = {
@@ -1462,7 +1465,7 @@ def tickets_list(
 @router.get("/tickets/new", response_class=HTMLResponse)
 def ticket_new_form(request: Request, db: Session = Depends(get_db)):
     departments = db.query(Department).order_by(Department.name).all()
-    branches = db.query(Branch).order_by(Branch.name).all()
+    branches = db.query(Branch).filter(Branch.enabled == True).order_by(Branch.name).all()
     return templates.TemplateResponse(
         "ticket_new.html",
         ctx(request, db, departments=departments, branches=branches,
@@ -1649,10 +1652,14 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
         .order_by(User.username)
         .all()
     )
+    me = db.get(User, request.session.get("user_id"))
+    current_user_name = (me.full_name or me.username) if me else ""
     return templates.TemplateResponse(
         "ticket_detail.html",
         ctx(request, db, ticket=ticket, staff=staff,
-            TICKET_RESULTS=TicketResult.ALL),
+            TICKET_RESULTS=TicketResult.ALL,
+            TICKET_RESULT_LABELS=TicketResult.LABELS,
+            current_user_name=current_user_name),
     )
 
 
@@ -1666,9 +1673,11 @@ def ticket_print(ticket_id: int, request: Request, db: Session = Depends(get_db)
     ticket = db.get(Ticket, ticket_id)
     if not ticket:
         return RedirectResponse("/tickets?msg=ไม่พบใบงาน&kind=danger", status_code=303)
+    branches = db.query(Branch).filter(Branch.enabled == True).order_by(Branch.name).all()
     return templates.TemplateResponse(
         "ticket_print.html",
-        ctx(request, db, ticket=ticket, form_effective_date="6 มกราคม 2564"),
+        ctx(request, db, ticket=ticket, form_effective_date="6 มกราคม 2564",
+            branches=branches, TICKET_RESULT_LABELS=TicketResult.LABELS),
     )
 
 
@@ -1723,24 +1732,42 @@ def ticket_resolve(
     resolution: str = Form(""), result: str = Form(""),
     verified_by: str = Form(""),
     root_cause: str = Form(""), preventive_action: str = Form(""),
-    spare_parts: str = Form(""), downtime_minutes: str = Form(""),
+    spare_parts: str = Form(""),
 ):
     ticket = db.get(Ticket, ticket_id)
     if not ticket:
         return flash(f"/tickets/{ticket_id}", "ไม่พบใบงาน", "danger")
-    ticket.resolution = resolution.strip() or None
-    ticket.root_cause = root_cause.strip() or None
-    ticket.preventive_action = preventive_action.strip() or None
-    ticket.spare_parts = spare_parts.strip() or None
-    ticket.downtime_minutes = int(downtime_minutes) if downtime_minutes.strip().isdigit() else None
-    ticket.result = result if result in TicketResult.ALL else None
+    if result not in TicketResult.ALL:
+        return flash(f"/tickets/{ticket_id}", "กรุณาเลือกผลการแก้ไข", "danger")
+
+    ticket.result = result
     ticket.verified_by = verified_by.strip() or None
-    # Both successful resolution and break-down now collapse into DONE; the
-    # distinction is preserved in ticket.result so reports still see it.
-    new_status = TicketStatus.DONE
-    assignment.change_status(db, ticket, new_status,
+
+    if result == TicketResult.DUPLICATE:
+        # งานซ้ำ: ปิดงานโดยไม่บันทึก IATF และไม่คำนวณเวลา
+        ticket.resolution = resolution.strip() or "งานซ้ำ"
+        ticket.downtime_minutes = None
+    else:
+        # เสร็จสิ้น / รออะไหล่: บันทึก IATF + คำนวณ downtime
+        ticket.resolution = resolution.strip() or None
+        ticket.root_cause = root_cause.strip() or None
+        ticket.preventive_action = preventive_action.strip() or None
+        ticket.spare_parts = spare_parts.strip() or None
+        if ticket.created_at:
+            # เคสด่วนที่ระบุวันที่ครบกำหนด: ใช้เวลาตั้งแต่เปิดถึงกำหนดการ
+            # เคสทั่วไป / รออะไหล่: ใช้เวลาตั้งแต่เปิดถึงตอนนี้
+            if ticket.priority == "high" and ticket.due_date:
+                # due_date is Date; treat end-of-day as the reference point
+                end_ref = datetime.combine(ticket.due_date,
+                                           datetime.min.time().replace(hour=23, minute=59))
+            else:
+                end_ref = datetime.now()
+            elapsed = end_ref - ticket.created_at
+            ticket.downtime_minutes = max(0, int(elapsed.total_seconds() / 60))
+
+    assignment.change_status(db, ticket, TicketStatus.DONE,
                              by=request.session.get("user", "web"),
-                             note=resolution.strip() or None)
+                             note=ticket.resolution)
     db.commit()
     return flash(f"/tickets/{ticket_id}", "บันทึกผลการแก้ไขแล้ว")
 
@@ -1772,6 +1799,7 @@ def report_tickets(
     request: Request, db: Session = Depends(get_db),
     date_from: str | None = None, date_to: str | None = None,
     month: int | None = None, year: int | None = None,
+    branch: str | None = None,
 ):
     today = date.today()
     months_th = ["", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม",
@@ -1780,10 +1808,16 @@ def report_tickets(
     period_start, period_end, label_period, month, year = _report_period(
         date_from, date_to, month, year, today
     )
+    all_branches = db.query(Branch).order_by(Branch.name).all()
+    # Validate branch param against DB values; ignore if not found
+    selected_branch = branch if branch and any(b.name == branch for b in all_branches) else ""
 
     def _period_filter(q):
-        return q.filter(Ticket.created_at >= period_start,
-                        Ticket.created_at < period_end)
+        q = q.filter(Ticket.created_at >= period_start,
+                     Ticket.created_at < period_end)
+        if selected_branch:
+            q = q.filter(Ticket.branch == selected_branch)
+        return q
 
     # ── SQL aggregations (no Python loops) ──────────────────────────────────
     total = _period_filter(db.query(func.count(Ticket.id))).scalar() or 0
@@ -1792,7 +1826,8 @@ def report_tickets(
         db.query(func.count(Ticket.id))
     ).filter(Ticket.status == TicketStatus.DONE).scalar() or 0
 
-    # MTTR via PostgreSQL EXTRACT(EPOCH FROM interval) — returns seconds
+    # MTTR via PostgreSQL EXTRACT(EPOCH FROM interval) — returns seconds.
+    # Duplicate tickets are excluded: they're not real incidents.
     mttr_seconds = _period_filter(
         db.query(func.avg(
             func.extract("epoch", Ticket.resolved_at - Ticket.created_at)
@@ -1800,9 +1835,11 @@ def report_tickets(
     ).filter(
         Ticket.status == TicketStatus.DONE,
         Ticket.resolved_at.isnot(None),
+        Ticket.result != TicketResult.DUPLICATE,
     ).scalar()
     mttr_minutes = round(mttr_seconds / 60) if mttr_seconds else None
 
+    # total_downtime: duplicates have NULL downtime_minutes so they're excluded by SUM naturally.
     total_downtime = _period_filter(
         db.query(func.coalesce(func.sum(Ticket.downtime_minutes), 0))
     ).scalar() or 0
@@ -1835,9 +1872,12 @@ def report_tickets(
         db.query(Ticket.result, func.count(Ticket.id))
     ).filter(Ticket.status == TicketStatus.DONE).group_by(Ticket.result).all()
     result_map = {r: int(n) for r, n in result_rows}
-    resolved_count = result_map.get(TicketResult.RESOLVED, 0)
+    # Count new + legacy result values so old data is still visible in reports
+    resolved_count = result_map.get("done", 0) + result_map.get("resolved", 0)
     breakdown_count = result_map.get("breakdown", 0)
-    no_result_count = done_count - resolved_count - breakdown_count
+    waiting_parts_count = result_map.get("waiting_parts", 0)
+    duplicate_count = result_map.get("duplicate", 0)
+    no_result_count = done_count - resolved_count - breakdown_count - waiting_parts_count - duplicate_count
 
     # ── Detail table: lightweight query, no relationship loading ─────────────
     tickets_in_period = _period_filter(
@@ -1851,6 +1891,8 @@ def report_tickets(
         date_to=date_to or "",
         label_period=label_period,
         months_th=months_th,
+        all_branches=all_branches,
+        selected_branch=selected_branch,
         total=total,
         done_count=done_count,
         open_count=total - done_count,
@@ -1860,7 +1902,10 @@ def report_tickets(
         by_category=by_category,
         resolved_count=resolved_count,
         breakdown_count=breakdown_count,
+        waiting_parts_count=waiting_parts_count,
+        duplicate_count=duplicate_count,
         no_result_count=no_result_count,
+        TICKET_RESULT_LABELS=TicketResult.LABELS,
         tickets=tickets_in_period,
     ))
 
@@ -2212,6 +2257,7 @@ def assets_export(db: Session = Depends(get_db)):
         ws.append([
             a.status or "", a.asset_type or "", a.device_code or "",
             (emp.name if emp else ""), (emp.department if emp else ""),
+            (emp.branch if emp else ""),
             (emp.email if emp else ""), (emp.phone if emp else ""),
             a.brand or "", a.model or "", a.serial_number or "",
             a.cpu or "", a.cpu_gen or "", a.ram or "",
@@ -2220,7 +2266,7 @@ def assets_export(db: Session = Depends(get_db)):
             _fmt_date(a.purchase_date), _fmt_date(a.warranty_expiry),
             a.remote_id or "", a.supplier or "",
         ])
-    widths = [10, 12, 18, 22, 14, 26, 16, 14, 22, 22, 24, 8, 8, 12, 14,
+    widths = [10, 12, 18, 22, 14, 14, 26, 16, 14, 22, 22, 24, 8, 8, 12, 14,
               22, 16, 8, 14, 16, 14, 36]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
@@ -2247,10 +2293,12 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
         .order_by(AssetHistory.created_at.desc())
         .all()
     )
+    active_branches = db.query(Branch).filter(Branch.enabled == True).order_by(Branch.name).all()
     return templates.TemplateResponse(
         "asset_detail.html",
         ctx(request, db, asset=asset, history=history,
-            employees=_employees_for_picker(db)),
+            employees=_employees_for_picker(db),
+            active_branches=active_branches),
     )
 
 
@@ -2410,10 +2458,10 @@ def asset_delete(asset_id: int, db: Session = Depends(get_db)):
 # --- Excel export ----------------------------------------------------------
 EXPORT_HEADERS = [
     "Status", "Asset Type", "Device Code", "Assigned User", "Department",
-    "Email", "Phone Number", "Brand", "Model", "Serial Number", "CPU", "Gen",
-    "RAM", "Storage Type", "Storage Capacity", "OS", "Antivirus Expiry",
-    "Antivirus Count", "Purchase Date", "Warranty Expiry", "Remote ID",
-    "Supplier",
+    "Branch", "Email", "Phone Number", "Brand", "Model", "Serial Number",
+    "CPU", "Gen", "RAM", "Storage Type", "Storage Capacity", "OS",
+    "Antivirus Expiry", "Antivirus Count", "Purchase Date", "Warranty Expiry",
+    "Remote ID", "Supplier",
 ]
 
 
@@ -2447,6 +2495,7 @@ def settings_page(
     )
     departments = db.query(Department).order_by(Department.name).all()
     branches = db.query(Branch).order_by(Branch.name).all()
+    active_branches = [b for b in branches if b.enabled]
     antiviruses = db.query(Antivirus).order_by(Antivirus.name).all()
     topics = (db.query(TicketTopic)
               .order_by(TicketTopic.is_active.desc(),
@@ -2511,6 +2560,7 @@ def settings_page(
             employees=employees,
             departments=departments,
             branches=branches,
+            active_branches=active_branches,
             antiviruses=antiviruses,
             topics=topics,
             ROLES=UserRole.ALL,
@@ -2845,6 +2895,8 @@ def options_branch_new(db: Session = Depends(get_db), name: str = Form(...)):
     n = name.strip()
     if not n:
         return flash(_OPTIONS_FLASH_URL, "ใส่ชื่อสาขาก่อน", "danger")
+    if db.query(func.count(Branch.id)).scalar() >= 3:
+        return flash(_OPTIONS_FLASH_URL, "เพิ่มสาขาได้สูงสุด 3 รายการ", "danger")
     if db.query(Branch).filter(func.lower(Branch.name) == n.lower()).first():
         return flash(_OPTIONS_FLASH_URL, f"มี '{n}' อยู่แล้ว", "danger")
     db.add(Branch(name=n))
@@ -2885,6 +2937,17 @@ def options_branch_delete(bid: int, db: Session = Depends(get_db)):
     db.delete(b)
     db.commit()
     return flash(_OPTIONS_FLASH_URL, f"ลบสาขา '{b.name}' แล้ว")
+
+
+@router.post("/options/branch/{bid}/toggle")
+def options_branch_toggle(bid: int, db: Session = Depends(get_db)):
+    b = db.get(Branch, bid)
+    if not b:
+        return flash(_OPTIONS_FLASH_URL, "ไม่พบสาขานี้", "danger")
+    b.enabled = not b.enabled
+    db.commit()
+    state = "เปิดใช้งาน" if b.enabled else "ปิดใช้งาน"
+    return flash(_OPTIONS_FLASH_URL, f"{state}สาขา '{b.name}' แล้ว")
 
 
 @router.post("/options/antivirus/new")

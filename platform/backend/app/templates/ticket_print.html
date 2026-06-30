@@ -154,13 +154,16 @@
       </div>
       <div class="field">
         <span class="lbl">สาขา:</span>
-        <span class="chk {% if (ticket.branch or '')|lower == 'fac.1' %}checked{% endif %}" style="display:inline-flex">
-          <span class="box"></span>Fac.1
-        </span>
-        &nbsp;
-        <span class="chk {% if (ticket.branch or '')|lower == 'fac.2' %}checked{% endif %}" style="display:inline-flex">
-          <span class="box"></span>Fac.2
-        </span>
+        {% if branches %}
+          {% for b in branches %}
+          <span class="chk {% if (ticket.branch or '')|lower == b.name|lower %}checked{% endif %}" style="display:inline-flex">
+            <span class="box"></span>{{ b.name }}
+          </span>
+          {% if not loop.last %}&nbsp;{% endif %}
+          {% endfor %}
+        {% else %}
+          <span>{{ ticket.branch or '-' }}</span>
+        {% endif %}
       </div>
       <div class="field">
         <span class="lbl">วันที่แจ้ง:</span>
@@ -235,14 +238,18 @@
     <div style="display:grid; grid-template-columns: 1fr auto; gap: 12px; align-items:start; margin-top:6px">
       <div>
         <div class="field"><strong>ผลของการแก้ไขปัญหา</strong></div>
-        <div class="checks" style="grid-template-columns: 1fr;">
-          <div class="chk {% if ticket.result == 'resolved' %}checked{% endif %}">
-            <span class="box"></span>1. ระบบสามารถกลับมาใช้งานได้
-          </div>
-          <div class="chk {% if ticket.result == 'breakdown' %}checked{% endif %}">
-            <span class="box"></span>2. Break Down
-          </div>
+        <div style="padding: 4px 0;">
+          {% if ticket.result %}
+            {{ TICKET_RESULT_LABELS.get(ticket.result, ticket.result) }}
+          {% else %}
+            -
+          {% endif %}
         </div>
+        {% if ticket.downtime_minutes is not none %}
+        <div style="padding: 2px 0; font-size: 0.9em; color: #555;">
+          เวลาหยุดทำงาน: {{ ticket.downtime_minutes }} นาที
+        </div>
+        {% endif %}
       </div>
       <div style="text-align:right; padding-top:4px">
         <div class="chk {% if ticket.status == 'done' %}checked{% endif %}" style="display:inline-flex">

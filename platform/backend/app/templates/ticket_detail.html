@@ -53,7 +53,7 @@
         <h3 class="card-title text-success"><i class="bi bi-check2-circle"></i> ผลการแก้ไข</h3>
         {% if ticket.resolution %}<p style="white-space:pre-wrap">{{ ticket.resolution }}</p>{% endif %}
         {% if ticket.result %}<p class="mb-1"><strong>ผล:</strong>
-          {% if ticket.result == 'resolved' %}ระบบกลับมาใช้งานได้{% else %}Break Down{% endif %}
+          {{ TICKET_RESULT_LABELS.get(ticket.result, ticket.result) }}
         </p>{% endif %}
         {% if ticket.verified_by %}<p class="mb-1"><strong>ผู้ตรวจสอบ:</strong> {{ ticket.verified_by }}</p>{% endif %}
         {% if ticket.root_cause %}<p class="mb-1"><strong>สาเหตุที่แท้จริง:</strong> {{ ticket.root_cause }}</p>{% endif %}
@@ -130,48 +130,62 @@
     <div class="card mb-3 border-success">
       <div class="card-body">
         <h3 class="card-title text-success">ปิดงาน / บันทึกผลการแก้ไข</h3>
-        <form method="post" action="/tickets/{{ ticket.id }}/resolve">
-          <div class="mb-2">
-            <label class="form-label">ได้ดำเนินการแก้ไข</label>
-            <textarea class="form-control" name="resolution" rows="3">{{ ticket.resolution or '' }}</textarea>
-          </div>
-          <div class="mb-2">
-            <label class="form-label">สาเหตุที่แท้จริง <small class="text-muted">(Root Cause)</small></label>
-            <textarea class="form-control" name="root_cause" rows="2">{{ ticket.root_cause or '' }}</textarea>
-          </div>
-          <div class="mb-2">
-            <label class="form-label">การป้องกันไม่ให้เกิดซ้ำ</label>
-            <textarea class="form-control" name="preventive_action" rows="2">{{ ticket.preventive_action or '' }}</textarea>
-          </div>
-          <div class="row g-2 mb-2">
-            <div class="col-sm-8">
-              <label class="form-label">อะไหล่ / วัสดุที่ใช้</label>
-              <input class="form-control" name="spare_parts" value="{{ ticket.spare_parts or '' }}" placeholder="เช่น HDD, RAM, สายLAN">
-            </div>
-            <div class="col-sm-4">
-              <label class="form-label">เวลาหยุดทำงาน (นาที)</label>
-              <input class="form-control" type="number" min="0" name="downtime_minutes" value="{{ ticket.downtime_minutes if ticket.downtime_minutes is not none else '' }}">
-            </div>
-          </div>
-          <div class="row g-2 mb-2">
+        <form method="post" action="/tickets/{{ ticket.id }}/resolve" id="resolveForm">
+          <div class="row g-2 mb-3">
             <div class="col-sm-6">
-              <label class="form-label">ผล</label>
-              <select class="form-select" name="result">
-                <option value="">-- เลือก --</option>
+              <label class="form-label fw-semibold">ผลการดำเนินการ <span class="text-danger">*</span></label>
+              <select class="form-select" name="result" id="resultSelect" required>
+                <option value="">-- เลือกผล --</option>
                 {% for r in TICKET_RESULTS %}
                 <option value="{{ r }}" {% if ticket.result==r %}selected{% endif %}>
-                  {% if r=='resolved' %}กลับมาใช้งานได้{% else %}Break Down{% endif %}
+                  {{ TICKET_RESULT_LABELS.get(r, r) }}
                 </option>
                 {% endfor %}
               </select>
             </div>
             <div class="col-sm-6">
-              <label class="form-label">ผู้ตรวจสอบ</label>
-              <input class="form-control" name="verified_by" value="{{ ticket.verified_by or '' }}">
+              <label class="form-label fw-semibold">ผู้ตรวจสอบ</label>
+              <input class="form-control" name="verified_by" value="{{ ticket.verified_by or current_user_name }}">
             </div>
+          </div>
+          <div class="mb-2">
+            <label class="form-label">สรุปการดำเนินการ</label>
+            <textarea class="form-control" name="resolution" rows="2">{{ ticket.resolution or '' }}</textarea>
+          </div>
+          <div id="iatfSection">
+            <div class="mb-2">
+              <label class="form-label">สาเหตุที่แท้จริง <small class="text-muted">(Root Cause)</small></label>
+              <textarea class="form-control" name="root_cause" rows="2">{{ ticket.root_cause or '' }}</textarea>
+            </div>
+            <div class="mb-2">
+              <label class="form-label">การป้องกันไม่ให้เกิดซ้ำ</label>
+              <textarea class="form-control" name="preventive_action" rows="2">{{ ticket.preventive_action or '' }}</textarea>
+            </div>
+            <div class="mb-3">
+              <label class="form-label">อะไหล่ / วัสดุที่ใช้</label>
+              <input class="form-control" name="spare_parts" value="{{ ticket.spare_parts or '' }}" placeholder="ระบุอะไหล่หรือวัสดุที่ใช้ (ถ้ามี)">
+            </div>
+          </div>
+          <div id="duplicateNote" class="alert alert-warning py-2 mb-3" style="display:none">
+            <i class="bi bi-info-circle"></i> งานซ้ำ — จะปิดงานโดยไม่บันทึกข้อมูล IATF และไม่คำนวณเวลาหยุดทำงาน
           </div>
           <button class="btn btn-success w-100"><i class="bi bi-check2-circle"></i> บันทึกผลและปิดงาน</button>
         </form>
+        <script>
+        (function(){
+          var sel = document.getElementById('resultSelect');
+          var iatf = document.getElementById('iatfSection');
+          var dupNote = document.getElementById('duplicateNote');
+          function toggle(){
+            var v = sel.value;
+            var isDup = v === 'duplicate';
+            iatf.style.display = isDup ? 'none' : '';
+            dupNote.style.display = isDup ? '' : 'none';
+          }
+          sel.addEventListener('change', toggle);
+          toggle();
+        })();
+        </script>
       </div>
     </div>
 

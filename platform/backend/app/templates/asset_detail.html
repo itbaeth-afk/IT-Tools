@@ -38,10 +38,8 @@
         {% if asset.employee %}
           <div class="kv">
             <div class="k">ชื่อ</div><div class="v fw-semibold">{{ asset.employee.name }}</div>
-            <div class="k">แผนก / สาขา</div><div class="v">
-              {{ asset.employee.department or '—' }}
-              {% if asset.employee.branch %} / {{ asset.employee.branch }}{% endif %}
-            </div>
+            <div class="k">แผนก</div><div class="v">{{ asset.employee.department or '—' }}</div>
+            <div class="k">สาขา</div><div class="v">{{ asset.employee.branch or '—' }}</div>
             <div class="k">อีเมล / โทร</div><div class="v">
               {{ asset.employee.email or '—' }}
               {% if asset.employee.phone %} · {{ asset.employee.phone }}{% endif %}
@@ -354,8 +352,7 @@
             <label class="form-label small">สาขา</label>
             <select class="form-select" name="branch" id="edit-emp-branch">
               <option value="">— ไม่ระบุ —</option>
-              <option value="Fac.1">Fac.1</option>
-              <option value="Fac.2">Fac.2</option>
+              {% for b in active_branches %}<option value="{{ b.name }}">{{ b.name }}</option>{% endfor %}
             </select>
           </div>
           <div class="col-12">
