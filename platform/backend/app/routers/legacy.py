@@ -188,13 +188,25 @@ def _get_options(db: Session) -> dict:
     depts = [d.name for d in db.query(Department).order_by(Department.name).all()]
     branches = [b.name for b in db.query(Branch).order_by(Branch.name).all()]
     avs = [a.name for a in db.query(Antivirus).order_by(Antivirus.name).all()]
-    # The collector autocompletes Email from values we've seen before; pull
-    # from Employee.email now that asset rows no longer carry user info.
     emails = [
         row[0] for row in
         db.query(Employee.email)
         .filter(Employee.email.isnot(None), Employee.email != "")
         .distinct()
+        .all()
+    ]
+    employees = [
+        {
+            "name": e.name,
+            "department": e.department or "",
+            "branch": e.branch or "",
+            "email": e.email or "",
+            "phone": e.phone or "",
+            "telegram_chat_id": e.telegram_chat_id or "",
+        }
+        for e in db.query(Employee)
+        .filter(Employee.is_active == True)
+        .order_by(Employee.name)
         .all()
     ]
     return {
@@ -203,6 +215,7 @@ def _get_options(db: Session) -> dict:
         "branches": branches,
         "antiviruses": avs,
         "emails": emails,
+        "employees": employees,
     }
 
 

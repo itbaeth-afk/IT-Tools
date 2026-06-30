@@ -9,9 +9,12 @@ Add-Type -AssemblyName Microsoft.VisualBasic
 
 # === Embedded resources (build.ps1 may replace these markers at compile time) ===
 $_ecb64 = '##CONFIG_B64##'
-$embeddedConfig = if ($_ecb64 -ne '##CONFIG_B64##') {
+# try/catch: invalid base64 chars in the marker cause FromBase64String to throw in
+# dev/unbuilt mode (desired — falls through to sibling config.json); succeeds in the
+# compiled .exe where build.ps1 has replaced the marker with real base64.
+$script:embeddedConfig = try {
     [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_ecb64))
-} else { '' }
+} catch { '' }
 
 
 # === Config management ======================================================
@@ -23,8 +26,8 @@ function Read-Config {
     # 1. Embedded at build time (build.ps1 replaces ##CONFIG## with the JSON
     #    body of client/config.json). This is the canonical source for a
     #    distributed .exe -- everything else is for dev convenience.
-    if ($embeddedConfig -and $embeddedConfig -ne '##CONFIG##') {
-        try { $base = $embeddedConfig | ConvertFrom-Json } catch {}
+    if ($script:embeddedConfig -and $script:embeddedConfig -ne '##CONFIG##') {
+        try { $base = $script:embeddedConfig | ConvertFrom-Json } catch {}
     }
     # 2. Sibling config.json -- used when the script is run directly (dev mode
     #    via launch.cmd) and the marker hasn't been replaced yet.
@@ -783,17 +786,20 @@ function Show-MainWindow {
     $form.Controls.Add($cbStock)
     $script:y += 26
 
-    # User Name
+    # User Name — dropdown of active employees; editable so new names can be typed
     $l = New-Object System.Windows.Forms.Label
     $l.Text = 'ชื่อผู้ใช้'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
     $form.Controls.Add($l)
-    $tbUser = New-Object System.Windows.Forms.TextBox
-    $tbUser.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $tbUser.Size = New-Object System.Drawing.Size($inputW, 22)
-    $tbUser.Text = if ($script:Existing -and $script:Existing.User) { [string]$script:Existing.User } else { $SysInfo.CurrentUser }
-    $form.Controls.Add($tbUser)
+    $cbUser = New-Object System.Windows.Forms.ComboBox
+    $cbUser.DropDownStyle = 'DropDown'
+    $cbUser.AutoCompleteMode = [System.Windows.Forms.AutoCompleteMode]::SuggestAppend
+    $cbUser.AutoCompleteSource = [System.Windows.Forms.AutoCompleteSource]::ListItems
+    $cbUser.Location = New-Object System.Drawing.Point($inputX, $script:y)
+    $cbUser.Size = New-Object System.Drawing.Size($inputW, 22)
+    $cbUser.Text = if ($script:Existing -and $script:Existing.User) { [string]$script:Existing.User } else { $SysInfo.CurrentUser }
+    $form.Controls.Add($cbUser)
     $script:y += $rowH
 
     # Department + Add
@@ -1042,7 +1048,7 @@ function Show-MainWindow {
         if ($cbStock.Checked) {
             $lines.Add('Mode: 📦 Stock (เก็บไว้ ไม่ผูกกับ user)')
         } else {
-            $u  = $tbUser.Text.Trim()
+            $u  = $cbUser.Text.Trim()
             $d  = if ($cbDept.SelectedItem)   { [string]$cbDept.SelectedItem }   else { '—' }
             $br = if ($cbBranch.SelectedItem) { [string]$cbBranch.SelectedItem } else { '—' }
             $em = $tbEmail.Text.Trim(); if (-not $em) { $em = '—' }
@@ -1056,8 +1062,30 @@ function Show-MainWindow {
         $tbPreview.Lines = $lines.ToArray()
     }
 
+    # When user picks an employee from the dropdown, auto-fill all their fields.
+    $cbUser.Add_SelectedIndexChanged({
+        $selectedName = $cbUser.Text
+        if (-not $selectedName -or -not $script:Options) { Update-Preview; return }
+        $emp = $null
+        if ($script:Options.PSObject.Properties['employees'] -and $script:Options.employees) {
+            $emp = $script:Options.employees | Where-Object { $_.name -eq $selectedName } | Select-Object -First 1
+        }
+        if ($emp) {
+            if ($emp.department -and $cbDept.Items.Contains([string]$emp.department)) {
+                $cbDept.SelectedItem = [string]$emp.department
+            }
+            if ($emp.branch -and $cbBranch.Items.Contains([string]$emp.branch)) {
+                $cbBranch.SelectedItem = [string]$emp.branch
+            }
+            if ($emp.email)            { $tbEmail.Text    = [string]$emp.email }
+            if ($emp.phone)            { $tbPhone.Text    = [string]$emp.phone }
+            if ($emp.telegram_chat_id) { $tbTelegram.Text = [string]$emp.telegram_chat_id }
+        }
+        Update-Preview
+    })
+
     # Wire preview updates to every input that contributes to the payload.
-    $tbUser.Add_TextChanged({ Update-Preview })
+    $cbUser.Add_TextChanged({ Update-Preview })
     $cbDept.Add_SelectedIndexChanged({ Update-Preview })
     $cbBranch.Add_SelectedIndexChanged({ Update-Preview })
     $tbEmail.Add_TextChanged({ Update-Preview })
@@ -1068,15 +1096,16 @@ function Show-MainWindow {
 
     # --- Populate dropdowns + update UI state based on config validity ---
     function Update-FormState {
+        $cbUser.Items.Clear()
         $cbDept.Items.Clear()
         $cbBranch.Items.Clear()
         $cbAV.Items.Clear()
         $tbEmail.AutoCompleteCustomSource.Clear()
 
-        # Server is the single source of truth -- defaults are seeded into
-        # the backend on first boot. If the server is unreachable the
-        # dropdowns are simply empty and Add/Del are disabled.
         if ($script:Options) {
+            if ($script:Options.PSObject.Properties['employees'] -and $script:Options.employees) {
+                foreach ($e in $script:Options.employees) { [void]$cbUser.Items.Add([string]$e.name) }
+            }
             foreach ($d in $script:Options.departments) { [void]$cbDept.Items.Add([string]$d) }
             if ($script:Options.PSObject.Properties['branches'] -and $script:Options.branches) {
                 foreach ($b in $script:Options.branches) { [void]$cbBranch.Items.Add([string]$b) }
@@ -1267,7 +1296,7 @@ function Show-MainWindow {
     $cbStock.Add_CheckedChanged({
         $userMode = -not $cbStock.Checked
         $serverReady = $userMode -and (Test-ConfigValid $script:Config) -and $script:Options
-        $tbUser.Enabled = $userMode
+        $cbUser.Enabled = $userMode
         $cbDept.Enabled = $userMode
         $btnAddDept.Enabled   = $serverReady
         $btnRemDept.Enabled   = $serverReady
@@ -1290,8 +1319,8 @@ function Show-MainWindow {
         }
         $stockMode = $cbStock.Checked
         if (-not $stockMode) {
-            if ([string]::IsNullOrWhiteSpace($tbUser.Text)) {
-                [System.Windows.Forms.MessageBox]::Show('กรุณากรอกชื่อผู้ใช้ (หรือเลือก "เก็บเป็นสต็อก")', 'ตรวจสอบข้อมูล', 'OK', 'Warning') | Out-Null; return
+            if ([string]::IsNullOrWhiteSpace($cbUser.Text)) {
+                [System.Windows.Forms.MessageBox]::Show('กรุณาเลือกหรือกรอกชื่อผู้ใช้ (หรือเลือก "เก็บเป็นสต็อก")', 'ตรวจสอบข้อมูล', 'OK', 'Warning') | Out-Null; return
             }
             if (-not $cbDept.SelectedItem) {
                 [System.Windows.Forms.MessageBox]::Show('กรุณาเลือกแผนก (หรือกดเพิ่มใหม่)', 'ตรวจสอบข้อมูล', 'OK', 'Warning') | Out-Null; return
@@ -1324,7 +1353,7 @@ function Show-MainWindow {
                 StockOnly         = $stockMode
             }
             if (-not $stockMode) {
-                $payload['User']           = $tbUser.Text.Trim()
+                $payload['User']           = $cbUser.Text.Trim()
                 $payload['Department']     = [string]$cbDept.SelectedItem
                 $payload['Branch']         = [string]$cbBranch.SelectedItem
                 $payload['Email']          = $tbEmail.Text.Trim()

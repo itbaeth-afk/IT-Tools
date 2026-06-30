@@ -53,8 +53,8 @@ git pull && docker compose restart app  # pull + restart
 | `platform/backend/app/telegram_bot.py` | Long-polling worker, `/start /new /status …`, outbox dispatcher |
 | `platform/backend/app/runtime_config.py` | DB-backed runtime settings (bot token, SMTP, app URL) |
 | `platform/backend/app/templates/` | Jinja templates — one `base.html` + per-feature pages |
-| `client/ITAssetSync.ps1` | Collector — Windows Forms WMI/CIM, posts to `/exec` |
-| `client/build.ps1` | ps2exe wrapper. Bakes `config.json` into the binary as base64 |
+| `client/ITAssetSync.ps1` | Collector — Windows Forms WMI/CIM, posts to `/exec`. User field is a dropdown backed by `getOptions.employees`; selecting an employee auto-fills dept/branch/email/phone/Telegram |
+| `client/build.ps1` | ps2exe wrapper. Bakes `config.json` + `settings.ico` into the binary as base64 |
 | `client/output/ITAssetSync.exe` | Built collector binary (gitignored) |
 | `server/AppsScript.gs` | Legacy Apps Script source (reference only, NOT embedded in .exe) |
 
@@ -106,6 +106,10 @@ The `backfill()` function in `_resolve_employee()` **overwrites** Employee
 fields when the collector supplies a non-empty value (collector is the
 source of truth for self-service user data). Empty values never blank
 out existing data.
+
+One employee can own **multiple assets** (one-to-many). Two machines
+submitting the same employee name/email are linked to the same Employee
+row — both appear under that employee in the dashboard.
 
 ## Notification model
 
@@ -171,10 +175,18 @@ the 4 category labels).
 - `Get-PackageProvider -Name NuGet` needs `Install-PackageProvider
   -Scope CurrentUser` first on fresh machines (admin not required).
 - `ps2exe` v1.0.18, installed via `Install-Module ps2exe -Scope
-  CurrentUser`. `build.ps1` handles this.
+  CurrentUser`. `build.ps1` handles this. The build machine may have an
+  older version (v0.5.0.34) already installed — if token still shows
+  empty at runtime, run `Install-Module ps2exe -Scope CurrentUser -Force
+  -AllowClobber` to upgrade.
 - Config is baked into the `.exe` as **base64** (not a here-string) to
   avoid ps2exe parse failures. The marker is `##CONFIG_B64##`; build.ps1
   base64-encodes `config.json` before injecting.
+- The decoded config is stored as **`$script:embeddedConfig`** (not bare
+  `$embeddedConfig`) so that `Read-Config` can see it across the
+  ps2exe-compiled scope boundary. Do not remove the `$script:` qualifier.
+- `build.ps1` embeds `settings.ico` (repo root) as the exe icon if the
+  file exists; uses hashtable splatting for `Invoke-PS2EXE` parameters.
 - `AppsScript.gs` is **not** embedded in the `.exe` — the here-string
   embedding caused ps2exe runtime parse errors and the variable was
   unused. The file exists as reference only.
@@ -213,11 +225,15 @@ chat_id, text)`. State across messages goes in `_chat_state[chat_id]`.
 body=…, link=…)`. Kinds live in `WebNotificationKind.ALL`.
 
 **Build collector .exe**: edit `client/config.json` with the correct
-`webAppUrl` and `token`, then:
+`webAppUrl` and `token`, then run from the repo root:
 ```powershell
 powershell -ExecutionPolicy Bypass -File client\build.ps1
 # output: client\output\ITAssetSync.exe
 ```
+`settings.ico` in the repo root is picked up automatically as the exe
+icon. The `API_TOKEN` in `.env` must match `config.json → token` or
+`getOptions` will return `{"ok": false, "error": "Unauthorized"}` and
+all dropdowns will be empty.
 
 ## Things to NOT do
 

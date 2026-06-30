@@ -59,17 +59,21 @@ Set-Content -Path $tempPs1 -Value $injected -Encoding UTF8
 
 try {
     Write-Host "Compiling to $outExe ..." -ForegroundColor Cyan
-    Invoke-PS2EXE `
-        -InputFile  $tempPs1 `
-        -OutputFile $outExe `
-        -NoConsole `
-        -Title       'IT Asset Sync' `
-        -Description 'Collects PC hardware info and syncs to the IT backend' `
-        -Company     'IT Department' `
-        -Product     'IT Asset Sync' `
-        -Version     $Version `
-        -RequireAdmin:$false `
-        -STA
+    $ps2exeParams = @{
+        InputFile    = $tempPs1
+        OutputFile   = $outExe
+        NoConsole    = $true
+        Title        = 'IT Asset Sync'
+        Description  = 'Collects PC hardware info and syncs to the IT backend'
+        Company      = 'IT Department'
+        Product      = 'IT Asset Sync'
+        Version      = $Version
+        RequireAdmin = $false
+        STA          = $true
+    }
+    $iconPath = Join-Path (Split-Path $scriptDir -Parent) 'settings.ico'
+    if (Test-Path $iconPath) { $ps2exeParams.icon = $iconPath }
+    Invoke-PS2EXE @ps2exeParams
 
     Write-Host "Build complete: $outExe" -ForegroundColor Green
 }
