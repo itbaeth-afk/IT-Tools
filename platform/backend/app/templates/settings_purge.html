@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}จัดการข้อมูลเก่า – {{ app_name }}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <h1><i class="bi bi-trash3"></i> จัดการข้อมูลเก่า</h1>
+  <div class="actions">
+    <a href="/settings" class="btn btn-outline-secondary btn-sm">
+      <i class="bi bi-arrow-left"></i> กลับตั้งค่า
+    </a>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-12 col-lg-7">
+
+    {# ── เงื่อนไขการลบ ── #}
+    <form method="get" action="/settings/data-purge" id="previewForm">
+      <div class="card mb-3">
+        <div class="card-body">
+          <h2 class="card-title h5"><i class="bi bi-funnel"></i> เลือกข้อมูลที่ต้องการลบ</h2>
+
+          <p class="text-muted small mb-3">
+            ระบบจะลบเฉพาะ <strong>ใบแจ้งซ่อมที่ปิดงานแล้ว (สถานะ: เสร็จแล้ว)</strong>
+            ตามเงื่อนไขที่เลือก ใบที่ยังเปิดอยู่จะไม่ถูกลบ
+          </p>
+
+          <div class="mb-3">
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="radio" name="mode" id="m-iatf"
+                     value="iatf" {% if mode == 'iatf' %}checked{% endif %}
+                     onchange="this.form.submit()">
+              <label class="form-check-label" for="m-iatf">
+                <strong>ตามมาตรฐาน IATF 16949</strong>
+                <span class="text-muted small d-block">
+                  ลบใบงานที่ปิดแล้วและสร้างก่อน
+                  <strong>{{ iatf_cutoff_date.strftime('%d/%m/%Y') }}</strong>
+                  (เก่ากว่า 3 ปี)
+                </span>
+              </label>
+            </div>
+            <div class="form-check">
+              <input class="form-check-input" type="radio" name="mode" id="m-custom"
+                     value="custom" {% if mode == 'custom' %}checked{% endif %}
+                     onchange="this.form.submit()">
+              <label class="form-check-label" for="m-custom">
+                <strong>กำหนดวันที่เอง</strong>
+                <span class="text-muted small d-block">ลบใบงานที่สร้างก่อนวันที่ที่ระบุ</span>
+              </label>
+            </div>
+          </div>
+
+          {% if mode == 'custom' %}
+          <div class="row g-2 align-items-end">
+            <div class="col-auto">
+              <label class="form-label mb-1 small">ลบใบงานที่สร้างก่อน</label>
+              <input type="date" class="form-control" name="before_date"
+                     value="{{ before_date }}"
+                     max="{{ iatf_cutoff_date.strftime('%Y-%m-%d') }}"
+                     onchange="this.form.submit()">
+            </div>
+          </div>
+          {% else %}
+          <input type="hidden" name="before_date" value="">
+          {% endif %}
+        </div>
+      </div>
+    </form>
+
+    {# ── Preview ── #}
+    {% if preview %}
+    <div class="card mb-3 {% if preview.ticket_count > 0 %}border-warning{% else %}border-success{% endif %}">
+      <div class="card-body">
+        <h2 class="card-title h5">
+          <i class="bi bi-eye"></i> ตัวอย่างผลการลบ
+        </h2>
+        {% if preview.ticket_count > 0 %}
+        <div class="row g-3 mb-3">
+          <div class="col-6">
+            <div class="text-center p-3 bg-warning bg-opacity-10 rounded">
+              <div class="fs-2 fw-bold text-warning">{{ preview.ticket_count }}</div>
+              <div class="small text-muted">ใบแจ้งซ่อมที่จะถูกลบ</div>
+            </div>
+          </div>
+          <div class="col-6">
+            <div class="text-center p-3 bg-secondary bg-opacity-10 rounded">
+              <div class="fs-2 fw-bold text-secondary">{{ preview.event_count }}</div>
+              <div class="small text-muted">รายการประวัติที่จะถูกลบ</div>
+            </div>
+          </div>
+        </div>
+        {% if preview.oldest %}
+        <p class="small text-muted mb-3">
+          <i class="bi bi-calendar3"></i>
+          ใบงานเก่าที่สุดในชุดนี้: <strong>{{ preview.oldest.strftime('%d/%m/%Y') }}</strong>
+        </p>
+        {% endif %}
+        <div class="alert alert-warning d-flex gap-2 mb-3">
+          <i class="bi bi-exclamation-triangle-fill mt-1 flex-shrink-0"></i>
+          <div>
+            <strong>การลบข้อมูลเป็นการถาวร</strong> — ไม่สามารถกู้คืนได้
+            แนะนำให้ Export PDF รายงานก่อนลบ
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-danger w-100" data-bs-toggle="modal" data-bs-target="#confirmModal">
+          <i class="bi bi-trash3-fill"></i> ลบข้อมูล {{ preview.ticket_count }} ใบงาน…
+        </button>
+        {% else %}
+        <div class="text-center py-3 text-success">
+          <i class="bi bi-check-circle fs-3"></i>
+          <p class="mb-0 mt-2">ไม่มีข้อมูลที่ตรงตามเงื่อนไข</p>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+    {% elif not preview and mode %}
+    <div class="card mb-3 text-center">
+      <div class="card-body text-muted py-4">
+        <i class="bi bi-arrow-up-circle fs-3"></i>
+        <p class="mt-2 mb-0">เลือกเงื่อนไขด้านบนเพื่อดูตัวอย่าง</p>
+      </div>
+    </div>
+    {% endif %}
+
+  </div>
+
+  {# ── คำแนะนำ ── #}
+  <div class="col-12 col-lg-5">
+    <div class="card">
+      <div class="card-body">
+        <h2 class="card-title h5"><i class="bi bi-info-circle"></i> แนวปฏิบัติ</h2>
+        <ul class="small text-muted ps-3 mb-0">
+          <li class="mb-2">
+            <strong>IATF 16949 กำหนดเก็บ 3 ปี</strong> — ระบบตั้งค่าไว้ให้อัตโนมัติ
+            ตัดข้อมูลก่อน {{ iatf_cutoff_date.strftime('%d/%m/%Y') }}
+          </li>
+          <li class="mb-2">
+            ควร <strong>Export PDF รายงาน</strong> สรุปปีที่จะลบไว้เก็บเอกสารก่อนทุกครั้ง
+          </li>
+          <li class="mb-2">
+            ลบได้เฉพาะ <strong>ใบที่ปิดงานแล้ว</strong>
+            — ใบที่ยังค้างอยู่จะไม่ถูกกระทบ
+          </li>
+          <li>
+            หากฐานข้อมูลใกล้เต็ม สามารถลบข้อมูลที่เก่ากว่า 3 ปีก่อนได้
+            โดยไม่ผิดมาตรฐาน
+          </li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+{# ── Modal ยืนยันรหัสผ่าน ── #}
+<div class="modal fade" id="confirmModal" tabindex="-1" aria-labelledby="confirmModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form method="post" action="/settings/data-purge">
+        <input type="hidden" name="mode" value="{{ mode }}">
+        <input type="hidden" name="before_date" value="{{ before_date }}">
+
+        <div class="modal-header border-danger">
+          <h5 class="modal-title text-danger" id="confirmModalLabel">
+            <i class="bi bi-shield-exclamation"></i> ยืนยันการลบข้อมูล
+          </h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <p class="mb-3">
+            คุณกำลังจะลบ
+            <strong class="text-danger">{{ preview.ticket_count if preview else 0 }} ใบงาน</strong>
+            และประวัติที่เกี่ยวข้องทั้งหมด — การกระทำนี้ <strong>ไม่สามารถย้อนกลับได้</strong>
+          </p>
+          <div class="mb-3">
+            <label for="confirmPassword" class="form-label fw-semibold">
+              <i class="bi bi-lock"></i> ยืนยันตัวตนด้วยรหัสผ่านของคุณ
+            </label>
+            <input type="password" class="form-control" id="confirmPassword"
+                   name="password" required autocomplete="current-password"
+                   placeholder="รหัสผ่านปัจจุบัน">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-danger">
+            <i class="bi bi-trash3-fill"></i> ยืนยันลบข้อมูล
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Clear password field when modal is dismissed
+document.getElementById('confirmModal').addEventListener('hidden.bs.modal', function () {
+  document.getElementById('confirmPassword').value = '';
+});
+// Focus password field when modal opens
+document.getElementById('confirmModal').addEventListener('shown.bs.modal', function () {
+  document.getElementById('confirmPassword').focus();
+});
+</script>
+{% endblock %}

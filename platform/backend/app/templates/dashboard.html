@@ -2,6 +2,11 @@
 {% block content %}
 <div class="page-header">
   <h1><i class="bi bi-speedometer2"></i> Dashboard</h1>
+  <div class="actions">
+    <a href="/reports/tickets" class="btn btn-outline-secondary btn-sm">
+      <i class="bi bi-bar-chart-line"></i> รายงานประจำเดือน
+    </a>
+  </div>
 </div>
 
 {% include "_first_run.html" %}
@@ -11,7 +16,7 @@
    Tier 2 (one-line muted): FYI — AV warn 30d / stale sync 60d
    Drop the chip icons; the border-left stripe + text already carries the
    semantic. Keeping 5 emoji-icons made "5 emergencies" out of 1-2 real ones. #}
-{% if urgent_count or overdue_count or av_expired_count %}
+{% if urgent_count or overdue_count or av_expired_count or missing_root_cause %}
 <div class="alert-strip">
   {% if urgent_count %}
   <a class="chip danger" href="/tickets?priority=urgent">
@@ -26,6 +31,11 @@
   {% if av_expired_count %}
   <a class="chip warn" href="/assets?av=expired">
     <span>Antivirus หมดอายุ <strong>{{ av_expired_count }}</strong></span>
+  </a>
+  {% endif %}
+  {% if missing_root_cause %}
+  <a class="chip warn" href="/reports/tickets">
+    <span>ขาด Root Cause <strong>{{ missing_root_cause }}</strong> ใบ</span>
   </a>
   {% endif %}
 </div>
@@ -84,6 +94,52 @@
       <div class="label">ปิดงานวันนี้</div>
       <div class="value">{{ resolved_today }}</div>
       <div class="delta">สัปดาห์นี้ {{ resolved_this_week }} ใบ</div>
+    </div>
+    </a>
+  </div>
+</div>
+
+{# === IATF monthly metrics ================================================= #}
+<div class="row g-3 mb-3">
+  <div class="col-12 col-sm-4">
+    <a href="/reports/tickets" class="text-decoration-none text-reset">
+    <div class="kpi" style="--kpi-index: 4">
+      <i class="bi bi-stopwatch icon" aria-hidden="true"></i>
+      <div class="label">MTTR เดือนนี้</div>
+      {% if mttr_this_month is not none %}
+        {% if mttr_this_month >= 60 %}
+          <div class="value" style="font-size:1.6rem">{{ mttr_this_month // 60 }}ชม.{{ mttr_this_month % 60 }}น.</div>
+        {% else %}
+          <div class="value">{{ mttr_this_month }}<small class="fs-6 fw-normal"> น.</small></div>
+        {% endif %}
+      {% else %}
+        <div class="value text-muted">—</div>
+      {% endif %}
+      <div class="delta">เฉลี่ยเวลาซ่อมต่อใบ</div>
+    </div>
+    </a>
+  </div>
+  <div class="col-12 col-sm-4">
+    <a href="/reports/tickets" class="text-decoration-none text-reset">
+    <div class="kpi {% if downtime_this_month > 0 %}warn{% endif %}" style="--kpi-index: 5">
+      <i class="bi bi-clock-history icon" aria-hidden="true"></i>
+      <div class="label">Downtime เดือนนี้</div>
+      {% if downtime_this_month >= 60 %}
+        <div class="value" style="font-size:1.6rem">{{ downtime_this_month // 60 }}ชม.{{ downtime_this_month % 60 }}น.</div>
+      {% else %}
+        <div class="value">{{ downtime_this_month }}<small class="fs-6 fw-normal"> น.</small></div>
+      {% endif %}
+      <div class="delta">รวมเวลาหยุดทำงาน</div>
+    </div>
+    </a>
+  </div>
+  <div class="col-12 col-sm-4">
+    <a href="/reports/tickets" class="text-decoration-none text-reset">
+    <div class="kpi {% if missing_root_cause %}warn{% else %}success{% endif %}" style="--kpi-index: 6">
+      <i class="bi bi-search icon" aria-hidden="true"></i>
+      <div class="label">ขาด Root Cause</div>
+      <div class="value {% if not missing_root_cause %}text-success{% endif %}">{{ missing_root_cause }}</div>
+      <div class="delta">ใบงานเดือนนี้ที่ยังไม่ระบุสาเหตุ</div>
     </div>
     </a>
   </div>

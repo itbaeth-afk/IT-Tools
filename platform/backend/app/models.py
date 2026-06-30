@@ -365,6 +365,10 @@ class Ticket(Base):
 
     # IT side of the form
     resolution = Column(Text)                            # ได้ดำเนินการแก้ไข
+    root_cause = Column(Text)                            # สาเหตุที่แท้จริง (IATF 10.2)
+    preventive_action = Column(Text)                     # การป้องกันไม่ให้เกิดซ้ำ (IATF 10.2)
+    spare_parts = Column(String(500))                    # อะไหล่/วัสดุที่ใช้
+    downtime_minutes = Column(Integer)                   # เวลาหยุดทำงาน (IATF 8.5.1.5)
     result = Column(String(20))                          # resolved / breakdown
     verified_by = Column(String(200))                    # ผู้ตรวจสอบ
 

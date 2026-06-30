@@ -1,0 +1,291 @@
+{% extends "base.html" %}
+{% block title %}รายงานสรุปใบแจ้งซ่อม – {{ app_name }}{% endblock %}
+{% block content %}
+<style>
+@media print {
+  .sidebar, .mobile-topbar, ._topbar, .no-print, .actions,
+  .page-header .actions, nav, .offcanvas { display: none !important; }
+  .content { margin: 0 !important; padding: 0 !important; }
+  .card { break-inside: avoid; border: 1px solid #dee2e6 !important; }
+  .table-responsive { overflow: visible !important; }
+  body { font-size: 12px; }
+  .print-header { display: block !important; }
+  a { color: inherit; text-decoration: none; }
+}
+.print-header { display: none; }
+</style>
+
+{# Print-only header #}
+<div class="print-header mb-3">
+  <h2 class="mb-0">รายงานสรุปใบแจ้งซ่อม IT</h2>
+  <p class="text-muted mb-0">ช่วงเวลา: <strong>{{ label_period }}</strong></p>
+  <hr>
+</div>
+
+<div class="page-header">
+  <h1><i class="bi bi-bar-chart-line"></i> รายงานสรุปใบแจ้งซ่อม</h1>
+  <div class="actions no-print d-flex gap-2 flex-wrap">
+    <button class="btn btn-outline-primary btn-sm" onclick="window.print()">
+      <i class="bi bi-file-earmark-pdf"></i> Export PDF
+    </button>
+  </div>
+</div>
+
+{# ── Filter bar ── #}
+<div class="card mb-4 no-print">
+  <div class="card-body py-2">
+    <form method="get" action="/reports/tickets" class="row g-2 align-items-end">
+      <div class="col-12">
+        <div class="d-flex gap-3 flex-wrap align-items-end">
+          {# Month/year mode #}
+          <div>
+            <label class="form-label mb-1 small text-muted">เดือน / ปี</label>
+            <div class="d-flex gap-1">
+              <select class="form-select form-select-sm" name="month" id="sel-month" style="width:auto">
+                {% for i in range(1, 13) %}
+                <option value="{{ i }}" {% if month and i == month %}selected{% endif %}>{{ months_th[i] }}</option>
+                {% endfor %}
+              </select>
+              <select class="form-select form-select-sm" name="year" id="sel-year" style="width:auto">
+                {% for y in range((year or (now_year - 2)) - 1, (year or now_year) + 3) %}
+                <option value="{{ y }}" {% if year and y == year %}selected{% endif %}>{{ y + 543 }}</option>
+                {% endfor %}
+              </select>
+              <button class="btn btn-sm btn-primary" id="btn-month">ดู</button>
+            </div>
+          </div>
+
+          <div class="text-muted small align-self-center">หรือ</div>
+
+          {# Date range mode #}
+          <div>
+            <label class="form-label mb-1 small text-muted">ช่วงวันที่</label>
+            <div class="d-flex gap-1 align-items-center">
+              <input type="date" class="form-control form-control-sm" name="date_from"
+                     id="inp-from" value="{{ date_from }}" style="width:auto">
+              <span class="small text-muted">ถึง</span>
+              <input type="date" class="form-control form-control-sm" name="date_to"
+                     id="inp-to" value="{{ date_to }}" style="width:auto">
+              <button class="btn btn-sm btn-outline-primary" id="btn-range">ดู</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<p class="text-muted mb-3">
+  <i class="bi bi-calendar3"></i> ช่วงเวลา: <strong>{{ label_period }}</strong>
+</p>
+
+{# ── Summary cards ── #}
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md-3">
+    <div class="card text-center h-100">
+      <div class="card-body">
+        <div class="fs-1 fw-bold text-primary">{{ total }}</div>
+        <div class="text-muted small">ใบแจ้งซ่อมทั้งหมด</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card text-center h-100">
+      <div class="card-body">
+        <div class="fs-1 fw-bold text-success">{{ done_count }}</div>
+        <div class="text-muted small">ปิดงานแล้ว</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card text-center h-100">
+      <div class="card-body">
+        {% if mttr_minutes is not none %}
+          {% if mttr_minutes >= 60 %}
+            <div class="fs-1 fw-bold text-info">{{ mttr_minutes // 60 }}ชม.{{ mttr_minutes % 60 }}น.</div>
+          {% else %}
+            <div class="fs-1 fw-bold text-info">{{ mttr_minutes }} น.</div>
+          {% endif %}
+        {% else %}
+          <div class="fs-1 fw-bold text-muted">—</div>
+        {% endif %}
+        <div class="text-muted small">MTTR (เฉลี่ยเวลาซ่อม)</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card text-center h-100">
+      <div class="card-body">
+        {% if total_downtime >= 60 %}
+          <div class="fs-1 fw-bold text-warning">{{ total_downtime // 60 }}ชม.{{ total_downtime % 60 }}น.</div>
+        {% else %}
+          <div class="fs-1 fw-bold text-warning">{{ total_downtime }} น.</div>
+        {% endif %}
+        <div class="text-muted small">รวม Downtime</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="row g-3 mb-4">
+  {# ── Top root causes ── #}
+  <div class="col-12 col-lg-6">
+    <div class="card h-100">
+      <div class="card-body">
+        <h2 class="card-title h5"><i class="bi bi-search"></i> สาเหตุที่พบบ่อย (Root Cause)</h2>
+        {% if top_causes %}
+        <table class="table table-sm table-hover mb-0">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>สาเหตุ</th>
+              <th class="text-end">จำนวน</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for cause, count in top_causes %}
+            <tr>
+              <td class="text-muted">{{ loop.index }}</td>
+              <td>{{ cause }}</td>
+              <td class="text-end"><span class="badge text-bg-secondary">{{ count }}</span></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="text-muted mb-0">ยังไม่มีข้อมูลสาเหตุในช่วงนี้</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  {# ── By category + result ── #}
+  <div class="col-12 col-lg-6">
+    <div class="card h-100">
+      <div class="card-body">
+        <h2 class="card-title h5"><i class="bi bi-pie-chart"></i> สรุปตามหมวดหมู่</h2>
+        <table class="table table-sm table-hover mb-3">
+          <thead><tr><th>หมวด</th><th class="text-end">จำนวน</th></tr></thead>
+          <tbody>
+            {% for cat, cnt in by_category.items() %}
+            {% if cnt > 0 %}
+            <tr>
+              <td>{{ cat }}</td>
+              <td class="text-end"><span class="badge text-bg-secondary">{{ cnt }}</span></td>
+            </tr>
+            {% endif %}
+            {% endfor %}
+          </tbody>
+        </table>
+
+        <h2 class="card-title h5 mt-3"><i class="bi bi-check2-circle"></i> ผลการแก้ไข (งานที่ปิดแล้ว)</h2>
+        <table class="table table-sm mb-0">
+          <tbody>
+            <tr>
+              <td><span class="badge text-bg-success">กลับมาใช้งานได้</span></td>
+              <td class="text-end fw-semibold">{{ resolved_count }}</td>
+            </tr>
+            <tr>
+              <td><span class="badge text-bg-danger">Break Down</span></td>
+              <td class="text-end fw-semibold">{{ breakdown_count }}</td>
+            </tr>
+            {% if no_result_count > 0 %}
+            <tr>
+              <td><span class="badge text-bg-secondary">ไม่ระบุ</span></td>
+              <td class="text-end fw-semibold">{{ no_result_count }}</td>
+            </tr>
+            {% endif %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+{# ── Ticket detail table ── #}
+<div class="card">
+  <div class="card-body">
+    <h2 class="card-title h5"><i class="bi bi-list-ul"></i> รายการใบแจ้งซ่อม</h2>
+    {% if tickets %}
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle mb-0">
+        <thead>
+          <tr>
+            <th>เลขที่</th>
+            <th>วันที่</th>
+            <th>ผู้แจ้ง / แผนก</th>
+            <th>อาการ</th>
+            <th>สาเหตุ</th>
+            <th>การป้องกัน</th>
+            <th>อะไหล่</th>
+            <th class="text-end">DT (น.)</th>
+            <th>สถานะ</th>
+            <th>ผล</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for t in tickets %}
+          <tr>
+            <td class="text-nowrap"><a href="/tickets/{{ t.id }}" class="no-print">{{ t.code }}</a><span class="d-none print-only">{{ t.code }}</span></td>
+            <td class="text-nowrap">{{ t.created_at.strftime('%d/%m/%y') if t.created_at else '—' }}</td>
+            <td>
+              <div class="text-nowrap">{{ t.reporter_name or '—' }}</div>
+              {% if t.department %}<small class="text-muted">{{ t.department }}</small>{% endif %}
+            </td>
+            <td style="max-width:180px">
+              <div class="text-truncate" title="{{ t.title }}">{{ t.title }}</div>
+            </td>
+            <td style="max-width:160px">
+              {% if t.root_cause %}
+                <span title="{{ t.root_cause }}">{{ t.root_cause[:50] }}{% if t.root_cause|length > 50 %}…{% endif %}</span>
+              {% else %}
+                <span class="text-danger small">ยังไม่ระบุ</span>
+              {% endif %}
+            </td>
+            <td style="max-width:140px">
+              {% if t.preventive_action %}
+                <span title="{{ t.preventive_action }}">{{ t.preventive_action[:40] }}{% if t.preventive_action|length > 40 %}…{% endif %}</span>
+              {% else %}—{% endif %}
+            </td>
+            <td>{{ t.spare_parts or '—' }}</td>
+            <td class="text-end">{{ t.downtime_minutes if t.downtime_minutes is not none else '—' }}</td>
+            <td class="text-nowrap">
+              <span class="badge bg-status-{{ t.status }}">{{ STATUS_LABELS.get(t.status, t.status) }}</span>
+            </td>
+            <td class="text-nowrap">
+              {% if t.result == 'resolved' %}<span class="badge text-bg-success">ใช้งานได้</span>
+              {% elif t.result == 'breakdown' %}<span class="badge text-bg-danger">Break Down</span>
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="text-muted mb-0">ไม่มีใบแจ้งซ่อมในช่วงเวลานี้</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// When user clicks month-mode button, clear date_from/date_to
+document.getElementById('btn-month').addEventListener('click', function(e) {
+  e.preventDefault();
+  const form = this.closest('form');
+  form.querySelector('#inp-from').value = '';
+  form.querySelector('#inp-to').value = '';
+  form.submit();
+});
+// When user clicks range-mode button, clear month/year
+document.getElementById('btn-range').addEventListener('click', function(e) {
+  e.preventDefault();
+  const form = this.closest('form');
+  form.querySelector('#sel-month').name = '';
+  form.querySelector('#sel-year').name = '';
+  form.submit();
+});
+</script>
+{% endblock %}

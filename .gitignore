@@ -35,6 +35,7 @@ desktop.ini
 # --- PS2EXE / PowerShell build artifacts ------------------------------------
 client/ITAssetSync.exe
 client/build/
+client/output/
 
 # --- Temp diagnostic dumps ---------------------------------------------------
 docs/_*.txt

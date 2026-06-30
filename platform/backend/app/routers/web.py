@@ -1009,6 +1009,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
     week_start = today_start - timedelta(days=today.weekday())
     stale_cutoff = datetime.utcnow() - timedelta(days=60)
     av_warn_cutoff = today + timedelta(days=30)
+    month_start = datetime(today.year, today.month, 1)
 
     # --- Ticket stats ---
     rows = db.query(Ticket.status, func.count(Ticket.id)).group_by(Ticket.status).all()
@@ -1163,6 +1164,28 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
                 "pct": int(round(n_done / len(tasks) * 100)),
             }
 
+    # --- IATF metrics (current month) ---
+    done_this_month = db.query(Ticket).filter(
+        Ticket.created_at >= month_start,
+        Ticket.status == TicketStatus.DONE,
+    ).all()
+    repaired_this_month = [t for t in done_this_month if t.resolved_at and t.created_at]
+    mttr_this_month = None
+    if repaired_this_month:
+        total_mins = sum(
+            (t.resolved_at - t.created_at).total_seconds() / 60
+            for t in repaired_this_month
+        )
+        mttr_this_month = round(total_mins / len(repaired_this_month))
+    downtime_this_month = sum(
+        t.downtime_minutes for t in done_this_month if t.downtime_minutes
+    )
+    missing_root_cause = db.query(func.count(Ticket.id)).filter(
+        Ticket.created_at >= month_start,
+        Ticket.status == TicketStatus.DONE,
+        Ticket.root_cause.is_(None),
+    ).scalar() or 0
+
     chart_data = {
         "trend": {
             "30d": _trend_daily(db, 30),
@@ -1207,6 +1230,9 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             today=today,
             chart_data=chart_data,
             onboarding=onboarding,
+            mttr_this_month=mttr_this_month,
+            downtime_this_month=downtime_this_month,
+            missing_root_cause=missing_root_cause,
         ),
     )
 
@@ -1696,11 +1722,17 @@ def ticket_resolve(
     ticket_id: int, request: Request, db: Session = Depends(get_db),
     resolution: str = Form(""), result: str = Form(""),
     verified_by: str = Form(""),
+    root_cause: str = Form(""), preventive_action: str = Form(""),
+    spare_parts: str = Form(""), downtime_minutes: str = Form(""),
 ):
     ticket = db.get(Ticket, ticket_id)
     if not ticket:
         return flash(f"/tickets/{ticket_id}", "ไม่พบใบงาน", "danger")
     ticket.resolution = resolution.strip() or None
+    ticket.root_cause = root_cause.strip() or None
+    ticket.preventive_action = preventive_action.strip() or None
+    ticket.spare_parts = spare_parts.strip() or None
+    ticket.downtime_minutes = int(downtime_minutes) if downtime_minutes.strip().isdigit() else None
     ticket.result = result if result in TicketResult.ALL else None
     ticket.verified_by = verified_by.strip() or None
     # Both successful resolution and break-down now collapse into DONE; the
@@ -1711,6 +1743,223 @@ def ticket_resolve(
                              note=resolution.strip() or None)
     db.commit()
     return flash(f"/tickets/{ticket_id}", "บันทึกผลการแก้ไขแล้ว")
+
+
+# --- reports ---------------------------------------------------------------
+def _report_period(
+    date_from: str | None, date_to: str | None,
+    month: int | None, year: int | None, today: date,
+) -> tuple[datetime, datetime, str, int | None, int | None]:
+    """Return (period_start, period_end, label, month, year)."""
+    months_th = ["", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม",
+                 "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม",
+                 "พฤศจิกายน", "ธันวาคม"]
+    if date_from or date_to:
+        ps = datetime.fromisoformat(date_from) if date_from else datetime(today.year, 1, 1)
+        pe_d = date.fromisoformat(date_to) if date_to else today
+        pe = datetime(pe_d.year, pe_d.month, pe_d.day) + timedelta(days=1)
+        label = f"{date_from or '—'} ถึง {date_to or str(today)}"
+        return ps, pe, label, None, None
+    m = month or today.month
+    y = year or today.year
+    ps = datetime(y, m, 1)
+    pe = datetime(y + 1, 1, 1) if m == 12 else datetime(y, m + 1, 1)
+    return ps, pe, f"{months_th[m]} {y + 543}", m, y
+
+
+@router.get("/reports/tickets", response_class=HTMLResponse)
+def report_tickets(
+    request: Request, db: Session = Depends(get_db),
+    date_from: str | None = None, date_to: str | None = None,
+    month: int | None = None, year: int | None = None,
+):
+    today = date.today()
+    months_th = ["", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม",
+                 "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม",
+                 "พฤศจิกายน", "ธันวาคม"]
+    period_start, period_end, label_period, month, year = _report_period(
+        date_from, date_to, month, year, today
+    )
+
+    def _period_filter(q):
+        return q.filter(Ticket.created_at >= period_start,
+                        Ticket.created_at < period_end)
+
+    # ── SQL aggregations (no Python loops) ──────────────────────────────────
+    total = _period_filter(db.query(func.count(Ticket.id))).scalar() or 0
+
+    done_count = _period_filter(
+        db.query(func.count(Ticket.id))
+    ).filter(Ticket.status == TicketStatus.DONE).scalar() or 0
+
+    # MTTR via PostgreSQL EXTRACT(EPOCH FROM interval) — returns seconds
+    mttr_seconds = _period_filter(
+        db.query(func.avg(
+            func.extract("epoch", Ticket.resolved_at - Ticket.created_at)
+        ))
+    ).filter(
+        Ticket.status == TicketStatus.DONE,
+        Ticket.resolved_at.isnot(None),
+    ).scalar()
+    mttr_minutes = round(mttr_seconds / 60) if mttr_seconds else None
+
+    total_downtime = _period_filter(
+        db.query(func.coalesce(func.sum(Ticket.downtime_minutes), 0))
+    ).scalar() or 0
+
+    # Top root causes — GROUP BY in SQL
+    top_causes = _period_filter(
+        db.query(Ticket.root_cause, func.count(Ticket.id).label("cnt"))
+    ).filter(
+        Ticket.root_cause.isnot(None),
+        Ticket.root_cause != "",
+    ).group_by(Ticket.root_cause).order_by(func.count(Ticket.id).desc()).limit(10).all()
+
+    # By category
+    cat_rows = _period_filter(
+        db.query(Ticket.category, func.count(Ticket.id))
+    ).group_by(Ticket.category).all()
+    cat_labels = {
+        TicketCategory.NETWORK: "อินเทอร์เน็ต / เครือข่าย",
+        TicketCategory.HARDWARE: "ฮาร์ดแวร์",
+        TicketCategory.SOFTWARE: "ซอฟต์แวร์",
+        TicketCategory.OTHER: "อื่น ๆ",
+    }
+    by_category: dict[str, int] = {v: 0 for v in cat_labels.values()}
+    for cat, cnt in cat_rows:
+        label = cat_labels.get(cat, "อื่น ๆ")
+        by_category[label] = by_category.get(label, 0) + int(cnt)
+
+    # By result (done only)
+    result_rows = _period_filter(
+        db.query(Ticket.result, func.count(Ticket.id))
+    ).filter(Ticket.status == TicketStatus.DONE).group_by(Ticket.result).all()
+    result_map = {r: int(n) for r, n in result_rows}
+    resolved_count = result_map.get(TicketResult.RESOLVED, 0)
+    breakdown_count = result_map.get("breakdown", 0)
+    no_result_count = done_count - resolved_count - breakdown_count
+
+    # ── Detail table: lightweight query, no relationship loading ─────────────
+    tickets_in_period = _period_filter(
+        db.query(Ticket)
+    ).order_by(Ticket.created_at.asc()).all()
+
+    return templates.TemplateResponse("report_tickets.html", ctx(request, db,
+        month=month, year=year,
+        now_year=today.year,
+        date_from=date_from or "",
+        date_to=date_to or "",
+        label_period=label_period,
+        months_th=months_th,
+        total=total,
+        done_count=done_count,
+        open_count=total - done_count,
+        mttr_minutes=mttr_minutes,
+        total_downtime=int(total_downtime),
+        top_causes=top_causes,
+        by_category=by_category,
+        resolved_count=resolved_count,
+        breakdown_count=breakdown_count,
+        no_result_count=no_result_count,
+        tickets=tickets_in_period,
+    ))
+
+
+# --- data purge (supervisor only) ------------------------------------------
+_PURGE_MONTHS_TH = ["", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม",
+                    "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม",
+                    "พฤศจิกายน", "ธันวาคม"]
+
+
+def _purge_cutoff(mode: str, before_date: str | None) -> datetime | None:
+    today = date.today()
+    if mode == "iatf":
+        return datetime(today.year - 3, today.month, today.day)
+    if mode == "custom" and before_date:
+        try:
+            d = date.fromisoformat(before_date)
+            return datetime(d.year, d.month, d.day)
+        except ValueError:
+            return None
+    return None
+
+
+def _purge_preview(db: Session, cutoff: datetime) -> dict:
+    ticket_count = (
+        db.query(func.count(Ticket.id))
+        .filter(Ticket.created_at < cutoff, Ticket.status == TicketStatus.DONE)
+        .scalar() or 0
+    )
+    event_count = (
+        db.query(func.count(TicketEvent.id))
+        .join(Ticket, TicketEvent.ticket_id == Ticket.id)
+        .filter(Ticket.created_at < cutoff, Ticket.status == TicketStatus.DONE)
+        .scalar() or 0
+    )
+    oldest = (
+        db.query(func.min(Ticket.created_at))
+        .filter(Ticket.created_at < cutoff, Ticket.status == TicketStatus.DONE)
+        .scalar()
+    )
+    return {"ticket_count": ticket_count, "event_count": event_count, "oldest": oldest}
+
+
+@router.get("/settings/data-purge", response_class=HTMLResponse)
+def data_purge_page(
+    request: Request, db: Session = Depends(get_db),
+    mode: str = "iatf", before_date: str | None = None,
+):
+    require_supervisor(request, db)
+    today = date.today()
+    iatf_cutoff_date = date(today.year - 3, today.month, today.day)
+    cutoff = _purge_cutoff(mode, before_date)
+    preview = _purge_preview(db, cutoff) if cutoff else None
+    return templates.TemplateResponse("settings_purge.html", ctx(request, db,
+        mode=mode,
+        before_date=before_date or "",
+        iatf_cutoff_date=iatf_cutoff_date,
+        cutoff=cutoff,
+        preview=preview,
+    ))
+
+
+@router.post("/settings/data-purge")
+def data_purge_execute(
+    request: Request, db: Session = Depends(get_db),
+    mode: str = Form("iatf"),
+    before_date: str = Form(""),
+    password: str = Form(""),
+):
+    me = require_supervisor(request, db)
+    if not verify_password(password, me.password_hash):
+        return flash("/settings/data-purge", "รหัสผ่านไม่ถูกต้อง", "danger")
+
+    cutoff = _purge_cutoff(mode, before_date or None)
+    if not cutoff:
+        return flash("/settings/data-purge", "กรุณาระบุเงื่อนไขการลบ", "danger")
+
+    ticket_ids = [
+        row[0] for row in db.query(Ticket.id).filter(
+            Ticket.created_at < cutoff,
+            Ticket.status == TicketStatus.DONE,
+        ).all()
+    ]
+    if not ticket_ids:
+        return flash("/settings/data-purge", "ไม่มีข้อมูลที่ตรงตามเงื่อนไข", "warning")
+
+    # Bulk delete: events first (FK), then tickets
+    db.query(TicketEvent).filter(TicketEvent.ticket_id.in_(ticket_ids)).delete(
+        synchronize_session=False
+    )
+    deleted = db.query(Ticket).filter(Ticket.id.in_(ticket_ids)).delete(
+        synchronize_session=False
+    )
+    db.commit()
+    return flash(
+        "/settings/data-purge",
+        f"ลบข้อมูลเรียบร้อยแล้ว {deleted} ใบงาน",
+        "success",
+    )
 
 
 # --- assets ----------------------------------------------------------------

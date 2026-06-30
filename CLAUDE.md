@@ -225,6 +225,62 @@ the 4 category labels).
   (persisted to `%LOCALAPPDATA%\ITAssetSync\server.json`); the token
   stays from the baked config.
 
+## IATF 16949 repair-ticket fields
+
+Added to `Ticket` model (and DB) for audit compliance:
+
+| Column | Type | Purpose |
+|---|---|---|
+| `root_cause` | Text | สาเหตุที่แท้จริง (clause 10.2) |
+| `preventive_action` | Text | การป้องกันไม่ให้เกิดซ้ำ (clause 10.2) |
+| `spare_parts` | VARCHAR(500) | อะไหล่ / วัสดุที่ใช้ |
+| `downtime_minutes` | Integer | เวลาหยุดทำงาน นาที (clause 8.5.1.5) |
+
+These fields are filled in the **"ปิดงาน / บันทึกผลการแก้ไข"** card on
+`ticket_detail.html`, saved by `ticket_resolve()` in `web.py`.
+
+DB migration (run once on each environment):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE tickets
+  ADD COLUMN IF NOT EXISTS root_cause TEXT,
+  ADD COLUMN IF NOT EXISTS preventive_action TEXT,
+  ADD COLUMN IF NOT EXISTS spare_parts VARCHAR(500),
+  ADD COLUMN IF NOT EXISTS downtime_minutes INTEGER;
+"
+```
+
+## Report page (`/reports/tickets`)
+
+Monthly (or date-range) summary for IATF audits. Key design notes:
+
+- **All aggregations run as SQL** (`func.avg`, `func.sum`, `GROUP BY`) — do
+  NOT revert to loading all ORM objects into Python and looping.
+  The helper `_report_period()` computes `(period_start, period_end, label,
+  month, year)` from either month/year or date_from/date_to params.
+- **MTTR** is computed with `func.extract("epoch", resolved_at - created_at)`
+  (PostgreSQL interval arithmetic) — returns seconds, divide by 60.
+- **PDF export** is browser `window.print()` with a `@media print` CSS block
+  in `report_tickets.html` that hides sidebar / navbar / filter bar.
+- Dashboard (`/`) also shows MTTR, Downtime, and missing-Root-Cause count for
+  the current month; these three values are computed in `dashboard()`.
+
+## Data purge (`/settings/data-purge`)
+
+Supervisor-only page for removing old closed tickets. Key design notes:
+
+- Access guard: `require_supervisor(request, db)` at the top of both GET and
+  POST handlers — raises HTTP 403 for non-supervisors.
+- Deletion requires **password re-entry** (`verify_password(pw, me.password_hash)`).
+- Two modes: `iatf` (auto-cutoff = today − 3 years) and `custom` (before_date).
+- Helper `_purge_cutoff(mode, before_date)` → `datetime | None`.
+- Helper `_purge_preview(db, cutoff)` → `{ticket_count, event_count, oldest}` —
+  used for the preview card on the GET page.
+- Bulk DELETE order: `TicketEvent` first (FK), then `Ticket`.
+  Uses `.delete(synchronize_session=False)` — do NOT use ORM cascade here,
+  it would load every object into memory.
+- Only `status == DONE` tickets are eligible; open tickets are never deleted.
+
 ## Common tasks
 
 **Add a route**: drop a function in `routers/web.py` (or `legacy.py` /

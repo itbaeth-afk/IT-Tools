@@ -55,7 +55,11 @@
         {% if ticket.result %}<p class="mb-1"><strong>ผล:</strong>
           {% if ticket.result == 'resolved' %}ระบบกลับมาใช้งานได้{% else %}Break Down{% endif %}
         </p>{% endif %}
-        {% if ticket.verified_by %}<p class="mb-0"><strong>ผู้ตรวจสอบ:</strong> {{ ticket.verified_by }}</p>{% endif %}
+        {% if ticket.verified_by %}<p class="mb-1"><strong>ผู้ตรวจสอบ:</strong> {{ ticket.verified_by }}</p>{% endif %}
+        {% if ticket.root_cause %}<p class="mb-1"><strong>สาเหตุที่แท้จริง:</strong> {{ ticket.root_cause }}</p>{% endif %}
+        {% if ticket.preventive_action %}<p class="mb-1"><strong>การป้องกัน:</strong> {{ ticket.preventive_action }}</p>{% endif %}
+        {% if ticket.spare_parts %}<p class="mb-1"><strong>อะไหล่ที่ใช้:</strong> {{ ticket.spare_parts }}</p>{% endif %}
+        {% if ticket.downtime_minutes is not none %}<p class="mb-0"><strong>เวลาหยุดทำงาน:</strong> {{ ticket.downtime_minutes }} นาที</p>{% endif %}
       </div>
     </div>
     {% endif %}
@@ -130,6 +134,24 @@
           <div class="mb-2">
             <label class="form-label">ได้ดำเนินการแก้ไข</label>
             <textarea class="form-control" name="resolution" rows="3">{{ ticket.resolution or '' }}</textarea>
+          </div>
+          <div class="mb-2">
+            <label class="form-label">สาเหตุที่แท้จริง <small class="text-muted">(Root Cause)</small></label>
+            <textarea class="form-control" name="root_cause" rows="2">{{ ticket.root_cause or '' }}</textarea>
+          </div>
+          <div class="mb-2">
+            <label class="form-label">การป้องกันไม่ให้เกิดซ้ำ</label>
+            <textarea class="form-control" name="preventive_action" rows="2">{{ ticket.preventive_action or '' }}</textarea>
+          </div>
+          <div class="row g-2 mb-2">
+            <div class="col-sm-8">
+              <label class="form-label">อะไหล่ / วัสดุที่ใช้</label>
+              <input class="form-control" name="spare_parts" value="{{ ticket.spare_parts or '' }}" placeholder="เช่น HDD, RAM, สายLAN">
+            </div>
+            <div class="col-sm-4">
+              <label class="form-label">เวลาหยุดทำงาน (นาที)</label>
+              <input class="form-control" type="number" min="0" name="downtime_minutes" value="{{ ticket.downtime_minutes if ticket.downtime_minutes is not none else '' }}">
+            </div>
           </div>
           <div class="row g-2 mb-2">
             <div class="col-sm-6">
