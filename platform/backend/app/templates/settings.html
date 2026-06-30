@@ -2,13 +2,6 @@
 {% block content %}
 <div class="page-header">
   <h1><i class="bi bi-gear"></i> ตั้งค่า</h1>
-  {% if is_supervisor %}
-  <div class="actions">
-    <a href="/settings/data-purge" class="btn btn-outline-danger btn-sm">
-      <i class="bi bi-trash3"></i> จัดการข้อมูลเก่า
-    </a>
-  </div>
-  {% endif %}
 </div>
 
 <ul class="nav nav-tabs mb-3 flex-wrap" role="tablist">
@@ -44,6 +37,14 @@
       <i class="bi bi-sliders"></i> ระบบ
     </button>
   </li>
+  {% if is_supervisor %}
+  <li class="nav-item">
+    <button class="nav-link {% if active_tab=='purge' %}active{% endif %} text-danger"
+            data-bs-toggle="tab" data-bs-target="#tab-purge" type="button">
+      <i class="bi bi-trash3"></i> จัดการข้อมูลเก่า
+    </button>
+  </li>
+  {% endif %}
 </ul>
 
 <div class="tab-content">
@@ -773,7 +774,147 @@
     </div>
 
   </div>{# /tab-system #}
-</div>
+
+  {# ===== 7. จัดการข้อมูลเก่า (supervisor only) ===== #}
+  {% if is_supervisor %}
+  <div class="tab-pane fade {% if active_tab=='purge' %}show active{% endif %}" id="tab-purge" role="tabpanel">
+    <div class="row g-3">
+      <div class="col-12 col-lg-7">
+
+        {# ── การลบอัตโนมัติ ── #}
+        <div class="card mb-3">
+          <div class="card-body">
+            <h2 class="card-title h5"><i class="bi bi-clock-history"></i> ลบอัตโนมัติทุกวัน (IATF 16949)</h2>
+            <p class="text-muted small mb-3">
+              เมื่อเปิด ระบบจะลบใบแจ้งซ่อมที่ <strong>ปิดงานแล้ว</strong> และสร้างมานานกว่า
+              <strong>3 ปี</strong> โดยอัตโนมัติวันละครั้ง (ทำงานพร้อมกับระบบตรวจสอบประกัน)<br>
+              <span class="text-muted">IATF 16949:2016 Cl.7.5.3.2 — บันทึกซ่อมบำรุง IT: เก็บขั้นต่ำ 3 ปี</span>
+            </p>
+            <form method="post" action="/settings/auto-purge" class="d-flex align-items-center gap-3">
+              <div class="form-check form-switch mb-0">
+                <input class="form-check-input" type="checkbox" role="switch"
+                       id="autoPurgeSwitch" name="enabled" value="1"
+                       {% if auto_purge_enabled %}checked{% endif %}
+                       onchange="this.form.submit()">
+                <label class="form-check-label" for="autoPurgeSwitch">
+                  {% if auto_purge_enabled %}<span class="text-success">เปิดใช้งาน</span>{% else %}<span class="text-muted">ปิดอยู่</span>{% endif %}
+                </label>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        {# ── ลบด้วยตนเอง ── #}
+        <div class="card mb-3">
+          <div class="card-body">
+            <h2 class="card-title h5"><i class="bi bi-funnel"></i> ลบด้วยตนเอง</h2>
+
+            <form method="get" action="/settings" id="purgePreviewForm" class="mb-3">
+              <input type="hidden" name="tab" value="purge">
+              <div class="mb-3">
+                <div class="form-check mb-2">
+                  <input class="form-check-input" type="radio" name="purge_mode" id="pm-iatf"
+                         value="iatf" {% if purge_mode != 'custom' %}checked{% endif %}
+                         onchange="document.getElementById('customOpts').classList.add('d-none'); this.form.submit()">
+                  <label class="form-check-label" for="pm-iatf">
+                    <strong>ตามมาตรฐาน IATF (เก่ากว่า 3 ปี)</strong>
+                    <span class="text-muted small d-block">ลบใบที่ปิดแล้วและสร้างก่อน {{ purge_iatf_cutoff.strftime('%d/%m/%Y') if purge_iatf_cutoff }}</span>
+                  </label>
+                </div>
+                <div class="form-check">
+                  <input class="form-check-input" type="radio" name="purge_mode" id="pm-custom"
+                         value="custom" {% if purge_mode == 'custom' %}checked{% endif %}
+                         onchange="document.getElementById('customOpts').classList.remove('d-none')">
+                  <label class="form-check-label" for="pm-custom">
+                    <strong>กำหนดวันที่เอง</strong>
+                  </label>
+                </div>
+              </div>
+
+              <div id="customOpts" class="{% if purge_mode != 'custom' %}d-none{% endif %} border rounded p-3 mb-3">
+                <div class="row g-2 mb-3">
+                  <div class="col-auto">
+                    <label class="form-label mb-1 small fw-semibold">ลบใบงานที่สร้างก่อน</label>
+                    <input type="date" class="form-control form-control-sm" name="purge_before"
+                           value="{{ purge_before }}" max="{{ purge_iatf_cutoff.strftime('%Y-%m-%d') if purge_iatf_cutoff }}">
+                  </div>
+                </div>
+                <div class="mb-2">
+                  <label class="form-label mb-1 small fw-semibold">กรองตามหมวดหมู่ <span class="text-muted">(ไม่เลือก = ทุกหมวด)</span></label>
+                  <div class="d-flex flex-wrap gap-3">
+                    <div class="form-check">
+                      <input class="form-check-input" type="checkbox" name="purge_cat" value="network" id="pc-net"
+                             {% if 'network' in (purge_cats or []) %}checked{% endif %}>
+                      <label class="form-check-label" for="pc-net">อินเทอร์เน็ต / เครือข่าย</label>
+                    </div>
+                    <div class="form-check">
+                      <input class="form-check-input" type="checkbox" name="purge_cat" value="hardware" id="pc-hw"
+                             {% if 'hardware' in (purge_cats or []) %}checked{% endif %}>
+                      <label class="form-check-label" for="pc-hw">ฮาร์ดแวร์</label>
+                    </div>
+                    <div class="form-check">
+                      <input class="form-check-input" type="checkbox" name="purge_cat" value="software" id="pc-sw"
+                             {% if 'software' in (purge_cats or []) %}checked{% endif %}>
+                      <label class="form-check-label" for="pc-sw">ซอฟต์แวร์</label>
+                    </div>
+                    <div class="form-check">
+                      <input class="form-check-input" type="checkbox" name="purge_cat" value="other" id="pc-oth"
+                             {% if 'other' in (purge_cats or []) %}checked{% endif %}>
+                      <label class="form-check-label" for="pc-oth">อื่น ๆ</label>
+                    </div>
+                  </div>
+                </div>
+                <button type="submit" class="btn btn-sm btn-outline-secondary">
+                  <i class="bi bi-eye"></i> ดูตัวอย่าง
+                </button>
+              </div>
+            </form>
+
+            {# Preview result #}
+            {% if purge_preview %}
+              {% if purge_preview.ticket_count > 0 %}
+              <div class="alert alert-warning d-flex gap-2 mb-3">
+                <i class="bi bi-exclamation-triangle-fill mt-1 flex-shrink-0"></i>
+                <div>
+                  พบ <strong>{{ purge_preview.ticket_count }} ใบงาน</strong>
+                  และประวัติ <strong>{{ purge_preview.event_count }} รายการ</strong> ที่จะถูกลบ
+                  {% if purge_preview.oldest %}
+                    — เก่าสุด {{ purge_preview.oldest.strftime('%d/%m/%Y') }}
+                  {% endif %}
+                </div>
+              </div>
+              <button type="button" class="btn btn-danger w-100" data-bs-toggle="modal" data-bs-target="#purgeConfirmModal">
+                <i class="bi bi-trash3-fill"></i> ลบข้อมูล {{ purge_preview.ticket_count }} ใบงาน…
+              </button>
+              {% else %}
+              <div class="alert alert-success mb-0">
+                <i class="bi bi-check-circle"></i> ไม่มีข้อมูลที่ตรงตามเงื่อนไข
+              </div>
+              {% endif %}
+            {% endif %}
+          </div>
+        </div>
+      </div>
+
+      <div class="col-12 col-lg-5">
+        <div class="card">
+          <div class="card-body">
+            <h2 class="card-title h5"><i class="bi bi-info-circle"></i> แนวปฏิบัติ</h2>
+            <ul class="small text-muted ps-3 mb-0">
+              <li class="mb-2"><strong>IATF 16949</strong> กำหนดเก็บบันทึกซ่อมบำรุง IT <strong>อย่างน้อย 3 ปี</strong></li>
+              <li class="mb-2">ลบได้เฉพาะ <strong>ใบที่ปิดงานแล้ว</strong> — ใบที่ค้างอยู่จะไม่ถูกกระทบ</li>
+              <li class="mb-2">ใบงานและประวัติ (Events) จะถูกลบพร้อมกันเสมอ เพื่อรักษาความถูกต้องของข้อมูล</li>
+              <li class="mb-2">แนะนำ <strong>Export PDF รายงาน</strong> สรุปก่อนลบทุกครั้ง</li>
+              <li>การกรองตามหมวดหมู่ใช้ได้เฉพาะโหมดกำหนดวันเอง</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+</div>{# /tab-content #}
 
 {# === Topic modals === #}
 <div class="modal fade" id="newTopicModal" tabindex="-1">
@@ -925,6 +1066,45 @@
     </form>
   </div></div>
 </div>
+
+{# ── Modal ยืนยันรหัสผ่านก่อนลบ (supervisor only) ── #}
+{% if is_supervisor %}
+<div class="modal fade" id="purgeConfirmModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form method="post" action="/settings/data-purge">
+        <input type="hidden" name="mode" value="{{ purge_mode or 'iatf' }}">
+        <input type="hidden" name="before_date" value="{{ purge_before }}">
+        {% for cat in (purge_cats or []) %}<input type="hidden" name="categories" value="{{ cat }}">{% endfor %}
+
+        <div class="modal-header border-danger">
+          <h5 class="modal-title text-danger">
+            <i class="bi bi-shield-exclamation"></i> ยืนยันการลบข้อมูล
+          </h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <p class="mb-3">
+            จะลบ <strong class="text-danger">{{ purge_preview.ticket_count if purge_preview else 0 }} ใบงาน</strong>
+            และประวัติที่เกี่ยวข้องทั้งหมด — <strong>ไม่สามารถย้อนกลับได้</strong>
+          </p>
+          <div class="mb-3">
+            <label class="form-label fw-semibold"><i class="bi bi-lock"></i> ยืนยันด้วยรหัสผ่านของคุณ</label>
+            <input type="password" class="form-control" name="password" id="purgePassword"
+                   required autocomplete="current-password" placeholder="รหัสผ่านปัจจุบัน">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-danger">
+            <i class="bi bi-trash3-fill"></i> ยืนยันลบข้อมูล
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -948,5 +1128,18 @@ document.querySelectorAll('[data-edit-toggle]').forEach((btn) => {
 document.querySelectorAll('[data-edit-cancel]').forEach((btn) => {
   btn.addEventListener('click', () => { window.location.reload(); });
 });
+
+// Purge confirmation modal: clear password on dismiss, focus on open
+const purgeModal = document.getElementById('purgeConfirmModal');
+if (purgeModal) {
+  purgeModal.addEventListener('hidden.bs.modal', function () {
+    const pw = document.getElementById('purgePassword');
+    if (pw) pw.value = '';
+  });
+  purgeModal.addEventListener('shown.bs.modal', function () {
+    const pw = document.getElementById('purgePassword');
+    if (pw) pw.focus();
+  });
+}
 </script>
 {% endblock %}

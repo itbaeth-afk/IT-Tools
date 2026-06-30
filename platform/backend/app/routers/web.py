@@ -1904,23 +1904,18 @@ def _purge_preview(db: Session, cutoff: datetime) -> dict:
     return {"ticket_count": ticket_count, "event_count": event_count, "oldest": oldest}
 
 
+def _purge_preview_filtered(db: Session, cutoff: datetime, categories: list[str]) -> dict:
+    base_filter = [Ticket.created_at < cutoff, Ticket.status == TicketStatus.DONE, Ticket.category.in_(categories)]
+    ticket_count = db.query(func.count(Ticket.id)).filter(*base_filter).scalar() or 0
+    ticket_ids_q = db.query(Ticket.id).filter(*base_filter).subquery()
+    event_count = db.query(func.count(TicketEvent.id)).filter(TicketEvent.ticket_id.in_(ticket_ids_q)).scalar() or 0
+    oldest = db.query(func.min(Ticket.created_at)).filter(*base_filter).scalar()
+    return {"ticket_count": ticket_count, "event_count": event_count, "oldest": oldest}
+
+
 @router.get("/settings/data-purge", response_class=HTMLResponse)
-def data_purge_page(
-    request: Request, db: Session = Depends(get_db),
-    mode: str = "iatf", before_date: str | None = None,
-):
-    require_supervisor(request, db)
-    today = date.today()
-    iatf_cutoff_date = date(today.year - 3, today.month, today.day)
-    cutoff = _purge_cutoff(mode, before_date)
-    preview = _purge_preview(db, cutoff) if cutoff else None
-    return templates.TemplateResponse("settings_purge.html", ctx(request, db,
-        mode=mode,
-        before_date=before_date or "",
-        iatf_cutoff_date=iatf_cutoff_date,
-        cutoff=cutoff,
-        preview=preview,
-    ))
+def data_purge_page(request: Request):
+    return RedirectResponse("/settings?tab=purge", status_code=303)
 
 
 @router.post("/settings/data-purge")
@@ -1928,26 +1923,27 @@ def data_purge_execute(
     request: Request, db: Session = Depends(get_db),
     mode: str = Form("iatf"),
     before_date: str = Form(""),
+    categories: list[str] = Form(default=[]),
     password: str = Form(""),
 ):
     me = require_supervisor(request, db)
     if not verify_password(password, me.password_hash):
-        return flash("/settings/data-purge", "รหัสผ่านไม่ถูกต้อง", "danger")
+        return flash("/settings?tab=purge", "รหัสผ่านไม่ถูกต้อง", "danger")
 
     cutoff = _purge_cutoff(mode, before_date or None)
     if not cutoff:
-        return flash("/settings/data-purge", "กรุณาระบุเงื่อนไขการลบ", "danger")
+        return flash("/settings?tab=purge", "กรุณาระบุเงื่อนไขการลบ", "danger")
 
-    ticket_ids = [
-        row[0] for row in db.query(Ticket.id).filter(
-            Ticket.created_at < cutoff,
-            Ticket.status == TicketStatus.DONE,
-        ).all()
-    ]
+    q = db.query(Ticket.id).filter(
+        Ticket.created_at < cutoff,
+        Ticket.status == TicketStatus.DONE,
+    )
+    if categories and mode == "custom":
+        q = q.filter(Ticket.category.in_(categories))
+    ticket_ids = [row[0] for row in q.all()]
     if not ticket_ids:
-        return flash("/settings/data-purge", "ไม่มีข้อมูลที่ตรงตามเงื่อนไข", "warning")
+        return flash("/settings?tab=purge", "ไม่มีข้อมูลที่ตรงตามเงื่อนไข", "warning")
 
-    # Bulk delete: events first (FK), then tickets
     db.query(TicketEvent).filter(TicketEvent.ticket_id.in_(ticket_ids)).delete(
         synchronize_session=False
     )
@@ -1956,10 +1952,22 @@ def data_purge_execute(
     )
     db.commit()
     return flash(
-        "/settings/data-purge",
+        "/settings?tab=purge",
         f"ลบข้อมูลเรียบร้อยแล้ว {deleted} ใบงาน",
         "success",
     )
+
+
+@router.post("/settings/auto-purge")
+def auto_purge_toggle(
+    request: Request, db: Session = Depends(get_db),
+    enabled: str = Form(default=""),
+):
+    require_supervisor(request, db)
+    value = "1" if enabled == "1" else "0"
+    assignment.set_setting(db, "auto_purge_enabled", value)
+    db.commit()
+    return flash("/settings?tab=purge", "บันทึกการตั้งค่าแล้ว")
 
 
 # --- assets ----------------------------------------------------------------
@@ -2443,9 +2451,12 @@ def settings_page(
     topics = (db.query(TicketTopic)
               .order_by(TicketTopic.is_active.desc(),
                         TicketTopic.sort_order, TicketTopic.id).all())
-    active_tab = tab if tab in (
-        "mode", "staff", "employees", "options", "topics", "system",
-    ) else "mode"
+    valid_tabs = {"mode", "staff", "employees", "options", "topics", "system"}
+    session_role = request.session.get("role", "")
+    if session_role == "supervisor":
+        valid_tabs.add("purge")
+    active_tab = tab if tab in valid_tabs else "mode"
+
     # System tab data: never expose secrets back to the page. Booleans show
     # the real current state; secret presence is just a flag.
     smtp_cfg = runtime_config.smtp_config(db)
@@ -2462,6 +2473,33 @@ def settings_page(
         "app_url_value": runtime_config.app_url(db),
         "app_name_value": runtime_config.app_name(db),
     }
+
+    # Purge tab data (supervisor only)
+    purge_ctx: dict = {}
+    if active_tab == "purge" and session_role == "supervisor":
+        today_d = date.today()
+        purge_iatf_cutoff = date(today_d.year - 3, today_d.month, today_d.day)
+        purge_mode = request.query_params.get("purge_mode", "iatf")
+        purge_before = request.query_params.get("purge_before", "")
+        purge_cats = request.query_params.getlist("purge_cat")
+        auto_purge_raw = assignment.get_setting(db, "auto_purge_enabled", "0")
+        auto_purge_enabled = auto_purge_raw == "1"
+        cutoff = _purge_cutoff(purge_mode, purge_before or None)
+        if purge_mode == "custom" and purge_cats and cutoff:
+            preview_data = _purge_preview_filtered(db, cutoff, purge_cats)
+        elif cutoff:
+            preview_data = _purge_preview(db, cutoff)
+        else:
+            preview_data = None
+        purge_ctx = {
+            "purge_mode": purge_mode,
+            "purge_before": purge_before,
+            "purge_cats": purge_cats,
+            "purge_iatf_cutoff": purge_iatf_cutoff,
+            "purge_preview": preview_data,
+            "auto_purge_enabled": auto_purge_enabled,
+        }
+
     return templates.TemplateResponse(
         "settings.html",
         ctx(
@@ -2481,6 +2519,7 @@ def settings_page(
             MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH,
             active_tab=active_tab,
             current_user_id=request.session.get("user_id"),
+            **purge_ctx,
         ),
     )
 

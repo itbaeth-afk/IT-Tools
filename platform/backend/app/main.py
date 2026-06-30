@@ -46,11 +46,12 @@ from .routers import auth_api, legacy, web
 def _warranty_checker_loop() -> None:
     """Background thread: daily check for expiring warranties/AV licenses.
     Sends one web notification at T-3 days and one at T-0 (expired).
-    Also cleans up read notifications older than 30 days.
+    Also cleans up read notifications older than 30 days and auto-purges
+    DONE tickets older than 3 years when auto_purge_enabled == "1".
     """
     from datetime import date
-    from .models import Asset, Notification, User, WebNotificationKind
-    from .assignment import web_notify
+    from .models import Asset, Notification, Ticket, TicketEvent, TicketStatus, User, WebNotificationKind
+    from .assignment import get_setting, web_notify
 
     log = logging.getLogger("uvicorn.error")
     time.sleep(5)  # let DB initialise on first boot
@@ -66,6 +67,21 @@ def _warranty_checker_loop() -> None:
                     Notification.read_at < now - timedelta(days=30),
                 ).delete(synchronize_session=False)
                 db.commit()
+
+                # Auto-purge DONE tickets older than 3 years (IATF 16949)
+                if get_setting(db, "auto_purge_enabled", "0") == "1":
+                    cutoff = datetime(today.year - 3, today.month, today.day)
+                    old_ids = [
+                        row[0] for row in db.query(Ticket.id).filter(
+                            Ticket.created_at < cutoff,
+                            Ticket.status == TicketStatus.DONE,
+                        ).all()
+                    ]
+                    if old_ids:
+                        db.query(TicketEvent).filter(TicketEvent.ticket_id.in_(old_ids)).delete(synchronize_session=False)
+                        purged = db.query(Ticket).filter(Ticket.id.in_(old_ids)).delete(synchronize_session=False)
+                        db.commit()
+                        log.info("Auto-purge: deleted %d DONE tickets older than 3 years", purged)
 
                 admin_ids = [
                     row[0] for row in
