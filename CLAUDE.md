@@ -48,7 +48,7 @@ docker compose up -d --build app          # rebuild image + restart (required af
 | Path | What's in it |
 |---|---|
 | `platform/backend/app/main.py` | FastAPI app, startup hooks (bot worker, warranty checker, admin bootstrap) |
-| `platform/backend/app/models.py` | SQLAlchemy models + string-constant "enums" (`AssetStatus`, `TicketStatus`, `NotificationKind`, `WebNotificationKind`, …) |
+| `platform/backend/app/models.py` | SQLAlchemy models + string-constant "enums" (`AssetStatus`, `TicketStatus`, `TicketResult`, `NotificationKind`, `WebNotificationKind`, …) |
 | `platform/backend/app/routers/web.py` | All the HTML routes the dashboard uses. Big file, organised by feature group |
 | `platform/backend/app/routers/legacy.py` | The `/exec` endpoint the collector talks to (Apps Script-compatible) |
 | `platform/backend/app/routers/auth_api.py` | `/api/auth/login` Bearer-token issuance (Phase B) |
@@ -234,10 +234,13 @@ Added to `Ticket` model (and DB) for audit compliance:
 | `root_cause` | Text | สาเหตุที่แท้จริง (clause 10.2) |
 | `preventive_action` | Text | การป้องกันไม่ให้เกิดซ้ำ (clause 10.2) |
 | `spare_parts` | VARCHAR(500) | อะไหล่ / วัสดุที่ใช้ |
-| `downtime_minutes` | Integer | เวลาหยุดทำงาน นาที (clause 8.5.1.5) |
+| `downtime_minutes` | Integer | เวลาหยุดทำงาน นาที (clause 8.5.1.5) — auto-calculated, never a form input |
 
-These fields are filled in the **"ปิดงาน / บันทึกผลการแก้ไข"** card on
-`ticket_detail.html`, saved by `ticket_resolve()` in `web.py`.
+`downtime_minutes` is **never entered by hand** — `ticket_resolve()` computes it:
+
+- `result == DUPLICATE` → `NULL` (no real incident)
+- `priority == "high"` and `due_date` set → `datetime.combine(due_date, time(23,59)) − created_at`
+- all other cases → `now() − created_at`
 
 DB migration (run once on each environment):
 ```bash
@@ -247,6 +250,47 @@ ALTER TABLE tickets
   ADD COLUMN IF NOT EXISTS preventive_action TEXT,
   ADD COLUMN IF NOT EXISTS spare_parts VARCHAR(500),
   ADD COLUMN IF NOT EXISTS downtime_minutes INTEGER;
+"
+```
+
+## Ticket result types (`TicketResult`)
+
+`TicketResult` in `models.py` is a string-constant class (not an enum):
+
+```python
+class TicketResult:
+    DONE = "done"
+    DUPLICATE = "duplicate"
+    WAITING_PARTS = "waiting_parts"
+    ALL = (DONE, DUPLICATE, WAITING_PARTS)
+    LABELS = {
+        "done": "เสร็จสิ้น ปิดงาน",
+        "duplicate": "งานซ้ำ",
+        "waiting_parts": "รออะไหล่",
+        "resolved": "เสร็จสิ้น (เก่า)",   # backward-compat display only
+        "breakdown": "Break Down (เก่า)",  # backward-compat display only
+    }
+```
+
+- `DUPLICATE` tickets skip the IATF section (no root_cause / preventive_action / spare_parts / downtime).
+- Old DB rows with `result="resolved"` or `result="breakdown"` render via `LABELS` — do not write new rows with those values.
+- `ticket_resolve()` auto-sets `ticket.status = TicketStatus.DONE` for all three result types.
+- `verified_by` is pre-filled from the logged-in user's name; editable before submit.
+
+## Branch management
+
+`Branch` model has an `enabled` Boolean column (default `True`). Key rules:
+
+- **Settings → ตัวเลือก → สาขา**: max 3 branches total. Each row shows a toggle button (POST `/options/branch/{id}/toggle`) and disabled ones get a grey badge.
+- **`active_branches`**: computed as `[b for b in branches if b.enabled]` in routes that drive dropdowns (Settings employee modals, asset_detail edit modal, ticket_new_form, ticket_print). Never show disabled branches in dropdowns.
+- **`legacy._get_options()`**: filters `Branch.enabled == True` so the collector only receives active branches.
+- **`ticket_new_form()` / `ticket_print()`**: query `Branch.enabled == True` directly.
+- Branch is recorded on `Ticket.branch` from `emp.branch` at ticket-creation time (bot uses employee's branch automatically — users cannot choose branch in the bot).
+
+DB migration (run once on each environment):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE branches ADD COLUMN IF NOT EXISTS enabled BOOLEAN DEFAULT TRUE NOT NULL;
 "
 ```
 
@@ -260,26 +304,62 @@ Monthly (or date-range) summary for IATF audits. Key design notes:
   month, year)` from either month/year or date_from/date_to params.
 - **MTTR** is computed with `func.extract("epoch", resolved_at - created_at)`
   (PostgreSQL interval arithmetic) — returns seconds, divide by 60.
+  **DUPLICATE tickets are excluded from MTTR** (no real repair time).
+- **Branch filter**: GET param `branch=<name>` appends `Ticket.branch == branch`
+  to all SQL filters. The filter bar dropdown uses all branches (not just active ones)
+  so old tickets with disabled branches are still filterable.
+- **DUPLICATE tickets are excluded** from `missing_root_cause` count and MTTR —
+  they have no IATF obligation.
 - **PDF export** is browser `window.print()` with a `@media print` CSS block
   in `report_tickets.html` that hides sidebar / navbar / filter bar.
 - Dashboard (`/`) also shows MTTR, Downtime, and missing-Root-Cause count for
-  the current month; these three values are computed in `dashboard()`.
+  the current month; these three values are computed in `dashboard()`, also
+  excluding DUPLICATE tickets.
 
-## Data purge (`/settings/data-purge`)
+## Excel export (`/assets/export.xlsx`)
 
-Supervisor-only page for removing old closed tickets. Key design notes:
+Column order (left → right):
 
-- Access guard: `require_supervisor(request, db)` at the top of both GET and
-  POST handlers — raises HTTP 403 for non-supervisors.
+`Status | Asset Type | Device Code | Assigned User | Department | **Branch** | Email | Phone Number | Brand | Model | Serial Number | CPU | Gen | RAM | Storage Type | Storage Capacity | OS | Antivirus Expiry | Antivirus Count | Purchase Date | Warranty Expiry | Remote ID | Supplier`
+
+Branch is drawn from `asset.employee.branch`. The `EXPORT_HEADERS` list and
+the `widths` list in `assets_export()` must stay in sync — 23 entries each.
+
+## Telegram bot (`/new` flow)
+
+Key state machine in `telegram_bot.py`:
+
+1. User sends `/new` → picks **category** (inline keyboard)
+2. Bot shows **asset list** for that category with "✏️ พิมพ์ชื่ออุปกรณ์เอง" option
+3. If manual → bot asks for device name (state `device_name`), then picks priority
+4. If asset selected → picks **priority** directly
+5. If priority = **ด่วน (high)** → bot asks for **due date** (DD/MM/YYYY) (state `due_date`); includes "ข้าม" button
+6. Bot asks for **description** (state `description`) showing a summary of what was picked
+7. Bot calls `_create_ticket()` which sets `ticket.due_date` and `ticket.branch = emp.branch`
+
+**Keyboard expiry**: all inline keyboards expire after 5 minutes (`_KB_TTL = 300`).
+`_kb_expires[f"{chat_id}:{message_id}"]` holds the expiry timestamp.
+`send()` and `edit()` auto-register expiry when `reply_markup` has `inline_keyboard`.
+`handle_callback()` checks expiry at the top and edits the message to "หมดอายุแล้ว" for late taps.
+
+**Downtime from bot tickets** (set at close time by `ticket_resolve()`, not at creation):
+same rules as web — high+due_date → `due_date 23:59 − created_at`, else `now − created_at`.
+
+## Data purge (supervisor-only tab in `/settings`)
+
+Lives as a tab inside `/settings?tab=purge`, not a standalone page.
+
+- Access guard: `require_supervisor(request, db)` — raises HTTP 403 for non-supervisors.
 - Deletion requires **password re-entry** (`verify_password(pw, me.password_hash)`).
 - Two modes: `iatf` (auto-cutoff = today − 3 years) and `custom` (before_date).
 - Helper `_purge_cutoff(mode, before_date)` → `datetime | None`.
 - Helper `_purge_preview(db, cutoff)` → `{ticket_count, event_count, oldest}` —
-  used for the preview card on the GET page.
+  used for the preview card.
 - Bulk DELETE order: `TicketEvent` first (FK), then `Ticket`.
   Uses `.delete(synchronize_session=False)` — do NOT use ORM cascade here,
   it would load every object into memory.
 - Only `status == DONE` tickets are eligible; open tickets are never deleted.
+- Auto-purge toggle stored in `assignment.get_setting(db, "auto_purge_enabled")`.
 
 ## Common tasks
 
@@ -294,8 +374,8 @@ rendered globally by `base.html`.
 
 **Add a field to `getOptions`** (the collector's dropdown data): edit
 `_get_options()` in `legacy.py`. The collector reads
-`departments`, `branches`, `antiviruses`, `emails`, and `employees`
-(name/department/branch/email/phone/telegram_chat_id for all active
+`departments`, `branches` (enabled only), `antiviruses`, `emails`, and
+`employees` (name/department/branch/email/phone/telegram_chat_id for all active
 employees). After changing the backend, run `docker compose up -d --build app`
 on TrueNAS — `restart` alone won't pick up the new code.
 
@@ -349,6 +429,13 @@ all dropdowns will be empty.
   `VARCHAR(500)` — storage strings include drive serial numbers and can
   exceed 200 characters on multi-drive machines (caused a production 500
   until migrated with `ALTER TABLE … TYPE VARCHAR(500)`).
+- Don't add a `downtime_minutes` form input — it is always auto-calculated
+  by `ticket_resolve()`. Adding it back as a form field will override the
+  computed value with garbage.
+- Don't let users pick branch in the Telegram bot — branch comes from
+  `emp.branch` automatically, same as department.
+- Don't show disabled branches in employee/ticket dropdowns — always filter
+  `Branch.enabled == True` (or use `active_branches` passed by the route).
 
 ## Useful one-liners
 
@@ -373,12 +460,16 @@ u.failed_attempts=0; db.commit(); print('reset')"
 cd /mnt/BAE_Network/it-tools/platform
 docker compose ps
 docker compose logs app --tail=50
-docker compose restart app
 
 # TrueNAS — pull latest code and rebuild image (required when Python files change)
 cd /mnt/BAE_Network/it-tools
 git pull
 docker compose -f platform/docker-compose.yml up -d --build app
+
+# TrueNAS — run DB migrations after schema changes (example)
+docker compose -f platform/docker-compose.yml exec db psql -U itasset -d itasset -c "
+ALTER TABLE branches ADD COLUMN IF NOT EXISTS enabled BOOLEAN DEFAULT TRUE NOT NULL;
+"
 
 # TrueNAS — reset admin password in production
 docker compose exec app python -c "
