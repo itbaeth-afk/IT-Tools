@@ -1741,9 +1741,9 @@ def ticket_resolve(
         return flash(f"/tickets/{ticket_id}", "กรุณาเลือกผลการแก้ไข", "danger")
     if result != TicketResult.DUPLICATE:
         if not root_cause.strip():
-            return flash(f"/tickets/{ticket_id}", "กรุณาระบุสาเหตุที่แท้จริง (Root Cause)", "danger")
+            return flash(f"/tickets/{ticket_id}?highlight=root_cause", "กรุณาระบุสาเหตุที่แท้จริง (Root Cause)", "danger")
         if not preventive_action.strip():
-            return flash(f"/tickets/{ticket_id}", "กรุณาระบุการป้องกันไม่ให้เกิดซ้ำ", "danger")
+            return flash(f"/tickets/{ticket_id}?highlight=preventive_action", "กรุณาระบุการป้องกันไม่ให้เกิดซ้ำ", "danger")
 
     ticket.result = result
     ticket.verified_by = verified_by.strip() or None

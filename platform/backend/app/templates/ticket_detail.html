@@ -130,7 +130,7 @@
     <div class="card mb-3 border-success">
       <div class="card-body">
         <h3 class="card-title text-success">ปิดงาน / บันทึกผลการแก้ไข</h3>
-        <form method="post" action="/tickets/{{ ticket.id }}/resolve" id="resolveForm">
+        <form method="post" action="/tickets/{{ ticket.id }}/resolve" id="resolveForm" novalidate>
           <div class="row g-2 mb-3">
             <div class="col-sm-6">
               <label class="form-label fw-semibold">ผลการดำเนินการ <span class="text-danger">*</span></label>
@@ -159,10 +159,12 @@
             <div class="mb-2">
               <label class="form-label">สาเหตุที่แท้จริง <small class="text-muted">(Root Cause)</small> <span class="text-danger">*</span></label>
               <textarea class="form-control" name="root_cause" id="rootCauseField" rows="2" required>{{ ticket.root_cause or '' }}</textarea>
+              <div class="invalid-feedback">กรุณาระบุสาเหตุที่แท้จริง</div>
             </div>
             <div class="mb-2">
               <label class="form-label">การป้องกันไม่ให้เกิดซ้ำ <span class="text-danger">*</span></label>
               <textarea class="form-control" name="preventive_action" id="preventiveActionField" rows="2" required>{{ ticket.preventive_action or '' }}</textarea>
+              <div class="invalid-feedback">กรุณาระบุการป้องกันไม่ให้เกิดซ้ำ</div>
             </div>
             <div class="mb-3">
               <label class="form-label">อะไหล่ / วัสดุที่ใช้</label>
@@ -212,6 +214,42 @@
             if (h.length > 20) h.length = 20;
             localStorage.setItem(KEY, JSON.stringify(h));
           });
+        })();
+        (function(){
+          var form = document.getElementById('resolveForm');
+
+          // Client-side: mark empty required visible fields red on submit
+          form.addEventListener('submit', function(e) {
+            var invalid = Array.from(form.querySelectorAll('[required]')).filter(function(el) {
+              return el.offsetParent !== null && !el.value.trim();
+            });
+            if (invalid.length) {
+              e.preventDefault();
+              invalid.forEach(function(el) { el.classList.add('is-invalid'); });
+              invalid[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
+              invalid[0].focus();
+            }
+          });
+
+          // Clear red border as soon as user starts filling the field
+          form.addEventListener('input', function(e) {
+            if (e.target.classList.contains('is-invalid') && e.target.value.trim()) {
+              e.target.classList.remove('is-invalid');
+            }
+          });
+
+          // Server-side: highlight field named in ?highlight= query param
+          var highlight = new URLSearchParams(window.location.search).get('highlight');
+          if (highlight) {
+            var el = form.querySelector('[name="' + highlight + '"]');
+            if (el) {
+              el.classList.add('is-invalid');
+              setTimeout(function() {
+                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                el.focus();
+              }, 150);
+            }
+          }
         })();
         </script>
       </div>
