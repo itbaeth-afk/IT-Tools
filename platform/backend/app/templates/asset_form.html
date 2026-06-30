@@ -55,14 +55,9 @@
     <div class="row g-3">
       <div class="col-md-8">
         <label class="form-label">พนักงาน</label>
-        <select class="form-select" name="employee_id">
-          <option value="">-- ว่าง (อยู่ในสต็อก) --</option>
-          {% for e in employees %}
-          <option value="{{ e.id }}" {% if a and a.employee_id == e.id %}selected{% endif %}>
-            {{ e.name }}{% if e.department %} · {{ e.department }}{% endif %}{% if e.asset_count %} · ⚠ มี {{ e.asset_count }} เครื่อง{% endif %}
-          </option>
-          {% endfor %}
-        </select>
+        <input class="form-control" value="{{ a.employee.name if a and a.employee else 'ว่าง' }}" readonly>
+        <input type="hidden" name="employee_id" value="{{ a.employee_id or '' if a else '' }}">
+        <small class="text-muted">เปลี่ยนผู้ใช้ได้ที่หน้ารายละเอียดอุปกรณ์</small>
       </div>
       <div class="col-md-4">
         <label class="form-label">ชื่อเครื่อง (PC Name)</label>
