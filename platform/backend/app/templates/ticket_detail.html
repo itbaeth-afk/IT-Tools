@@ -145,7 +145,10 @@
             </div>
             <div class="col-sm-6">
               <label class="form-label fw-semibold">ผู้ตรวจสอบ</label>
-              <input class="form-control" name="verified_by" value="{{ ticket.verified_by or current_user_name }}">
+              <input class="form-control" name="verified_by" id="verifiedByInput"
+                     list="verifiedByList" autocomplete="off"
+                     value="{{ ticket.verified_by or current_user_name }}">
+              <datalist id="verifiedByList"></datalist>
             </div>
           </div>
           <div class="mb-2">
@@ -184,6 +187,27 @@
           }
           sel.addEventListener('change', toggle);
           toggle();
+        })();
+        (function(){
+          var KEY = 'verified_by_history';
+          var inp = document.getElementById('verifiedByInput');
+          var dl = document.getElementById('verifiedByList');
+          function load() { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch(e) { return []; } }
+          function render() {
+            var h = load();
+            dl.innerHTML = h.map(function(v) {
+              return '<option value="' + v.replace(/&/g,'&amp;').replace(/"/g,'&quot;') + '">';
+            }).join('');
+          }
+          render();
+          document.getElementById('resolveForm').addEventListener('submit', function() {
+            var val = inp.value.trim();
+            if (!val) return;
+            var h = load().filter(function(v) { return v !== val; });
+            h.unshift(val);
+            if (h.length > 20) h.length = 20;
+            localStorage.setItem(KEY, JSON.stringify(h));
+          });
         })();
         </script>
       </div>

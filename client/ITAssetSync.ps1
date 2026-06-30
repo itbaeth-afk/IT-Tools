@@ -993,7 +993,7 @@ function Show-MainWindow {
     $btnSysSet = New-Object System.Windows.Forms.Button
     $btnSysSet.Text = 'ตั้งค่า Windows'
     $btnSysSet.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $btnSysSet.Size = New-Object System.Drawing.Size(130, 38)
+    $btnSysSet.Size = New-Object System.Drawing.Size(110, 38)
     $form.Controls.Add($btnSysSet)
     $btnSysSet.Add_Click({ Show-SystemSettingsDialog })
 
@@ -1001,8 +1001,8 @@ function Show-MainWindow {
     # if admin just added a new department/branch in the web Settings page.
     $btnRefresh = New-Object System.Windows.Forms.Button
     $btnRefresh.Text = '↻ โหลดใหม่'
-    $btnRefresh.Location = New-Object System.Drawing.Point(155, $script:y)
-    $btnRefresh.Size = New-Object System.Drawing.Size(85, 38)
+    $btnRefresh.Location = New-Object System.Drawing.Point(128, $script:y)
+    $btnRefresh.Size = New-Object System.Drawing.Size(77, 38)
     $form.Controls.Add($btnRefresh)
     $btnRefresh.Add_Click({
         $oldText = $btnRefresh.Text
@@ -1018,18 +1018,29 @@ function Show-MainWindow {
 
     $btnSubmit = New-Object System.Windows.Forms.Button
     $btnSubmit.Text = 'ส่งข้อมูล'
-    $btnSubmit.Location = New-Object System.Drawing.Point(250, $script:y)
-    $btnSubmit.Size = New-Object System.Drawing.Size(185, 38)
+    $btnSubmit.Location = New-Object System.Drawing.Point(208, $script:y)
+    $btnSubmit.Size = New-Object System.Drawing.Size(155, 38)
     $btnSubmit.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
     $btnSubmit.ForeColor = [System.Drawing.Color]::White
     $btnSubmit.FlatStyle = 'Flat'
     $btnSubmit.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
     $form.Controls.Add($btnSubmit)
 
+    $btnLogout = New-Object System.Windows.Forms.Button
+    $btnLogout.Text = 'ออกระบบ'
+    $btnLogout.Location = New-Object System.Drawing.Point(366, $script:y)
+    $btnLogout.Size = New-Object System.Drawing.Size(75, 38)
+    $form.Controls.Add($btnLogout)
+    $btnLogout.Add_Click({
+        Clear-Session
+        $script:LogoutRequested = $true
+        $form.Close()
+    })
+
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text = 'ปิด'
-    $btnClose.Location = New-Object System.Drawing.Point(450, $script:y)
-    $btnClose.Size = New-Object System.Drawing.Size(85, 38)
+    $btnClose.Location = New-Object System.Drawing.Point(444, $script:y)
+    $btnClose.Size = New-Object System.Drawing.Size(68, 38)
     $form.Controls.Add($btnClose)
     $script:y += 46
 
@@ -1956,8 +1967,14 @@ if (-not $env:ITASSET_LIBRARY_MODE) {
         # use legacy ?token= auth (deprecated; production deployments
         # should always use Bearer).
         Ensure-LoggedIn | Out-Null
-        # Step 3: main application window
-        Show-MainWindow (Get-SystemInfo)
+        $script:LogoutRequested = $false
+        while ($true) {
+            # Step 3: main application window
+            Show-MainWindow (Get-SystemInfo)
+            if (-not $script:LogoutRequested) { break }
+            $script:LogoutRequested = $false
+            Ensure-LoggedIn | Out-Null
+        }
     } catch {
         [System.Windows.Forms.MessageBox]::Show("Fatal error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
         exit 1
