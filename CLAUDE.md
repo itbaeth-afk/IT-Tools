@@ -361,6 +361,17 @@ Lives as a tab inside `/settings?tab=purge`, not a standalone page.
 - Only `status == DONE` tickets are eligible; open tickets are never deleted.
 - Auto-purge toggle stored in `assignment.get_setting(db, "auto_purge_enabled")`.
 
+## Dashboard chart carousel
+
+Three-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend / Asset Status donut / Asset Type bar.
+
+- **Default state**: paused (`ride: false`). Admin clicks the play button to enable auto-advance.
+- **Interval**: **15 000 ms** per slide. Set via `{ ride: false, interval: 15000 }` in `getOrCreateInstance()` AND `data-bs-interval="15000"` on the element — both must match.
+- **Why not `interval: false`**: passing `false` causes Bootstrap's `cycle()` to ignore the HTML attribute and fall back to its 5 s default, making slides switch too fast.
+- **Pause persistence**: stored in `localStorage` key `dashboardCarouselPaused`. Re-asserted on every `slid.bs.carousel` event so manual arrow clicks don't restart auto-advance.
+- **Chart resize**: `window.dispatchEvent(new Event('resize'))` is fired on `slid.bs.carousel` so ApexCharts inside previously-hidden slides recalculate their width correctly.
+- The pause button (`#chartPauseBtn`) toggles between play/pause icon and calls `carousel.cycle()` / `carousel.pause()`.
+
 ## Common tasks
 
 **Add a route**: drop a function in `routers/web.py` (or `legacy.py` /
@@ -436,6 +447,14 @@ all dropdowns will be empty.
   `emp.branch` automatically, same as department.
 - Don't show disabled branches in employee/ticket dropdowns — always filter
   `Branch.enabled == True` (or use `active_branches` passed by the route).
+- Don't add an employee dropdown to `asset_form.html` — the current employee
+  is displayed read-only (with a hidden `employee_id` field to preserve the
+  value on submit). Changing owner is done via Transfer/Release on the detail
+  page, not via the edit form.
+- Don't set `interval: false` on the dashboard carousel Bootstrap instance —
+  it causes `cycle()` to fall back to Bootstrap's 5 s default instead of the
+  configured value. The instance must be created with an explicit millisecond
+  value: `{ ride: false, interval: 15000 }`.
 
 ## Useful one-liners
 
