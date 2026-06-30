@@ -155,9 +155,24 @@
       </div>
       <div class="col-md-3"><label class="form-label">Antivirus หมดอายุ</label>
         <input type="date" class="form-control" name="antivirus_expiry" value="{{ a.antivirus_expiry or '' if a else '' }}"></div>
-      <div class="col-md-2"><label class="form-label">ต่ออายุแล้ว (ครั้ง)</label>
+      <div class="col-md-2">
+        <label class="form-label">ต่ออายุแล้ว (ครั้ง)</label>
+        {% if mode == 'edit' %}
+        <input type="hidden" name="antivirus_renewal_count" id="renewalCountInput"
+               value="{{ a.antivirus_renewal_count or 0 if a else 0 }}">
+        <div class="d-flex align-items-baseline gap-2 mb-2">
+          <span class="fs-5 fw-semibold" id="renewalCountDisplay">{{ a.antivirus_renewal_count or 0 if a else 0 }}</span>
+          <span class="text-muted small">ครั้ง</span>
+        </div>
+        <button type="button" id="btnRenew" class="btn btn-sm btn-outline-primary w-100"
+                data-original-expiry="{{ a.antivirus_expiry or '' if a else '' }}" disabled>
+          <i class="bi bi-arrow-clockwise"></i> ต่ออายุ
+        </button>
+        <small id="renewHint" class="text-muted d-block mt-1"></small>
+        {% else %}
         <input class="form-control" type="number" min="0" name="antivirus_renewal_count"
                value="{{ a.antivirus_renewal_count or 0 if a else 0 }}">
+        {% endif %}
       </div>
       <div class="col-md-3"><label class="form-label">Remote ID</label>
         <input class="form-control" name="remote_id" value="{{ a.remote_id or '' if a else '' }}"></div>
@@ -176,4 +191,86 @@
   <a href="{% if mode=='new' %}/assets{% else %}/assets/{{ asset.id }}{% endif %}" class="btn btn-outline-secondary">ยกเลิก</a>
 </div>
 </form>
+
+<div class="modal fade" id="renewWarningModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">
+          <i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>ยังไม่ได้แก้วันหมดอายุ
+        </h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-0">วันหมดอายุ Antivirus ยังเป็นวันเดิม — กรุณาแก้ไขวันหมดอายุให้ถูกต้องหลังต่ออายุด้วย</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" data-bs-dismiss="modal">กลับไปแก้วันที่</button>
+        <button type="button" class="btn btn-outline-secondary" id="btnConfirmRenewAnyway">ต่ออายุโดยไม่แก้วันที่</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const btn = document.getElementById('btnRenew');
+  if (!btn) return;
+
+  const originalExpiry = btn.dataset.originalExpiry;
+  const hint = document.getElementById('renewHint');
+  const countInput = document.getElementById('renewalCountInput');
+  const countDisplay = document.getElementById('renewalCountDisplay');
+  const expiryInput = document.querySelector('input[name="antivirus_expiry"]');
+  let warningModal = null;
+
+  function updateButtonState() {
+    if (!originalExpiry) {
+      btn.disabled = true;
+      hint.textContent = 'กรุณาระบุวันหมดอายุก่อน';
+      return;
+    }
+    const expiry = new Date(originalExpiry + 'T00:00:00');
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const oneMonthBefore = new Date(expiry);
+    oneMonthBefore.setMonth(oneMonthBefore.getMonth() - 1);
+
+    if (today < oneMonthBefore) {
+      btn.disabled = true;
+      const d = oneMonthBefore;
+      hint.textContent = 'กดได้หลัง ' + d.getDate() + '/' + (d.getMonth() + 1) + '/' + (d.getFullYear() + 543);
+    } else {
+      btn.disabled = false;
+      hint.textContent = '';
+    }
+  }
+
+  updateButtonState();
+
+  function doRenew() {
+    const newCount = parseInt(countInput.value || '0') + 1;
+    countInput.value = newCount;
+    countDisplay.textContent = newCount;
+  }
+
+  btn.addEventListener('click', function () {
+    const currentExpiry = expiryInput ? expiryInput.value : '';
+    if (currentExpiry === originalExpiry) {
+      warningModal = new bootstrap.Modal(document.getElementById('renewWarningModal'));
+      warningModal.show();
+    } else {
+      doRenew();
+    }
+  });
+
+  document.getElementById('btnConfirmRenewAnyway').addEventListener('click', function () {
+    if (warningModal) warningModal.hide();
+    doRenew();
+  });
+})();
+</script>
 {% endblock %}

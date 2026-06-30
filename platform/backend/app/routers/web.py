@@ -1832,7 +1832,8 @@ def asset_new_form(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(
         "asset_form.html",
         ctx(request, db, asset=None, mode="new",
-            employees=_employees_for_picker(db)),
+            employees=_employees_for_picker(db),
+            antiviruses=db.query(Antivirus).order_by(Antivirus.name).all()),
     )
 
 
@@ -1969,7 +1970,8 @@ def asset_edit_form(asset_id: int, request: Request, db: Session = Depends(get_d
     return templates.TemplateResponse(
         "asset_form.html",
         ctx(request, db, asset=asset, mode="edit",
-            employees=_employees_for_picker(db)),
+            employees=_employees_for_picker(db),
+            antiviruses=db.query(Antivirus).order_by(Antivirus.name).all()),
     )
 
 
