@@ -224,6 +224,13 @@ the 4 category labels).
 - Users can override `webAppUrl` at runtime via the Server Setup dialog
   (persisted to `%LOCALAPPDATA%\ITAssetSync\server.json`); the token
   stays from the baked config.
+- **Logout button** ("ออกระบบ") in the main window calls `Clear-Session`
+  (wipes `session.json` and nulls `$script:Session`) then sets
+  `$script:LogoutRequested = $true` before closing the form. The
+  entry-point `while ($true)` loop re-runs `Ensure-LoggedIn` (shows
+  login dialog — including the "เปลี่ยน URL" link for URL changes) then
+  reopens the main window. Closing via "ปิด" leaves `LogoutRequested =
+  $false` and exits the loop normally.
 
 ## IATF 16949 repair-ticket fields
 
@@ -275,7 +282,7 @@ class TicketResult:
 - `DUPLICATE` tickets skip the IATF section (no root_cause / preventive_action / spare_parts / downtime).
 - Old DB rows with `result="resolved"` or `result="breakdown"` render via `LABELS` — do not write new rows with those values.
 - `ticket_resolve()` auto-sets `ticket.status = TicketStatus.DONE` for all three result types.
-- `verified_by` is pre-filled from the logged-in user's name; editable before submit.
+- `verified_by` is pre-filled from the logged-in user's name; editable before submit. The input uses a `<datalist>` backed by `localStorage` key `verified_by_history` (max 20 entries, most-recent-first) — previous values autocomplete as the user types. No server storage needed; it's per-browser by design.
 
 ## Branch management
 
@@ -455,6 +462,12 @@ all dropdowns will be empty.
   it causes `cycle()` to fall back to Bootstrap's 5 s default instead of the
   configured value. The instance must be created with an explicit millisecond
   value: `{ ride: false, interval: 15000 }`.
+- Don't move `verified_by` autocomplete history to the server — it lives in
+  `localStorage` (`verified_by_history`) by design so it's per-browser with
+  zero backend cost.
+- Don't remove the `while ($true)` loop around `Show-MainWindow` in the
+  collector entry point — it's what makes logout + re-login work without
+  restarting the `.exe`.
 
 ## Useful one-liners
 
