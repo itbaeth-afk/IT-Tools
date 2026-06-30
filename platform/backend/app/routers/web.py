@@ -1944,6 +1944,41 @@ async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
     return flash("/assets/inbox", msg, "success" if n_done else "warning")
 
 
+@router.get("/assets/export.xlsx")
+def assets_export(db: Session = Depends(get_db)):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "IT Assets"
+    ws.append(EXPORT_HEADERS)
+    for a in db.query(Asset).order_by(Asset.asset_type, Asset.device_code, Asset.id).all():
+        emp = a.employee
+        ws.append([
+            a.status or "", a.asset_type or "", a.device_code or "",
+            (emp.name if emp else ""), (emp.department if emp else ""),
+            (emp.email if emp else ""), (emp.phone if emp else ""),
+            a.brand or "", a.model or "", a.serial_number or "",
+            a.cpu or "", a.cpu_gen or "", a.ram or "",
+            a.storage_type or "", a.storage_capacity or "", a.os or "",
+            _fmt_date(a.antivirus_expiry), a.antivirus_renewal_count or "",
+            _fmt_date(a.purchase_date), _fmt_date(a.warranty_expiry),
+            a.remote_id or "", a.supplier or "",
+        ])
+    widths = [10, 12, 18, 22, 14, 26, 16, 14, 22, 22, 24, 8, 8, 12, 14,
+              22, 16, 8, 14, 16, 14, 36]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+    ws.freeze_panes = "A2"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="it-assets.xlsx"'},
+    )
+
+
 @router.get("/assets/{asset_id}", response_class=HTMLResponse)
 def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db)):
     asset = db.get(Asset, asset_id)
@@ -2131,42 +2166,6 @@ def _fmt_date(d) -> str:
     if isinstance(d, date):
         return d.strftime("%Y-%m-%d")
     return ""
-
-
-@router.get("/assets/export.xlsx")
-def assets_export(db: Session = Depends(get_db)):
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "IT Assets"
-    ws.append(EXPORT_HEADERS)
-    for a in db.query(Asset).order_by(Asset.asset_type, Asset.device_code, Asset.id).all():
-        emp = a.employee
-        ws.append([
-            a.status or "", a.asset_type or "", a.device_code or "",
-            (emp.name if emp else ""), (emp.department if emp else ""),
-            (emp.email if emp else ""), (emp.phone if emp else ""),
-            a.brand or "", a.model or "", a.serial_number or "",
-            a.cpu or "", a.cpu_gen or "", a.ram or "",
-            a.storage_type or "", a.storage_capacity or "", a.os or "",
-            _fmt_date(a.antivirus_expiry), a.antivirus_renewal_count or "",
-            _fmt_date(a.purchase_date), _fmt_date(a.warranty_expiry),
-            a.remote_id or "", a.supplier or "",
-        ])
-    # widen + freeze header
-    widths = [10, 12, 18, 22, 14, 26, 16, 14, 22, 22, 24, 8, 8, 12, 14,
-              22, 16, 8, 14, 16, 14, 36]
-    for i, w in enumerate(widths, start=1):
-        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
-    ws.freeze_panes = "A2"
-
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    return Response(
-        content=buf.getvalue(),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="it-assets.xlsx"'},
-    )
 
 
 # Old /reporters URL folded into /settings?tab=employees
