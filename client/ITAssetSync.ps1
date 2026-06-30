@@ -735,7 +735,10 @@ function Show-MainWindow {
     # --- Build the form ---
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'IT Asset Sync'
-    $form.Size = New-Object System.Drawing.Size(560, 955)
+    $screen  = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $formH   = [Math]::Min(955, $screen.Height - 40)
+    $form.Size = New-Object System.Drawing.Size(560, $formH)
+    $form.AutoScroll = $true
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
@@ -1529,7 +1532,10 @@ function Show-SystemSettingsDialog {
 
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'Windows Config (ตั้งค่าระบบ Windows)'
-    $form.Size = New-Object System.Drawing.Size(700, 845)
+    $screen2 = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $formH2  = [Math]::Min(845, $screen2.Height - 40)
+    $form.Size = New-Object System.Drawing.Size(700, $formH2)
+    $form.AutoScroll = $true
     $form.StartPosition = 'CenterParent'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false; $form.MinimizeBox = $false
