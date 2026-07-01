@@ -79,6 +79,9 @@
               <button class="btn btn-outline-primary" data-bs-toggle="modal" data-bs-target="#transferModal">
                 <i class="bi bi-arrow-left-right"></i> ย้ายเครื่อง
               </button>
+              <button class="btn btn-outline-success" data-bs-toggle="modal" data-bs-target="#issueConsumableModal">
+                <i class="bi bi-box-seam"></i> เบิกวัสดุให้เครื่องนี้
+              </button>
             {% endif %}
           </div>
         {% else %}
@@ -252,6 +255,31 @@
       </div>
     </div>
 
+    {# === ประวัติการเบิกวัสดุสิ้นเปลือง === #}
+    <div class="card mb-3">
+      <div class="card-body">
+        <h2 class="card-title"><i class="bi bi-box-seam"></i> ประวัติการเบิกวัสดุ</h2>
+        {% if consumable_issues %}
+        <ul class="list-unstyled mb-0">
+          {% for i in consumable_issues %}
+          <li class="mb-2 pb-2 {% if not loop.last %}border-bottom{% endif %}">
+            <a href="/consumables/{{ i.consumable_id }}" class="text-decoration-none fw-semibold">
+              {{ i.consumable.name }}
+            </a>
+            <span class="badge bg-secondary">× {{ i.qty }}</span>
+            <div class="small text-muted">
+              {{ i.issued_to }} ·
+              {{ i.issued_at.strftime('%d/%m/%Y %H:%M') if i.issued_at else '' }}
+            </div>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="text-muted mb-0">ยังไม่มีการเบิกวัสดุให้เครื่องนี้</p>
+        {% endif %}
+      </div>
+    </div>
+
     <form method="post" action="/assets/{{ asset.id }}/delete"
           onsubmit="return confirm('ลบอุปกรณ์นี้ออกจากระบบ?')">
       <button class="btn btn-outline-danger w-100"><i class="bi bi-trash"></i> ลบอุปกรณ์</button>
@@ -325,6 +353,87 @@
     </div>
   </div>
 </div>
+
+{# === Issue consumable(s) modal — one machine can take several items in
+     one go (mouse + keyboard + ...), so rows are added/removed with JS
+     and submitted as repeated consumable_id / qty fields. === #}
+{% if asset.employee %}
+<div class="modal fade" id="issueConsumableModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <form method="post" action="/assets/{{ asset.id }}/issue-consumable" id="issueConsumableForm">
+        <div class="modal-header">
+          <h2 class="modal-title">เบิกวัสดุให้ {{ asset.employee.name }}</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div id="issueRows">
+            <div class="row g-2 mb-2 issue-row">
+              <div class="col-7">
+                <select class="form-select" name="consumable_id" required>
+                  <option value="">-- เลือกรายการ --</option>
+                  {% for c in consumables %}
+                  <option value="{{ c.id }}" {% if c.stock_qty <= 0 %}disabled{% endif %}>
+                    {{ c.name }}{% if c.brand or c.model %} — {{ c.brand or '' }} {{ c.model or '' }}{% endif %}
+                    (เหลือ {{ c.stock_qty }} {{ c.unit }})
+                  </option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-3">
+                <input class="form-control" type="number" name="qty" value="1" min="1" required placeholder="จำนวน">
+              </div>
+              <div class="col-2 d-grid">
+                <button type="button" class="btn btn-outline-danger btn-remove-row" disabled>
+                  <i class="bi bi-trash"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="btn-add-issue-row">
+            <i class="bi bi-plus-lg"></i> เพิ่มรายการ
+          </button>
+          <label class="form-label mt-3">หมายเหตุ (ไม่บังคับ)</label>
+          <textarea class="form-control" name="note" rows="2"
+                    placeholder="เช่น ของเดิมชำรุด"></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-success"><i class="bi bi-box-seam"></i> เบิก</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  const rows = document.getElementById('issueRows');
+  const addBtn = document.getElementById('btn-add-issue-row');
+  if (!rows || !addBtn) return;
+
+  function refreshRemoveButtons() {
+    const removeBtns = rows.querySelectorAll('.btn-remove-row');
+    removeBtns.forEach((b) => { b.disabled = removeBtns.length <= 1; });
+  }
+
+  addBtn.addEventListener('click', function () {
+    const first = rows.querySelector('.issue-row');
+    const clone = first.cloneNode(true);
+    clone.querySelector('select').value = '';
+    clone.querySelector('input[type="number"]').value = 1;
+    rows.appendChild(clone);
+    refreshRemoveButtons();
+  });
+
+  rows.addEventListener('click', function (e) {
+    const btn = e.target.closest('.btn-remove-row');
+    if (!btn || btn.disabled) return;
+    btn.closest('.issue-row').remove();
+    refreshRemoveButtons();
+  });
+})();
+</script>
+{% endif %}
 
 {# Edit-employee modal — same shape as /assets/inbox so admins have one
    consistent form for fixing user typos. Posts to /employees/{eid}/edit

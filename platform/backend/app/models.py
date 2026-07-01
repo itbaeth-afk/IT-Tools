@@ -273,6 +273,7 @@ class ConsumableIssue(Base):
     __tablename__ = "consumable_issues"
     id = Column(Integer, primary_key=True)
     consumable_id = Column(Integer, ForeignKey("consumables.id"), nullable=False, index=True)
+    asset_id = Column(Integer, ForeignKey("assets.id"), nullable=True, index=True)  # set when issued from an asset's page
     issued_to = Column(String(200), nullable=False, index=True)  # employee name (free text)
     department = Column(String(200))
     qty = Column(Integer, default=1, nullable=False)
@@ -281,6 +282,7 @@ class ConsumableIssue(Base):
     issued_at = Column(DateTime, server_default=func.now(), index=True)
 
     consumable = relationship("Consumable", back_populates="issues")
+    asset = relationship("Asset")
 
 
 # NOTE: The old Staff table has been folded into User. A logged-in

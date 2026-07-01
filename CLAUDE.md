@@ -383,6 +383,37 @@ same rules as web — high+due_date → `due_date 23:59 − created_at`, else `n
   `low_stock_items` (top 8, `stock_qty <= low_stock_threshold`) and
   `total_consumable_types`. Rendered as an alert-strip chip (only when
   `low_stock_count > 0`) plus a card in the right column below "งานในมือเจ้าหน้าที่".
+- **Issuing from an asset** (`/assets/{asset_id}/issue-consumable`): the asset
+  detail page has a "เบิกวัสดุให้เครื่องนี้" button (only shown when the asset
+  has an employee — there's no one to issue to otherwise) that opens a modal
+  with **dynamic add/remove rows** (plain JS `cloneNode`, no framework) so one
+  machine can pull several items (mouse + keyboard + ...) in a single submit.
+  The form posts repeated `consumable_id` / `qty` fields, parsed server-side
+  with `await request.form().getlist(...)` rather than typed `Form(...)`
+  params — FastAPI's declarative form parsing doesn't have a clean way to
+  bind parallel repeated-name lists. `issued_to` / `department` are taken
+  from `asset.employee`, not typed in by the admin. Each valid line becomes
+  its own `ConsumableIssue` row (all sharing one `asset_id` + one `note`);
+  a line whose `qty` exceeds stock is **skipped with its own error message**
+  in the flash, it does not fail the whole batch.
+- **`ConsumableIssue.asset_id`** (nullable FK → `assets.id`) links an issue to
+  the asset it was issued for — `NULL` for issues made directly on
+  `/consumables` (no asset context there). Asset detail page shows a
+  "ประวัติการเบิกวัสดุ" card filtered to that asset; `/reports/consumables`
+  shows the asset (if any) per row in its detail table.
+- **`/reports/consumables`**: period report (month/year or date range, same
+  `_report_period()` helper as `/reports/tickets`) filterable by department
+  and by item. SQL-aggregated "by item" / "by person" top-10 tables plus a
+  paginated raw log. Linked from the "รายงานการเบิก" button on `/consumables`
+  — not added to the sidebar "รายงาน" link, which stays pointed at
+  `/reports/tickets`.
+
+DB migration (run once on each environment):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE consumable_issues ADD COLUMN IF NOT EXISTS asset_id INTEGER REFERENCES assets(id);
+"
+```
 
 ## Data purge (supervisor-only tab in `/settings`)
 
@@ -527,6 +558,15 @@ all dropdowns will be empty.
 - Don't move consumable brand/model/name/unit autocomplete to `localStorage`
   — it's server-rendered `<datalist>` from `SELECT DISTINCT` on purpose, so
   suggestions reflect the whole team's catalog, not one admin's browser.
+- Don't type a `/tickets` (or any auto-submitting-filter-form) query param as
+  `int | None` if it's driven by a `<select>` with a blank "no selection"
+  option. Every filter `<select>` on that page has `data-auto-submit` (JS
+  submits the *whole* form on any one field's change), so the blank option
+  sends `param=""` — FastAPI/Pydantic does not coerce `""` to `None` for an
+  `int` param, it 422s the whole page. `assignee` hit this
+  (`tickets_list()` in `web.py`); it's now `str | None` parsed manually with
+  `int(assignee) if assignee else None`. `/assets` and `/consumables` are
+  unaffected — all their filter params are already `str | None`.
 
 ## Useful one-liners
 

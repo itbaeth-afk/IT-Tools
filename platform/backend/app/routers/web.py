@@ -1933,6 +1933,98 @@ def report_tickets(
     ))
 
 
+@router.get("/reports/consumables", response_class=HTMLResponse)
+def report_consumables(
+    request: Request, db: Session = Depends(get_db),
+    date_from: str | None = None, date_to: str | None = None,
+    month: int | None = None, year: int | None = None,
+    department: str | None = None,
+    consumable_id: int | None = None,
+    page: int = 1,
+):
+    today = date.today()
+    months_th = ["", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม",
+                 "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม",
+                 "พฤศจิกายน", "ธันวาคม"]
+    period_start, period_end, label_period, month, year = _report_period(
+        date_from, date_to, month, year, today
+    )
+
+    departments_used = sorted({
+        d for (d,) in db.query(ConsumableIssue.department)
+                        .filter(ConsumableIssue.department.isnot(None),
+                                ConsumableIssue.department != "")
+                        .distinct()
+    })
+    selected_department = department if department in departments_used else ""
+    all_consumables = db.query(Consumable).order_by(Consumable.category, Consumable.name).all()
+
+    def _period_filter(q):
+        q = q.filter(ConsumableIssue.issued_at >= period_start,
+                     ConsumableIssue.issued_at < period_end)
+        if selected_department:
+            q = q.filter(ConsumableIssue.department == selected_department)
+        if consumable_id:
+            q = q.filter(ConsumableIssue.consumable_id == consumable_id)
+        return q
+
+    # ── SQL aggregations ──────────────────────────────────────────────────
+    total_qty = _period_filter(
+        db.query(func.coalesce(func.sum(ConsumableIssue.qty), 0))
+    ).scalar() or 0
+    total_issues = _period_filter(db.query(func.count(ConsumableIssue.id))).scalar() or 0
+    distinct_receivers = _period_filter(
+        db.query(func.count(func.distinct(ConsumableIssue.issued_to)))
+    ).scalar() or 0
+
+    by_item = (
+        _period_filter(
+            db.query(Consumable.name, func.sum(ConsumableIssue.qty))
+              .join(ConsumableIssue, ConsumableIssue.consumable_id == Consumable.id)
+        )
+        .group_by(Consumable.name)
+        .order_by(func.sum(ConsumableIssue.qty).desc())
+        .limit(10).all()
+    )
+    by_person = (
+        _period_filter(db.query(ConsumableIssue.issued_to, func.sum(ConsumableIssue.qty)))
+        .group_by(ConsumableIssue.issued_to)
+        .order_by(func.sum(ConsumableIssue.qty).desc())
+        .limit(10).all()
+    )
+
+    # ── Detail table (paginated raw log) ───────────────────────────────────
+    detail_query = _period_filter(db.query(ConsumableIssue)).order_by(ConsumableIssue.issued_at.desc())
+    issues, pagination = paginate(detail_query, page=page, per_page=50)
+
+    filters = {
+        "date_from": date_from, "date_to": date_to,
+        "month": month, "year": year,
+        "department": selected_department, "consumable_id": consumable_id,
+    }
+
+    return templates.TemplateResponse("report_consumables.html", ctx(request, db,
+        month=month, year=year,
+        now_year=today.year,
+        date_from=date_from or "",
+        date_to=date_to or "",
+        label_period=label_period,
+        months_th=months_th,
+        departments_used=departments_used,
+        selected_department=selected_department,
+        all_consumables=all_consumables,
+        selected_consumable_id=consumable_id,
+        total_qty=int(total_qty),
+        total_issues=total_issues,
+        distinct_receivers=distinct_receivers,
+        by_item=by_item,
+        by_person=by_person,
+        issues=issues,
+        pagination=pagination,
+        page_query=build_query_string(filters),
+    ))
+
+
 # --- data purge (supervisor only) ------------------------------------------
 _PURGE_MONTHS_TH = ["", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม",
                     "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม",
@@ -2317,11 +2409,20 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
         .all()
     )
     active_branches = db.query(Branch).filter(Branch.enabled == True).order_by(Branch.name).all()
+    consumables = db.query(Consumable).order_by(Consumable.category, Consumable.name).all()
+    consumable_issues = (
+        db.query(ConsumableIssue)
+        .filter(ConsumableIssue.asset_id == asset.id)
+        .order_by(ConsumableIssue.issued_at.desc())
+        .all()
+    )
     return templates.TemplateResponse(
         "asset_detail.html",
         ctx(request, db, asset=asset, history=history,
             employees=_employees_for_picker(db),
-            active_branches=active_branches),
+            active_branches=active_branches,
+            consumables=consumables,
+            consumable_issues=consumable_issues),
     )
 
 
@@ -2467,6 +2568,65 @@ def asset_transfer(asset_id: int, request: Request, db: Session = Depends(get_db
                       extra_note=note.strip() or None)
     db.commit()
     return flash(f"/assets/{asset_id}", f"ย้ายอุปกรณ์ให้ {target.name} แล้ว")
+
+
+@router.post("/assets/{asset_id}/issue-consumable")
+async def asset_issue_consumable(asset_id: int, request: Request, db: Session = Depends(get_db)):
+    """Issue one or more consumables to the employee currently using this
+    asset in a single batch -- one ConsumableIssue row per line, all linked
+    via asset_id for the "what has this machine consumed" history/report."""
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        return flash("/assets", "ไม่พบอุปกรณ์", "danger")
+    if not asset.employee:
+        return flash(f"/assets/{asset_id}",
+                     "เครื่องนี้ยังไม่มีผู้ใช้งาน — มอบหมายให้พนักงานก่อนจึงเบิกวัสดุได้", "danger")
+
+    form = await request.form()
+    consumable_ids = form.getlist("consumable_id")
+    qtys = form.getlist("qty")
+    note = form.get("note", "").strip() or None
+    issued_to = asset.employee.name
+    department = asset.employee.department
+
+    issued_items = []
+    errors = []
+    for cid_raw, qty_raw in zip(consumable_ids, qtys):
+        cid_raw = (cid_raw or "").strip()
+        if not cid_raw:
+            continue  # blank row left over from a removed line
+        try:
+            cid, qty = int(cid_raw), int(qty_raw)
+        except ValueError:
+            continue
+        if qty <= 0:
+            continue
+        item = db.get(Consumable, cid)
+        if not item:
+            continue
+        if item.stock_qty < qty:
+            errors.append(f"{item.name}: สต็อกไม่พอ (เหลือ {item.stock_qty})")
+            continue
+        item.stock_qty -= qty
+        db.add(ConsumableIssue(
+            consumable_id=item.id, asset_id=asset.id,
+            issued_to=issued_to, department=department,
+            qty=qty, note=note,
+            issued_by=request.session.get("user", "web"),
+        ))
+        issued_items.append(f"{item.name} × {qty}")
+
+    if not issued_items and not errors:
+        return flash(f"/assets/{asset_id}", "กรุณาเลือกอย่างน้อย 1 รายการ", "danger")
+
+    db.commit()
+    parts = []
+    if issued_items:
+        parts.append(f"เบิก {', '.join(issued_items)} ให้ {issued_to} แล้ว")
+    if errors:
+        parts.append("ข้าม: " + "; ".join(errors))
+    return flash(f"/assets/{asset_id}", " — ".join(parts),
+                 "success" if issued_items else "warning")
 
 
 @router.post("/assets/{asset_id}/delete")
