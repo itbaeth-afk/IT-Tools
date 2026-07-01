@@ -1081,6 +1081,19 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
     )
     total_assets = db.query(Asset).count()
 
+    # --- Consumables stock ---
+    total_consumable_types = db.query(func.count(Consumable.id)).scalar() or 0
+    low_stock_items = (
+        db.query(Consumable)
+        .filter(Consumable.stock_qty <= Consumable.low_stock_threshold)
+        .order_by(Consumable.stock_qty)
+        .limit(8)
+        .all()
+    )
+    low_stock_count = db.query(func.count(Consumable.id)).filter(
+        Consumable.stock_qty <= Consumable.low_stock_threshold,
+    ).scalar() or 0
+
     # --- Expiring-asset lists for the warranty / Antivirus slide ---
     # The user renews antivirus per-department, so they want a sortable list
     # of "what's about to die" with employee + department visible, not a
@@ -1227,6 +1240,9 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             recent_tickets=recent_tickets,
             recent_events=recent_events,
             total_assets=total_assets,
+            total_consumable_types=total_consumable_types,
+            low_stock_items=low_stock_items,
+            low_stock_count=low_stock_count,
             pending=pending,
             warranty_expiring=warranty_expiring,
             antivirus_expiring=antivirus_expiring,
@@ -2710,12 +2726,12 @@ _EMP_IMPORT_HEADERS = {
 }
 
 
-def _resolve_header(cell_value: str) -> str | None:
+def _resolve_header(cell_value: str, headers_map: dict = _EMP_IMPORT_HEADERS) -> str | None:
     """Match a header cell to a canonical field name (or None if unknown)."""
     if not cell_value:
         return None
     norm = str(cell_value).strip().lower()
-    for canonical, aliases in _EMP_IMPORT_HEADERS.items():
+    for canonical, aliases in headers_map.items():
         if norm in aliases:
             return canonical
     return None
@@ -3117,11 +3133,56 @@ def consumables_list(request: Request, db: Session = Depends(get_db),
         .all()
     )
 
+    # Autocomplete suggestions for the "new item" form -- pulled from the
+    # whole team's existing catalog (not per-browser), so e.g. one admin's
+    # "Logitech" suggests itself to the next admin adding a mouse.
+    def _distinct(col):
+        return sorted({v for (v,) in db.query(col).filter(col.isnot(None), col != "").distinct()})
+
     return templates.TemplateResponse(
         "consumables.html",
         ctx(request, db, items=items, by_user=by_user,
             CATEGORIES=ConsumableCategory.ALL,
-            filters={"category": category, "q": q, "low": low}),
+            filters={"category": category, "q": q, "low": low},
+            name_options=_distinct(Consumable.name),
+            brand_options=_distinct(Consumable.brand),
+            model_options=_distinct(Consumable.model),
+            unit_options=_distinct(Consumable.unit)),
+    )
+
+
+@router.get("/consumables/export.xlsx")
+def consumables_export(db: Session = Depends(get_db)):
+    """Current inventory as xlsx — same columns as the import template, so
+    an exported file can be edited and re-imported directly.
+
+    Must stay registered before `/consumables/{cid}` -- Starlette matches
+    routes in registration order, and `{cid}: int` would otherwise catch
+    "export.xlsx" first and fail its int conversion with a 422.
+    """
+    from io import BytesIO
+    from fastapi.responses import StreamingResponse
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Consumables"
+    ws.append(_CONSUMABLE_EXPORT_HEADERS)
+    for it in db.query(Consumable).order_by(Consumable.category, Consumable.name).all():
+        ws.append([
+            it.name, it.category, it.brand or "", it.model or "",
+            it.unit, it.stock_qty, it.low_stock_threshold,
+        ])
+    for col, width in zip("ABCDEFG", (28, 14, 16, 18, 10, 12, 18)):
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = "A2"
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition":
+                 'attachment; filename="consumables_export.xlsx"'},
     )
 
 
@@ -3222,3 +3283,131 @@ def consumables_delete(cid: int, db: Session = Depends(get_db)):
         db.delete(item)
         db.commit()
     return flash("/consumables", "ลบรายการแล้ว")
+
+
+# === Consumables bulk import / export ======================================
+_CONSUMABLE_IMPORT_HEADERS = {
+    "name":                ("name", "ชื่อ", "ชื่อรายการ"),
+    "category":            ("category", "หมวด", "ประเภท"),
+    "brand":               ("brand", "ยี่ห้อ"),
+    "model":               ("model", "รุ่น"),
+    "unit":                ("unit", "หน่วย"),
+    "stock_qty":           ("stock_qty", "stock", "สต็อก", "สต็อกตั้งต้น", "จำนวน"),
+    "low_stock_threshold": ("low_stock_threshold", "threshold", "เกณฑ์เตือน", "เกณฑ์เตือนใกล้หมด"),
+}
+_CONSUMABLE_EXPORT_HEADERS = [
+    "name", "category", "brand", "model", "unit", "stock_qty", "low_stock_threshold",
+]
+
+
+@router.get("/consumables/import/template.xlsx")
+def consumables_import_template():
+    """Empty xlsx template with the expected columns + one example row."""
+    from io import BytesIO
+    from openpyxl import Workbook
+    from fastapi.responses import StreamingResponse
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Consumables"
+    ws.append(_CONSUMABLE_EXPORT_HEADERS)
+    ws.append(["เมาส์ Logitech", ConsumableCategory.MOUSE, "Logitech", "M185", "ชิ้น", 10, 5])
+    for col, width in zip("ABCDEFG", (28, 14, 16, 18, 10, 12, 18)):
+        ws.column_dimensions[col].width = width
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition":
+                 'attachment; filename="consumables_template.xlsx"'},
+    )
+
+
+@router.post("/consumables/import")
+async def consumables_import(request: Request, db: Session = Depends(get_db)):
+    """Bulk-create from xlsx. Matches existing rows by name+brand+model
+    (case-insensitive) and skips them untouched -- re-importing a file never
+    silently changes stock counts that are already tracked in the system."""
+    from openpyxl import load_workbook
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "file"):
+        return flash("/consumables", "ไม่ได้แนบไฟล์", "danger")
+    try:
+        wb = load_workbook(upload.file, read_only=True, data_only=True)
+    except Exception as e:
+        return flash("/consumables", f"อ่านไฟล์ไม่ได้: {e}", "danger")
+    ws = wb.active
+
+    rows = ws.iter_rows(values_only=True)
+    try:
+        header_row = next(rows)
+    except StopIteration:
+        return flash("/consumables", "ไฟล์ว่างเปล่า", "danger")
+    col_map: dict[str, int] = {}
+    for idx, h in enumerate(header_row):
+        canon = _resolve_header(h, _CONSUMABLE_IMPORT_HEADERS)
+        if canon:
+            col_map[canon] = idx
+    if "name" not in col_map:
+        return flash("/consumables",
+                     "ไม่พบคอลัมน์ 'name' — ดาวน์โหลด template ก่อน", "danger")
+
+    def cell(row, key):
+        idx = col_map.get(key)
+        if idx is None or idx >= len(row):
+            return ""
+        v = row[idx]
+        return str(v).strip() if v is not None else ""
+
+    def cell_int(row, key, default):
+        raw = cell(row, key)
+        try:
+            return max(0, int(float(raw)))
+        except ValueError:
+            return default
+
+    existing_keys = {
+        (c.name.lower(), (c.brand or "").lower(), (c.model or "").lower())
+        for c in db.query(Consumable).all()
+    }
+
+    created = 0
+    skipped: list[str] = []
+    for line_no, row in enumerate(rows, start=2):
+        if row is None or all(v in (None, "") for v in row):
+            continue
+        name = cell(row, "name")
+        if not name:
+            skipped.append(f"แถว {line_no}: ไม่มีชื่อรายการ")
+            continue
+        brand = cell(row, "brand") or None
+        model = cell(row, "model") or None
+        key = (name.lower(), (brand or "").lower(), (model or "").lower())
+        if key in existing_keys:
+            skipped.append(f"แถว {line_no}: '{name}' มีอยู่แล้ว")
+            continue
+        category = cell(row, "category") or ConsumableCategory.OTHER
+        if category not in ConsumableCategory.ALL:
+            category = ConsumableCategory.OTHER
+        unit = cell(row, "unit") or "ชิ้น"
+        db.add(Consumable(
+            name=name, category=category, brand=brand, model=model, unit=unit,
+            stock_qty=cell_int(row, "stock_qty", 0),
+            low_stock_threshold=cell_int(row, "low_stock_threshold", 5),
+        ))
+        existing_keys.add(key)
+        created += 1
+    db.commit()
+
+    parts = [f"นำเข้าเสร็จ: เพิ่ม {created} รายการ"]
+    if skipped:
+        parts.append(f"ข้าม {len(skipped)}")
+        for s in skipped[:5]:
+            parts.append("· " + s)
+        if len(skipped) > 5:
+            parts.append(f"… และอีก {len(skipped) - 5} แถว")
+    return flash("/consumables", " — ".join(parts),
+                 "success" if created else "warning")

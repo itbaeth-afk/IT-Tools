@@ -354,6 +354,36 @@ Key state machine in `telegram_bot.py`:
 **Downtime from bot tickets** (set at close time by `ticket_resolve()`, not at creation):
 same rules as web — high+due_date → `due_date 23:59 − created_at`, else `now − created_at`.
 
+## Consumables (วัสดุสิ้นเปลือง)
+
+`Consumable` (catalog row, one per product type) + `ConsumableIssue` (append-only
+"เบิก" log) in `models.py`. Routes in `web.py` under `/consumables`.
+
+- **Import / export** (`/consumables/import`, `/consumables/import/template.xlsx`,
+  `/consumables/export.xlsx`) mirror the employee bulk-import pattern —
+  `_resolve_header()` was generalized to take a `headers_map` param so both
+  features share it (see `_CONSUMABLE_IMPORT_HEADERS` vs `_EMP_IMPORT_HEADERS`).
+- **Import matching key**: `(name, brand, model)` case-insensitive. A row that
+  matches an existing item is **skipped**, never merged — re-importing a file
+  must not silently change stock counts already tracked in the system. Bulk
+  import is for adding new catalog rows, not for restocking (`/consumables/{id}/restock`
+  does that, deliberately, one item at a time).
+- **`/consumables/export.xlsx` must stay registered before `/consumables/{cid}`**
+  (same rule as `/assets/export.xlsx` vs `/assets/{asset_id}`) — Starlette
+  matches routes in registration order, and `{cid}: int` would otherwise catch
+  the literal path `export.xlsx` first and fail its int conversion with a 422.
+  `/consumables/import/template.xlsx` doesn't have this problem — it has 3
+  path segments, `/consumables/{cid}` only 2, so they never collide.
+- **Autocomplete on the "เพิ่มรายการ" modal** (name/brand/model/unit): plain
+  `<input list="...">` + server-rendered `<datalist>`, populated from
+  `SELECT DISTINCT` over the whole `consumables` table (not per-browser
+  `localStorage` like `verified_by` — brand/model are catalog facts the whole
+  team should see suggested, not one admin's typing history).
+- **Dashboard stock widget**: `dashboard()` computes `low_stock_count` /
+  `low_stock_items` (top 8, `stock_qty <= low_stock_threshold`) and
+  `total_consumable_types`. Rendered as an alert-strip chip (only when
+  `low_stock_count > 0`) plus a card in the right column below "งานในมือเจ้าหน้าที่".
+
 ## Data purge (supervisor-only tab in `/settings`)
 
 Lives as a tab inside `/settings?tab=purge`, not a standalone page.
@@ -380,6 +410,12 @@ Three-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend / Asset 
 - **Pause persistence**: stored in `localStorage` key `dashboardCarouselPaused`. Re-asserted on every `slid.bs.carousel` event so manual arrow clicks don't restart auto-advance.
 - **Chart resize**: `window.dispatchEvent(new Event('resize'))` is fired on `slid.bs.carousel` so ApexCharts inside previously-hidden slides recalculate their width correctly.
 - The pause button (`#chartPauseBtn`) toggles between play/pause icon and calls `carousel.cycle()` / `carousel.pause()`.
+
+## Long tables & scroll-to-top button
+
+- **`.table-wrap.scrollable`** (add alongside the existing `.table-wrap` class): caps a table at `65vh` with a sticky header, for tables that scale with data volume and have no pagination (currently only Settings → พนักงาน — a ~300-person org with no employee pagination). Plain `.table-wrap` tables are left alone.
+- **The max-height/overflow-y must live on `.table-responsive`, not `.table-wrap`** ([app.css](platform/backend/app/static/app.css)). Bootstrap's `.table-responsive` already sets `overflow-x: auto`, which makes *it* the scroll container the sticky `thead th` resolves against. Putting the vertical scroll on the outer `.table-wrap` instead leaves the header scrolling away with the body — looks fine until you actually scroll.
+- **Scroll-to-top button**: `#scrollTopBtn` in `base.html`, styled by `.scroll-top-btn` in `app.css`, site-wide (every logged-in page, not just long tables). Shows once `window.scrollY > 400`, smooth-scrolls to `0` on click. Hidden in `@media print`.
 
 ## Common tasks
 
@@ -474,6 +510,23 @@ all dropdowns will be empty.
 - Don't remove the `while ($true)` loop around `Show-MainWindow` in the
   collector entry point — it's what makes logout + re-login work without
   restarting the `.exe`.
+- Don't put `.table-wrap.scrollable`'s `max-height`/`overflow-y` on `.table-wrap`
+  itself — it has to go on the nested `.table-responsive`, or the sticky
+  `thead th` resolves against the wrong scroll ancestor and scrolls away with
+  the body instead of staying pinned.
+- Don't render the branch list as a checkbox-per-branch group on the printed
+  F-IT-01 form (`ticket_print.html`) — print `ticket.branch` as plain text.
+  A checkbox list doesn't scale past 3 branches and drifts from the live
+  preview.
+- Don't register a literal-path GET route (e.g. `/consumables/export.xlsx`)
+  *after* a same-length `GET /consumables/{cid}` route — Starlette matches in
+  registration order, so `{cid}: int` catches the literal path first and
+  fails its int conversion with a 422. Register literal routes for a resource
+  before its `{id}` route (see `/assets/export.xlsx` and
+  `/consumables/export.xlsx` for the existing examples).
+- Don't move consumable brand/model/name/unit autocomplete to `localStorage`
+  — it's server-rendered `<datalist>` from `SELECT DISTINCT` on purpose, so
+  suggestions reflect the whole team's catalog, not one admin's browser.
 
 ## Useful one-liners
 

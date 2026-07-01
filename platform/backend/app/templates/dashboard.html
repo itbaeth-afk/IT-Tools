@@ -16,7 +16,7 @@
    Tier 2 (one-line muted): FYI — AV warn 30d / stale sync 60d
    Drop the chip icons; the border-left stripe + text already carries the
    semantic. Keeping 5 emoji-icons made "5 emergencies" out of 1-2 real ones. #}
-{% if urgent_count or overdue_count or av_expired_count or missing_root_cause %}
+{% if urgent_count or overdue_count or av_expired_count or missing_root_cause or low_stock_count %}
 <div class="alert-strip">
   {% if urgent_count %}
   <a class="chip danger" href="/tickets?priority=urgent">
@@ -36,6 +36,11 @@
   {% if missing_root_cause %}
   <a class="chip warn" href="/reports/tickets">
     <span>ขาด Root Cause <strong>{{ missing_root_cause }}</strong> ใบ</span>
+  </a>
+  {% endif %}
+  {% if low_stock_count %}
+  <a class="chip warn" href="/consumables?low=1">
+    <span>วัสดุใกล้หมด <strong>{{ low_stock_count }}</strong> รายการ</span>
   </a>
   {% endif %}
 </div>
@@ -385,6 +390,39 @@
           {% endfor %}
         {% else %}
           <p class="text-muted mb-0">ยังไม่มีเจ้าหน้าที่ — <a href="/settings?tab=staff">กรุณาเพิ่มที่หน้าตั้งค่า</a></p>
+        {% endif %}
+      </div>
+    </div>
+
+    {# === Consumables stock === #}
+    <div class="card mt-3">
+      <div class="card-body">
+        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+          <h2 class="card-title mb-0"><i class="bi bi-box-seam"></i> สต็อกวัสดุสิ้นเปลือง</h2>
+          <a href="/consumables" class="btn btn-sm btn-outline-secondary">ดูทั้งหมด</a>
+        </div>
+        <p class="small text-muted mb-2">
+          รวม {{ total_consumable_types }} รายการ ·
+          {% if low_stock_count %}
+            <span class="text-warning-emphasis fw-semibold">ใกล้หมด {{ low_stock_count }} รายการ</span>
+          {% else %}
+            ไม่มีรายการใกล้หมด ✓
+          {% endif %}
+        </p>
+        {% if low_stock_items %}
+        <ul class="list-unstyled mb-0">
+          {% for it in low_stock_items %}
+          <li class="d-flex justify-content-between align-items-center py-1 {% if not loop.last %}border-bottom{% endif %}">
+            <a href="/consumables/{{ it.id }}" class="text-decoration-none text-reset text-truncate me-2">
+              {{ it.name }}
+              {% if it.brand or it.model %}<small class="text-muted">— {{ it.brand or '' }} {{ it.model or '' }}</small>{% endif %}
+            </a>
+            <span class="badge bg-warning text-dark">{{ it.stock_qty }} {{ it.unit }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% elif total_consumable_types == 0 %}
+        <p class="text-muted mb-0">ยังไม่มีรายการ — <a href="/consumables">เพิ่มที่หน้าวัสดุสิ้นเปลือง</a></p>
         {% endif %}
       </div>
     </div>
