@@ -73,6 +73,9 @@
     {% block content %}{% endblock %}
   </main>
 </div>
+<button type="button" id="scrollTopBtn" class="scroll-top-btn" aria-label="เลื่อนขึ้นบนสุด" title="เลื่อนขึ้นบนสุด">
+  <i class="bi bi-arrow-up" aria-hidden="true"></i>
+</button>
 {% else %}
   {% block guest %}{% endblock %}
 {% endif %}
@@ -124,6 +127,18 @@
     // bfcache restore: form was mid-submit when user hit back, re-enable.
     if (e.persisted) document.querySelectorAll('form').forEach(reset);
   });
+})();
+
+// Scroll-to-top button: shown once the page has scrolled past one
+// screen, so long lists (e.g. Settings > employees) always have a
+// quick way back up.
+(function () {
+  const btn = document.getElementById('scrollTopBtn');
+  if (!btn) return;
+  const toggle = () => btn.classList.toggle('show', window.scrollY > 400);
+  window.addEventListener('scroll', toggle, { passive: true });
+  toggle();
+  btn.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
 })();
 </script>
 {% block scripts %}{% endblock %}

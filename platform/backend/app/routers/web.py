@@ -1673,11 +1673,10 @@ def ticket_print(ticket_id: int, request: Request, db: Session = Depends(get_db)
     ticket = db.get(Ticket, ticket_id)
     if not ticket:
         return RedirectResponse("/tickets?msg=ไม่พบใบงาน&kind=danger", status_code=303)
-    branches = db.query(Branch).filter(Branch.enabled == True).order_by(Branch.name).all()
     return templates.TemplateResponse(
         "ticket_print.html",
         ctx(request, db, ticket=ticket, form_effective_date="6 มกราคม 2564",
-            branches=branches, TICKET_RESULT_LABELS=TicketResult.LABELS),
+            TICKET_RESULT_LABELS=TicketResult.LABELS),
     )
 
 
@@ -2900,8 +2899,8 @@ def options_branch_new(db: Session = Depends(get_db), name: str = Form(...)):
     n = name.strip()
     if not n:
         return flash(_OPTIONS_FLASH_URL, "ใส่ชื่อสาขาก่อน", "danger")
-    if db.query(func.count(Branch.id)).scalar() >= 3:
-        return flash(_OPTIONS_FLASH_URL, "เพิ่มสาขาได้สูงสุด 3 รายการ", "danger")
+    if db.query(func.count(Branch.id)).scalar() >= 20:
+        return flash(_OPTIONS_FLASH_URL, "เพิ่มสาขาได้สูงสุด 20 รายการ", "danger")
     if db.query(Branch).filter(func.lower(Branch.name) == n.lower()).first():
         return flash(_OPTIONS_FLASH_URL, f"มี '{n}' อยู่แล้ว", "danger")
     db.add(Branch(name=n))

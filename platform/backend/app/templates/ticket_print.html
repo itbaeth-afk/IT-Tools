@@ -84,7 +84,7 @@
 
   /* Checkbox group */
   .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; margin-top: 4px; }
-  .chk { display: flex; align-items: flex-start; gap: 6px; }
+  .chk { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
   .chk .box {
     display: inline-block; width: 14px; height: 14px;
     border: 1.5px solid #000; flex-shrink: 0; margin-top: 2px;
@@ -154,16 +154,7 @@
       </div>
       <div class="field">
         <span class="lbl">สาขา:</span>
-        {% if branches %}
-          {% for b in branches %}
-          <span class="chk {% if (ticket.branch or '')|lower == b.name|lower %}checked{% endif %}" style="display:inline-flex">
-            <span class="box"></span>{{ b.name }}
-          </span>
-          {% if not loop.last %}&nbsp;{% endif %}
-          {% endfor %}
-        {% else %}
-          <span>{{ ticket.branch or '-' }}</span>
-        {% endif %}
+        <span class="val" style="overflow-wrap:anywhere; word-break:break-word;">{{ ticket.branch or '' }}</span>
       </div>
       <div class="field">
         <span class="lbl">วันที่แจ้ง:</span>

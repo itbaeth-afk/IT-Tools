@@ -289,10 +289,11 @@ class TicketResult:
 
 `Branch` model has an `enabled` Boolean column (default `True`). Key rules:
 
-- **Settings → ตัวเลือก → สาขา**: max 3 branches total. Each row shows a toggle button (POST `/options/branch/{id}/toggle`) and disabled ones get a grey badge.
-- **`active_branches`**: computed as `[b for b in branches if b.enabled]` in routes that drive dropdowns (Settings employee modals, asset_detail edit modal, ticket_new_form, ticket_print). Never show disabled branches in dropdowns.
+- **Settings → ตัวเลือก → สาขา**: max 20 branches total. Each row shows a toggle button (POST `/options/branch/{id}/toggle`) and disabled ones get a grey badge.
+- **`active_branches`**: computed as `[b for b in branches if b.enabled]` in routes that drive dropdowns (Settings employee modals, asset_detail edit modal, ticket_new_form). Never show disabled branches in dropdowns.
 - **`legacy._get_options()`**: filters `Branch.enabled == True` so the collector only receives active branches.
-- **`ticket_new_form()` / `ticket_print()`**: query `Branch.enabled == True` directly.
+- **`ticket_new_form()`**: queries `Branch.enabled == True` directly.
+- **`ticket_print()`**: prints `ticket.branch` as plain text (not a checkbox list of all branches) — the printed F-IT-01 form only has room for the one branch that applies to this ticket, and a checkbox-per-branch layout doesn't scale once the branch count is no longer fixed at 3.
 - Branch is recorded on `Ticket.branch` from `emp.branch` at ticket-creation time (bot uses employee's branch automatically — users cannot choose branch in the bot).
 
 DB migration (run once on each environment):
