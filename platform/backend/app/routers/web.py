@@ -1296,7 +1296,9 @@ def tickets_list(
     category: str | None = None,
     priority: str | None = None,
     branch: str | None = None,
-    assignee: int | None = None,
+    assignee: str | None = None,   # raw query string -- the filter <select>
+                                    # auto-submits "" for "no selection", and
+                                    # FastAPI won't coerce "" to an int None
     q: str | None = None,
     overdue: str | None = None,    # '1' = due_date < today + status open
     asset_id: int | None = None,
@@ -1304,12 +1306,13 @@ def tickets_list(
     page: int = 1,
 ):
     today = date.today()
+    assignee_id = int(assignee) if assignee else None
 
     # Smart default — `/tickets` with no params loads the admin's triage
     # queue (open tickets) instead of "all 50 ever, including done". Click
     # the "ทั้งหมด" chip in the UI to bypass via `?show=all`.
     smart_default = False
-    any_filter_set = any([status, category, priority, branch, assignee, q,
+    any_filter_set = any([status, category, priority, branch, assignee_id, q,
                           overdue, asset_id])
     if not any_filter_set and show != "all":
         status = "open"
@@ -1331,8 +1334,8 @@ def tickets_list(
             query = query.filter(Ticket.priority == priority)
     if branch:
         query = query.filter(Ticket.branch == branch)
-    if assignee:
-        query = query.filter(Ticket.assigned_user_id == assignee)
+    if assignee_id:
+        query = query.filter(Ticket.assigned_user_id == assignee_id)
     if overdue == "1":
         query = query.filter(
             Ticket.due_date.isnot(None),
@@ -1411,7 +1414,7 @@ def tickets_list(
 
     filters = {
         "status": status, "category": category, "priority": priority,
-        "branch": branch, "assignee": assignee, "q": q,
+        "branch": branch, "assignee": assignee_id, "q": q,
         "overdue": overdue, "asset_id": asset_id,
     }
 
@@ -1440,9 +1443,9 @@ def tickets_list(
                 "label": f"สาขา: {branch}",
                 "remove": _build_chip_remove_url(filters, "branch"),
             })
-        if assignee:
-            staff_user = next((s for s in staff if s.id == assignee), None)
-            label = staff_user.full_name or staff_user.username if staff_user else f"#{assignee}"
+        if assignee_id:
+            staff_user = next((s for s in staff if s.id == assignee_id), None)
+            label = staff_user.full_name or staff_user.username if staff_user else f"#{assignee_id}"
             active_chips.append({
                 "label": f"ผู้รับผิดชอบ: {label}",
                 "remove": _build_chip_remove_url(filters, "assignee"),
