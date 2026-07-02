@@ -2920,24 +2920,29 @@ def employees_new(
     fn, ln = first_name.strip(), last_name.strip()
     values = dict(first_name=fn, last_name=ln, department=department, branch=branch,
                   email=email, phone=phone, telegram_chat_id=telegram_chat_id)
+    tg = telegram_chat_id.strip() or None
     errors: dict[str, str] = {}
     if not fn:
         errors["first_name"] = "ต้องใส่ชื่อ"
     if not ln:
         errors["last_name"] = "ต้องใส่นามสกุล"
+    # Telegram ID stays a hard block (no confirm-anyway) -- it's the
+    # identity key the bot/collector match employees by, so a duplicate
+    # would make ticket routing ambiguous, unlike name/email.
+    if tg and db.query(Employee).filter(Employee.telegram_chat_id == tg).first():
+        errors["telegram_chat_id"] = "Telegram ID นี้มีผู้ใช้งานแล้ว"
     if errors:
         return form_error(request, db, "employees.html", _employees_page_ctx(db),
                           open_modal="newEmpModal", errors=errors, values=values)
 
     name = f"{fn} {ln}"
     e = email.strip() or None
-    tg = telegram_chat_id.strip() or None
 
     # Allow duplicates (an admin may knowingly re-enter someone, or two
     # people can legitimately share a work email) but warn first so it's
     # a deliberate choice, not a silent double-entry. Name match takes
     # priority since it's the case the name-suggest typeahead is meant to
-    # catch; email/telegram catch the cases where the name was typo'd too.
+    # catch; email catches the case where the name was typo'd too.
     dup_msg = None
     name_clash = db.query(Employee).filter(func.lower(Employee.name) == name.lower()).first()
     if name_clash:
@@ -2945,8 +2950,6 @@ def employees_new(
                    f"({name_clash.department or 'ไม่ระบุแผนก'}) ต้องการเพิ่มเป็นคนใหม่ต่อหรือไม่?")
     elif e and db.query(Employee).filter(func.lower(Employee.email) == e.lower()).first():
         dup_msg = f"อีเมล '{e}' มีพนักงานคนอื่นใช้อยู่แล้ว ต้องการเพิ่มพนักงานคนนี้ต่อหรือไม่?"
-    elif tg and db.query(Employee).filter(Employee.telegram_chat_id == tg).first():
-        dup_msg = "Telegram ID นี้มีพนักงานคนอื่นใช้อยู่แล้ว ต้องการเพิ่มพนักงานคนนี้ต่อหรือไม่?"
     if dup_msg and not confirm_duplicate:
         return form_error(request, db, "employees.html", _employees_page_ctx(db),
                           open_modal="newEmpModal", values=values, warning=dup_msg)
@@ -3011,17 +3014,24 @@ def employees_edit(
     fn, ln = first_name.strip(), last_name.strip()
     values = dict(first_name=fn, last_name=ln, department=department, branch=branch,
                   email=email, phone=phone, telegram_chat_id=telegram_chat_id, next=nxt)
+    new_tg = telegram_chat_id.strip() or None
     errors: dict[str, str] = {}
     if not fn:
         errors["first_name"] = "ต้องใส่ชื่อ"
     if not ln:
         errors["last_name"] = "ต้องใส่นามสกุล"
+    # Telegram ID stays a hard block (no confirm-anyway) -- see employees_new.
+    if new_tg:
+        tg_clash = (db.query(Employee)
+                    .filter(Employee.telegram_chat_id == new_tg, Employee.id != emp.id)
+                    .first())
+        if tg_clash:
+            errors["telegram_chat_id"] = "Telegram ID นี้มีผู้ใช้งานแล้ว"
     if errors:
         return _employees_edit_error(request, db, eid, redirect_url, errors=errors, values=values)
 
     new_name = f"{fn} {ln}"
     new_email = email.strip() or None
-    new_tg = telegram_chat_id.strip() or None
 
     dup_msg = None
     name_clash = (db.query(Employee)
@@ -3036,12 +3046,6 @@ def employees_edit(
                          Employee.id != emp.id).first())
         if clash:
             dup_msg = f"อีเมล '{new_email}' มีพนักงานคนอื่นใช้อยู่แล้ว ต้องการบันทึกต่อหรือไม่?"
-    if not dup_msg and new_tg:
-        clash = (db.query(Employee)
-                 .filter(Employee.telegram_chat_id == new_tg,
-                         Employee.id != emp.id).first())
-        if clash:
-            dup_msg = "Telegram ID นี้มีพนักงานคนอื่นใช้อยู่แล้ว ต้องการบันทึกต่อหรือไม่?"
     if dup_msg and not confirm_duplicate:
         return _employees_edit_error(request, db, eid, redirect_url, values=values, warning=dup_msg)
 

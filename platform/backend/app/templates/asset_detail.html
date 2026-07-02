@@ -503,9 +503,11 @@
           </div>
           <div class="col-6">
             <label class="form-label small">Telegram ID</label>
-            <input type="text" class="form-control" name="telegram_chat_id" id="edit-emp-tg"
+            <input type="text" class="form-control {% if edit_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"
+                   name="telegram_chat_id" id="edit-emp-tg"
                    placeholder="ตัวเลข Telegram ID"
                    value="{{ form_values.telegram_chat_id if (edit_open and form_values) else (asset.employee.telegram_chat_id or '') }}">
+            {% if edit_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback">{{ form_errors.telegram_chat_id }}</div>{% endif %}
           </div>
         </div>
       </div>

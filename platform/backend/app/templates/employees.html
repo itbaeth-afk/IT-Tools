@@ -147,9 +147,12 @@
                     {% if this_open and 'last_name' in form_errors %}<div class="invalid-feedback">{{ form_errors.last_name }}</div>{% endif %}
                   </div>
                   <div class="col-md-6"><label class="form-label">Telegram ID</label>
-                    <input class="form-control" name="telegram_chat_id"
+                    <input class="form-control {% if this_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"
+                           name="telegram_chat_id"
                            value="{{ form_values.telegram_chat_id if (this_open and form_values) else (emp.telegram_chat_id or '') }}"
-                           placeholder="(ไม่บังคับ)"></div>
+                           placeholder="(ไม่บังคับ)">
+                    {% if this_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback">{{ form_errors.telegram_chat_id }}</div>{% endif %}
+                  </div>
                   <div class="col-md-6"><label class="form-label">แผนก</label>
                     <select class="form-select" name="department">
                       <option value="">-- ไม่ระบุ --</option>
@@ -236,8 +239,11 @@
             <div class="alert alert-info small mb-0 py-2"></div>
           </div>
           <div class="col-md-6"><label class="form-label">Telegram ID</label>
-            <input class="form-control" name="telegram_chat_id" placeholder="(ไม่บังคับ)"
-                   value="{{ form_values.telegram_chat_id if (new_open and form_values) else '' }}"></div>
+            <input class="form-control {% if new_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"
+                   name="telegram_chat_id" placeholder="(ไม่บังคับ)"
+                   value="{{ form_values.telegram_chat_id if (new_open and form_values) else '' }}">
+            {% if new_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback">{{ form_errors.telegram_chat_id }}</div>{% endif %}
+          </div>
           <div class="col-md-6"><label class="form-label">แผนก</label>
             <select class="form-select" name="department">
               <option value="">-- ไม่ระบุ --</option>
