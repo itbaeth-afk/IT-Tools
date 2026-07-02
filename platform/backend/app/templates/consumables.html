@@ -105,7 +105,9 @@
             </tr>
 
             {# Issue (เบิก) modal #}
-            <div class="modal fade" id="issueModal-{{ it.id }}" tabindex="-1">
+            {% set issue_open = (open_modal == 'issueModal-' ~ it.id) %}
+            <div class="modal fade" id="issueModal-{{ it.id }}" tabindex="-1"
+                 data-reopen="{% if issue_open %}true{% endif %}">
               <div class="modal-dialog">
                 <div class="modal-content">
                   <form method="post" action="/consumables/{{ it.id }}/issue">
@@ -118,20 +120,28 @@
                       <div class="row g-2">
                         <div class="col-12">
                           <label class="form-label">ผู้รับ (ชื่อพนักงาน) *</label>
-                          <input class="form-control" name="issued_to" required>
+                          <input class="form-control {% if issue_open and 'issued_to' in form_errors %}is-invalid{% endif %}"
+                                 name="issued_to" required
+                                 value="{{ form_values.issued_to if (issue_open and form_values) else '' }}">
+                          {% if issue_open and 'issued_to' in form_errors %}<div class="invalid-feedback">{{ form_errors.issued_to }}</div>{% endif %}
                         </div>
                         <div class="col-md-7">
                           <label class="form-label">แผนก</label>
-                          <input class="form-control" name="department">
+                          <input class="form-control" name="department"
+                                 value="{{ form_values.department if (issue_open and form_values) else '' }}">
                         </div>
                         <div class="col-md-5">
                           <label class="form-label">จำนวน *</label>
-                          <input class="form-control" type="number" name="qty" value="1" min="1"
+                          <input class="form-control {% if issue_open and 'qty' in form_errors %}is-invalid{% endif %}"
+                                 type="number" name="qty"
+                                 value="{{ form_values.qty if (issue_open and form_values) else 1 }}" min="1"
                                  max="{{ it.stock_qty }}" required>
+                          {% if issue_open and 'qty' in form_errors %}<div class="invalid-feedback">{{ form_errors.qty }}</div>{% endif %}
                         </div>
                         <div class="col-12">
                           <label class="form-label">หมายเหตุ</label>
-                          <input class="form-control" name="note" placeholder="เช่น ทดแทนของเสีย">
+                          <input class="form-control" name="note" placeholder="เช่น ทดแทนของเสีย"
+                                 value="{{ form_values.note if (issue_open and form_values) else '' }}">
                         </div>
                       </div>
                     </div>
@@ -205,7 +215,8 @@
 </div>
 
 {# Add new item modal #}
-<div class="modal fade" id="newItemModal" tabindex="-1">
+{% set new_item_open = (open_modal == 'newItemModal') %}
+<div class="modal fade" id="newItemModal" tabindex="-1" data-reopen="{% if new_item_open %}true{% endif %}">
   <div class="modal-dialog modal-lg">
     <div class="modal-content">
       <form method="post" action="/consumables/new">
@@ -217,40 +228,49 @@
           <div class="row g-2">
             <div class="col-md-7">
               <label class="form-label">ชื่อรายการ *</label>
-              <input class="form-control" name="name" required placeholder="เช่น เมาส์ หรือคีย์บอร์ด"
-                     list="nameHistoryList" autocomplete="off">
+              <input class="form-control {% if new_item_open and 'name' in form_errors %}is-invalid{% endif %}"
+                     name="name" required placeholder="เช่น เมาส์ หรือคีย์บอร์ด"
+                     list="nameHistoryList" autocomplete="off"
+                     value="{{ form_values.name if (new_item_open and form_values) else '' }}">
+              {% if new_item_open and 'name' in form_errors %}<div class="invalid-feedback">{{ form_errors.name }}</div>{% endif %}
               <datalist id="nameHistoryList">
                 {% for v in name_options %}<option value="{{ v }}">{% endfor %}
               </datalist>
             </div>
             <div class="col-md-5">
               <label class="form-label">หมวด</label>
+              {% set cur_cat = form_values.category if (new_item_open and form_values) else '' %}
               <select class="form-select" name="category">
-                {% for c in CATEGORIES %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
+                {% for c in CATEGORIES %}<option value="{{ c }}" {% if cur_cat == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
               </select>
             </div>
             <div class="col-md-6"><label class="form-label">ยี่ห้อ</label>
-              <input class="form-control" name="brand" list="brandHistoryList" autocomplete="off">
+              <input class="form-control" name="brand" list="brandHistoryList" autocomplete="off"
+                     value="{{ form_values.brand if (new_item_open and form_values) else '' }}">
               <datalist id="brandHistoryList">
                 {% for v in brand_options %}<option value="{{ v }}">{% endfor %}
               </datalist>
             </div>
             <div class="col-md-6"><label class="form-label">รุ่น</label>
-              <input class="form-control" name="model" list="modelHistoryList" autocomplete="off">
+              <input class="form-control" name="model" list="modelHistoryList" autocomplete="off"
+                     value="{{ form_values.model if (new_item_open and form_values) else '' }}">
               <datalist id="modelHistoryList">
                 {% for v in model_options %}<option value="{{ v }}">{% endfor %}
               </datalist>
             </div>
             <div class="col-md-4"><label class="form-label">หน่วย</label>
-              <input class="form-control" name="unit" value="ชิ้น" list="unitHistoryList" autocomplete="off">
+              <input class="form-control" name="unit" list="unitHistoryList" autocomplete="off"
+                     value="{{ form_values.unit if (new_item_open and form_values) else 'ชิ้น' }}">
               <datalist id="unitHistoryList">
                 {% for v in unit_options %}<option value="{{ v }}">{% endfor %}
               </datalist>
             </div>
             <div class="col-md-4"><label class="form-label">สต็อกตั้งต้น</label>
-              <input class="form-control" type="number" name="stock_qty" value="0" min="0"></div>
+              <input class="form-control" type="number" name="stock_qty" min="0"
+                     value="{{ form_values.stock_qty if (new_item_open and form_values) else 0 }}"></div>
             <div class="col-md-4"><label class="form-label">เกณฑ์เตือนใกล้หมด</label>
-              <input class="form-control" type="number" name="low_stock_threshold" value="5" min="0"></div>
+              <input class="form-control" type="number" name="low_stock_threshold" min="0"
+                     value="{{ form_values.low_stock_threshold if (new_item_open and form_values) else 5 }}"></div>
           </div>
         </div>
         <div class="modal-footer">
@@ -263,7 +283,9 @@
 </div>
 
 {# Import modal — POST multipart/form-data to /consumables/import #}
-<div class="modal fade" id="importItemModal" tabindex="-1" aria-hidden="true">
+{% set import_item_open = (open_modal == 'importItemModal') %}
+<div class="modal fade" id="importItemModal" tabindex="-1" aria-hidden="true"
+     data-reopen="{% if import_item_open %}true{% endif %}">
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">
       <form method="post" action="/consumables/import" enctype="multipart/form-data">
@@ -272,6 +294,9 @@
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
         </div>
         <div class="modal-body">
+          {% if import_item_open and 'file' in form_errors %}
+          <div class="alert alert-danger">{{ form_errors.file }}</div>
+          {% endif %}
           <div class="mb-3">
             <label class="form-label" for="cons-import-file">เลือกไฟล์ .xlsx</label>
             <input class="form-control" type="file" name="file" id="cons-import-file"

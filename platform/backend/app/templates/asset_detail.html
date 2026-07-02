@@ -20,17 +20,8 @@
         <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
           <h2 class="card-title mb-0"><i class="bi bi-person-circle"></i> ผู้ใช้ปัจจุบัน</h2>
           {% if asset.employee %}
-          <button type="button"
-                  class="btn btn-sm btn-outline-primary edit-emp-trigger"
-                  data-bs-toggle="modal"
-                  data-bs-target="#editEmpModal"
-                  data-emp-id="{{ asset.employee.id }}"
-                  data-emp-name="{{ asset.employee.name or '' }}"
-                  data-emp-dept="{{ asset.employee.department or '' }}"
-                  data-emp-branch="{{ asset.employee.branch or '' }}"
-                  data-emp-email="{{ asset.employee.email or '' }}"
-                  data-emp-phone="{{ asset.employee.phone or '' }}"
-                  data-emp-tg="{{ asset.employee.telegram_chat_id or '' }}">
+          <button type="button" class="btn btn-sm btn-outline-primary"
+                  data-bs-toggle="modal" data-bs-target="#editEmpModal">
             <i class="bi bi-pencil-square"></i> แก้ไขข้อมูลผู้ใช้
           </button>
           {% endif %}
@@ -288,7 +279,8 @@
 </div>
 
 {# === Release modal === #}
-<div class="modal fade" id="releaseModal" tabindex="-1">
+{% set release_open = (open_modal == 'releaseModal') %}
+<div class="modal fade" id="releaseModal" tabindex="-1" data-reopen="{% if release_open %}true{% endif %}">
   <div class="modal-dialog">
     <div class="modal-content">
       <form method="post" action="/assets/{{ asset.id }}/release">
@@ -297,9 +289,12 @@
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body">
+          {% if release_open and form_warning %}
+          <div class="alert alert-warning">{{ form_warning }}</div>
+          {% endif %}
           <label class="form-label">หมายเหตุ (เหตุผลที่ปลด)</label>
           <textarea class="form-control" name="note" rows="3"
-                    placeholder="ระบุเหตุผล เช่น พนักงานลาออก หรือเปลี่ยนเครื่อง"></textarea>
+                    placeholder="ระบุเหตุผล เช่น พนักงานลาออก หรือเปลี่ยนเครื่อง">{{ form_values.note if (release_open and form_values) else '' }}</textarea>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
@@ -311,7 +306,8 @@
 </div>
 
 {# === Transfer modal === #}
-<div class="modal fade" id="transferModal" tabindex="-1">
+{% set transfer_open = (open_modal == 'transferModal') %}
+<div class="modal fade" id="transferModal" tabindex="-1" data-reopen="{% if transfer_open %}true{% endif %}">
   <div class="modal-dialog">
     <div class="modal-content">
       <form method="post" action="/assets/{{ asset.id }}/transfer">
@@ -322,28 +318,34 @@
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body">
+          {% if transfer_open and form_warning %}
+          <div class="alert alert-warning">{{ form_warning }}</div>
+          {% endif %}
           {% if asset.employee %}
           <p class="small text-muted">
             ปัจจุบัน: <strong>{{ asset.employee.name }}</strong> ({{ asset.employee.department or '—' }})
           </p>
           {% endif %}
           <label class="form-label">เลือกพนักงานปลายทาง *</label>
-          <select class="form-select" name="employee_id" required>
+          {% set cur_emp_id = (form_values.employee_id if (transfer_open and form_values) else '')|string %}
+          <select class="form-select {% if transfer_open and 'employee_id' in form_errors %}is-invalid{% endif %}"
+                  name="employee_id" required>
             <option value="">-- เลือกพนักงาน --</option>
             {% for e in employees %}
               {% if not asset.employee or e.id != asset.employee.id %}
-              <option value="{{ e.id }}">
+              <option value="{{ e.id }}" {% if cur_emp_id == e.id|string %}selected{% endif %}>
                 {{ e.name }}{% if e.department %} · {{ e.department }}{% endif %}
               </option>
               {% endif %}
             {% endfor %}
           </select>
+          {% if transfer_open and 'employee_id' in form_errors %}<div class="invalid-feedback">{{ form_errors.employee_id }}</div>{% endif %}
           <small class="text-muted">
             หากไม่มีในรายการ กรุณาเพิ่มที่หน้า <a href="/employees">พนักงาน</a>
           </small>
           <label class="form-label mt-3">หมายเหตุ (ไม่บังคับ)</label>
           <textarea class="form-control" name="note" rows="2"
-                    placeholder="ระบุเหตุผล (ไม่บังคับ)"></textarea>
+                    placeholder="ระบุเหตุผล (ไม่บังคับ)">{{ form_values.note if (transfer_open and form_values) else '' }}</textarea>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
@@ -358,7 +360,8 @@
      one go (mouse + keyboard + ...), so rows are added/removed with JS
      and submitted as repeated consumable_id / qty fields. === #}
 {% if asset.employee %}
-<div class="modal fade" id="issueConsumableModal" tabindex="-1">
+{% set issue_open = (open_modal == 'issueConsumableModal') %}
+<div class="modal fade" id="issueConsumableModal" tabindex="-1" data-reopen="{% if issue_open %}true{% endif %}">
   <div class="modal-dialog modal-lg">
     <div class="modal-content">
       <form method="post" action="/assets/{{ asset.id }}/issue-consumable" id="issueConsumableForm">
@@ -367,6 +370,9 @@
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body">
+          {% if issue_open and form_warning %}
+          <div class="alert alert-warning">{{ form_warning }}</div>
+          {% endif %}
           <div id="issueRows">
             <div class="row g-2 mb-2 issue-row">
               <div class="col-7">
@@ -439,43 +445,67 @@
    consistent form for fixing user typos. Posts to /employees/{eid}/edit
    with next= so we redirect back here after save. #}
 {% if asset.employee %}
-<div class="modal fade" id="editEmpModal" tabindex="-1" aria-hidden="true">
+{% set edit_open = (open_modal == 'editEmpModal') %}
+{% set ename_parts = asset.employee.name.split(' ', 1) %}
+<div class="modal fade" id="editEmpModal" tabindex="-1" aria-hidden="true"
+     data-reopen="{% if edit_open %}true{% endif %}">
   <div class="modal-dialog modal-dialog-centered">
-    <form id="edit-emp-form" method="post" action="" class="modal-content">
+    <form id="edit-emp-form" method="post" action="/employees/{{ asset.employee.id }}/edit" class="modal-content">
       <input type="hidden" name="next" value="/assets/{{ asset.id }}">
       <div class="modal-header">
         <h5 class="modal-title"><i class="bi bi-pencil-square"></i> แก้ไขข้อมูลผู้ใช้</h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
       </div>
       <div class="modal-body">
+        {% if edit_open and form_warning %}
+        <div class="alert alert-warning d-flex justify-content-between align-items-center gap-2 flex-wrap">
+          <span>{{ form_warning }}</span>
+          <button type="submit" name="confirm_duplicate" value="1" class="btn btn-sm btn-warning text-nowrap">ยืนยันบันทึก</button>
+        </div>
+        {% endif %}
         <div class="row g-2">
-          <div class="col-12">
-            <label class="form-label small">ชื่อ-นามสกุล <span class="text-danger">*</span></label>
-            <input type="text" class="form-control" name="name" id="edit-emp-name" required>
+          <div class="col-6">
+            <label class="form-label small">ชื่อ <span class="text-danger">*</span></label>
+            <input type="text" class="form-control {% if edit_open and 'first_name' in form_errors %}is-invalid{% endif %}"
+                   name="first_name" id="edit-emp-first-name" required
+                   value="{{ form_values.first_name if (edit_open and form_values) else ename_parts[0] }}">
+            {% if edit_open and 'first_name' in form_errors %}<div class="invalid-feedback">{{ form_errors.first_name }}</div>{% endif %}
+          </div>
+          <div class="col-6">
+            <label class="form-label small">นามสกุล <span class="text-danger">*</span></label>
+            <input type="text" class="form-control {% if edit_open and 'last_name' in form_errors %}is-invalid{% endif %}"
+                   name="last_name" id="edit-emp-last-name" required
+                   value="{{ form_values.last_name if (edit_open and form_values) else (ename_parts[1] if ename_parts|length > 1 else '') }}">
+            {% if edit_open and 'last_name' in form_errors %}<div class="invalid-feedback">{{ form_errors.last_name }}</div>{% endif %}
           </div>
           <div class="col-6">
             <label class="form-label small">แผนก</label>
-            <input type="text" class="form-control" name="department" id="edit-emp-dept">
+            <input type="text" class="form-control" name="department" id="edit-emp-dept"
+                   value="{{ form_values.department if (edit_open and form_values) else (asset.employee.department or '') }}">
           </div>
           <div class="col-6">
             <label class="form-label small">สาขา</label>
             <select class="form-select" name="branch" id="edit-emp-branch">
               <option value="">— ไม่ระบุ —</option>
-              {% for b in active_branches %}<option value="{{ b.name }}">{{ b.name }}</option>{% endfor %}
+              {% set cur_branch = form_values.branch if (edit_open and form_values) else asset.employee.branch %}
+              {% for b in active_branches %}<option value="{{ b.name }}" {% if cur_branch == b.name %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
             </select>
           </div>
           <div class="col-12">
             <label class="form-label small">อีเมล</label>
-            <input type="email" class="form-control" name="email" id="edit-emp-email">
+            <input type="email" class="form-control" name="email" id="edit-emp-email"
+                   value="{{ form_values.email if (edit_open and form_values) else (asset.employee.email or '') }}">
           </div>
           <div class="col-6">
             <label class="form-label small">เบอร์โทร</label>
-            <input type="text" class="form-control" name="phone" id="edit-emp-phone">
+            <input type="text" class="form-control" name="phone" id="edit-emp-phone"
+                   value="{{ form_values.phone if (edit_open and form_values) else (asset.employee.phone or '') }}">
           </div>
           <div class="col-6">
             <label class="form-label small">Telegram ID</label>
             <input type="text" class="form-control" name="telegram_chat_id" id="edit-emp-tg"
-                   placeholder="ตัวเลข Telegram ID">
+                   placeholder="ตัวเลข Telegram ID"
+                   value="{{ form_values.telegram_chat_id if (edit_open and form_values) else (asset.employee.telegram_chat_id or '') }}">
           </div>
         </div>
       </div>
@@ -488,29 +518,5 @@
     </form>
   </div>
 </div>
-<script>
-// Hook the modal's show.bs.modal event instead of programmatically calling
-// new bootstrap.Modal(). The inline script runs while body is still parsing
-// -- before the bootstrap bundle <script> at the foot of base.html has
-// loaded -- so `new bootstrap.Modal(...)` would ReferenceError. Using the
-// data-bs-toggle attribute on the trigger lets Bootstrap auto-init at the
-// right time; we just listen for its show event to pre-fill the form.
-(function () {
-  const modalEl = document.getElementById('editEmpModal');
-  if (!modalEl) return;
-  modalEl.addEventListener('show.bs.modal', (e) => {
-    const btn = e.relatedTarget;
-    if (!btn) return;
-    const form = document.getElementById('edit-emp-form');
-    form.action = `/employees/${btn.dataset.empId}/edit`;
-    document.getElementById('edit-emp-name').value = btn.dataset.empName || '';
-    document.getElementById('edit-emp-dept').value = btn.dataset.empDept || '';
-    document.getElementById('edit-emp-branch').value = btn.dataset.empBranch || '';
-    document.getElementById('edit-emp-email').value = btn.dataset.empEmail || '';
-    document.getElementById('edit-emp-phone').value = btn.dataset.empPhone || '';
-    document.getElementById('edit-emp-tg').value = btn.dataset.empTg || '';
-  });
-})();
-</script>
 {% endif %}
 {% endblock %}

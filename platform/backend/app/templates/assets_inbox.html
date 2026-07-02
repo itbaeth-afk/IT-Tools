@@ -222,44 +222,68 @@
    approving the asset, so the approved row carries clean data. The
    modal's form posts to /employees/{eid}/edit with next=/assets/inbox
    so we land back here when done. #}
-<div class="modal fade" id="editEmpModal" tabindex="-1" aria-hidden="true">
+{% set edit_open = (open_modal == 'editEmpModal') %}
+<div class="modal fade" id="editEmpModal" tabindex="-1" aria-hidden="true"
+     data-reopen="{% if edit_open %}true{% endif %}">
   <div class="modal-dialog modal-dialog-centered">
-    <form id="edit-emp-form" method="post" action="" class="modal-content">
+    <form id="edit-emp-form" method="post"
+          action="{% if edit_open and form_values %}/employees/{{ form_values.eid }}/edit{% else %}#{% endif %}"
+          class="modal-content">
       <input type="hidden" name="next" value="/assets/inbox">
       <div class="modal-header">
         <h5 class="modal-title"><i class="bi bi-pencil-square"></i> แก้ไขข้อมูลผู้ใช้</h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
       </div>
       <div class="modal-body">
+        {% if edit_open and form_warning %}
+        <div class="alert alert-warning d-flex justify-content-between align-items-center gap-2 flex-wrap">
+          <span>{{ form_warning }}</span>
+          <button type="submit" name="confirm_duplicate" value="1" class="btn btn-sm btn-warning text-nowrap">ยืนยันบันทึก</button>
+        </div>
+        {% endif %}
         <div class="row g-2">
-          <div class="col-12">
-            <label class="form-label small">ชื่อ-นามสกุล <span class="text-danger">*</span></label>
-            <input type="text" class="form-control" name="name" id="edit-emp-name" required>
+          <div class="col-6">
+            <label class="form-label small">ชื่อ <span class="text-danger">*</span></label>
+            <input type="text" class="form-control {% if edit_open and 'first_name' in form_errors %}is-invalid{% endif %}"
+                   name="first_name" id="edit-emp-first-name" required
+                   value="{{ form_values.first_name if (edit_open and form_values) else '' }}">
+            {% if edit_open and 'first_name' in form_errors %}<div class="invalid-feedback">{{ form_errors.first_name }}</div>{% endif %}
+          </div>
+          <div class="col-6">
+            <label class="form-label small">นามสกุล <span class="text-danger">*</span></label>
+            <input type="text" class="form-control {% if edit_open and 'last_name' in form_errors %}is-invalid{% endif %}"
+                   name="last_name" id="edit-emp-last-name" required
+                   value="{{ form_values.last_name if (edit_open and form_values) else '' }}">
+            {% if edit_open and 'last_name' in form_errors %}<div class="invalid-feedback">{{ form_errors.last_name }}</div>{% endif %}
           </div>
           <div class="col-6">
             <label class="form-label small">แผนก</label>
-            <input type="text" class="form-control" name="department" id="edit-emp-dept">
+            <input type="text" class="form-control" name="department" id="edit-emp-dept"
+                   value="{{ form_values.department if (edit_open and form_values) else '' }}">
           </div>
           <div class="col-6">
             <label class="form-label small">สาขา</label>
             <select class="form-select" name="branch" id="edit-emp-branch">
               <option value="">— ไม่ระบุ —</option>
-              <option value="Fac.1">Fac.1</option>
-              <option value="Fac.2">Fac.2</option>
+              {% set cur_branch = form_values.branch if (edit_open and form_values) else '' %}
+              {% for b in active_branches %}<option value="{{ b.name }}" {% if cur_branch == b.name %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
             </select>
           </div>
           <div class="col-12">
             <label class="form-label small">อีเมล</label>
-            <input type="email" class="form-control" name="email" id="edit-emp-email">
+            <input type="email" class="form-control" name="email" id="edit-emp-email"
+                   value="{{ form_values.email if (edit_open and form_values) else '' }}">
           </div>
           <div class="col-6">
             <label class="form-label small">เบอร์โทร</label>
-            <input type="text" class="form-control" name="phone" id="edit-emp-phone">
+            <input type="text" class="form-control" name="phone" id="edit-emp-phone"
+                   value="{{ form_values.phone if (edit_open and form_values) else '' }}">
           </div>
           <div class="col-6">
             <label class="form-label small">Telegram ID</label>
             <input type="text" class="form-control" name="telegram_chat_id" id="edit-emp-tg"
-                   placeholder="ตัวเลข Telegram ID">
+                   placeholder="ตัวเลข Telegram ID"
+                   value="{{ form_values.telegram_chat_id if (edit_open and form_values) else '' }}">
           </div>
         </div>
       </div>
@@ -404,13 +428,16 @@
     editModalEl.addEventListener('show.bs.modal', (e) => {
       const b = e.relatedTarget;
       if (!b) return;
+      const nameParts = (b.dataset.empName || '').split(' ');
       document.getElementById('edit-emp-form').action = `/employees/${b.dataset.empId}/edit`;
-      document.getElementById('edit-emp-name').value = b.dataset.empName || '';
+      document.getElementById('edit-emp-first-name').value = nameParts[0] || '';
+      document.getElementById('edit-emp-last-name').value = nameParts.slice(1).join(' ');
       document.getElementById('edit-emp-dept').value = b.dataset.empDept || '';
       document.getElementById('edit-emp-branch').value = b.dataset.empBranch || '';
       document.getElementById('edit-emp-email').value = b.dataset.empEmail || '';
       document.getElementById('edit-emp-phone').value = b.dataset.empPhone || '';
       document.getElementById('edit-emp-tg').value = b.dataset.empTg || '';
+      document.querySelectorAll('#editEmpModal .is-invalid').forEach(el => el.classList.remove('is-invalid'));
     });
   }
 })();

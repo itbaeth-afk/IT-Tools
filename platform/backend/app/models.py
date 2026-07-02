@@ -305,9 +305,17 @@ class Employee(Base):
     name = Column(String(200), nullable=False, index=True)
     department = Column(String(200), index=True)
     branch = Column(String(50))                          # Fac.1 / Fac.2 / ...
-    email = Column(String(200), unique=True, index=True) # primary lookup key
+    # Not DB-unique on purpose: admins can knowingly save a duplicate email /
+    # Telegram ID (warned + must confirm at the form level -- see
+    # employees_new / employees_edit in routers/web.py). A hard DB constraint
+    # would 500 on that confirm-anyway path. Trade-off: if two rows do share
+    # a telegram_chat_id, _resolve_employee()'s "match by telegram_chat_id"
+    # lookup (legacy.py) becomes ambiguous and picks whichever row the query
+    # returns first -- acceptable because it's the admin's own informed
+    # override, not a silent collision.
+    email = Column(String(200), index=True)               # primary lookup key
     phone = Column(String(100))
-    telegram_chat_id = Column(String(50), unique=True)   # set by bot /start
+    telegram_chat_id = Column(String(50), index=True)      # set by bot /start
     is_active = Column(Boolean, default=True, nullable=False)
     note = Column(Text)
     created_at = Column(DateTime, server_default=func.now())

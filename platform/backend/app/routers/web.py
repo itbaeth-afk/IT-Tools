@@ -147,6 +147,36 @@ def flash(url: str, msg: str, kind: str = "success") -> RedirectResponse:
     return RedirectResponse(f"{url}{sep}msg={msg}&kind={kind}", status_code=303)
 
 
+def form_error(
+    request: Request, db: Session, template: str, page_ctx: dict,
+    *, open_modal: str,
+    errors: dict[str, str] | None = None,
+    values: dict | None = None,
+    warning: str | None = None,
+    status_code: int = 400,
+) -> HTMLResponse:
+    """Re-render a page with a specific modal reopened and its bad fields
+    marked, instead of the old flash()-redirect (which closed the modal and
+    lost whatever the admin had typed). `open_modal` must match the modal's
+    `id` attribute exactly -- templates guard every `is-invalid`/value-refill
+    check on `open_modal == '<that modal's id>'` so errors from one modal
+    never bleed into another that happens to share a field name (e.g. every
+    per-row edit modal has a `name` field).
+
+    `warning` is for the allow-duplicates-but-confirm flow: renders as a
+    dismissible-free alert with a "confirm anyway" submit button that
+    resubmits the same form with `confirm_duplicate=1` added.
+    """
+    ctx_extra = dict(page_ctx)
+    ctx_extra["open_modal"] = open_modal
+    ctx_extra["form_errors"] = errors or {}
+    ctx_extra["form_values"] = values or {}
+    ctx_extra["form_warning"] = warning
+    return templates.TemplateResponse(
+        template, ctx(request, db, **ctx_extra), status_code=status_code,
+    )
+
+
 # === Pagination helper ====================================================
 # Avoids an explicit count() (works for grouped queries) by fetching
 # `per_page + 1` items. If we got the extra item there's a next page.
@@ -784,25 +814,31 @@ def _other_active_admin_exists(db: Session, exclude_user_id: int) -> bool:
 def users_new(
     request: Request,
     db: Session = Depends(get_db),
-    username: str = Form(...),
+    username: str = Form(""),
     full_name: str = Form(""),
-    password: str = Form(...),
+    password: str = Form(""),
     role: str = Form(UserRole.ADMIN),
     telegram_chat_id: str = Form(""),
 ):
+    values = dict(username=username, full_name=full_name, role=role,
+                  telegram_chat_id=telegram_chat_id)
     u = username.strip()
     if not u or " " in u:
-        return flash(_USERS_FLASH_URL, "ชื่อผู้ใช้ต้องไม่ว่างและไม่มีช่องว่าง", "danger")
+        return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
+                               errors={"username": "ชื่อผู้ใช้ต้องไม่ว่างและไม่มีช่องว่าง"})
     err = validate_password_strength(password, u)
     if err:
-        return flash(_USERS_FLASH_URL, err, "danger")
+        return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
+                               errors={"password": err})
     if db.query(User).filter(User.username == u).first():
-        return flash(_USERS_FLASH_URL, f"มีผู้ใช้ '{u}' อยู่แล้ว", "danger")
+        return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
+                               errors={"username": f"มีผู้ใช้ '{u}' อยู่แล้ว"})
     if role not in UserRole.ALL:
         role = UserRole.ADMIN
     tg = telegram_chat_id.strip() or None
     if tg and db.query(User).filter(User.telegram_chat_id == tg).first():
-        return flash(_USERS_FLASH_URL, "Telegram ID นี้มีผู้ใช้งานแล้ว", "danger")
+        return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
+                               errors={"telegram_chat_id": "Telegram ID นี้มีผู้ใช้งานแล้ว"})
     db.add(User(
         username=u,
         password_hash=hash_password(password),
@@ -824,14 +860,15 @@ def users_reset_password(
     user_id: int,
     request: Request,
     db: Session = Depends(get_db),
-    new_password: str = Form(...),
+    new_password: str = Form(""),
 ):
     user = db.get(User, user_id)
     if not user:
         return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
     err = validate_password_strength(new_password, user.username)
     if err:
-        return flash(_USERS_FLASH_URL, err, "danger")
+        return _settings_error(request, db, "staff", open_modal=f"resetModal-{user_id}",
+                               errors={"new_password": err})
     user.password_hash = hash_password(new_password)
     user.must_change_password = True
     user.is_locked = False
@@ -907,7 +944,7 @@ def users_set_role(user_id: int, request: Request, db: Session = Depends(get_db)
 
 
 @router.post("/users/{user_id}/telegram")
-def users_set_telegram(user_id: int, db: Session = Depends(get_db),
+def users_set_telegram(user_id: int, request: Request, db: Session = Depends(get_db),
                        telegram_chat_id: str = Form("")):
     user = db.get(User, user_id)
     if not user:
@@ -916,7 +953,9 @@ def users_set_telegram(user_id: int, db: Session = Depends(get_db),
     if tg:
         clash = db.query(User).filter(User.telegram_chat_id == tg, User.id != user.id).first()
         if clash:
-            return flash(_USERS_FLASH_URL, "Telegram ID นี้มีผู้ใช้งานแล้ว", "danger")
+            return _settings_error(request, db, "staff", open_modal=f"tgModal-{user_id}",
+                                   values={"telegram_chat_id": telegram_chat_id},
+                                   errors={"telegram_chat_id": "Telegram ID นี้มีผู้ใช้งานแล้ว"})
     user.telegram_chat_id = tg
     db.commit()
     return flash(_USERS_FLASH_URL, "บันทึก Telegram ID แล้ว")
@@ -1523,6 +1562,40 @@ def api_employee_search(
     ]
 
 
+@router.get("/api/employees/name-suggest")
+def api_employee_name_suggest(
+    q: str = "",
+    exclude: int = 0,
+    db: Session = Depends(get_db),
+):
+    """Typo guard for the add/edit-employee forms: as the admin types a full
+    name, flag existing employees with a *similar* (not necessarily
+    matching-substring) spelling so a fat-fingered re-entry of the same
+    person surfaces as "did you mean" instead of silently becoming a second
+    row. Uses stdlib difflib (no new dependency, dataset is a few hundred
+    rows) rather than a DB trigram index."""
+    import difflib
+    q = (q or "").strip()
+    if len(q) < 2:
+        return []
+    rows = (
+        db.query(Employee)
+        .filter(Employee.is_active.is_(True), Employee.id != exclude)
+        .all()
+    )
+    by_name = {e.name: e for e in rows}
+    close = difflib.get_close_matches(q, by_name.keys(), n=5, cutoff=0.6)
+    return [
+        {
+            "id": by_name[n].id,
+            "name": n,
+            "department": by_name[n].department or "",
+            "branch": by_name[n].branch or "",
+        }
+        for n in close
+    ]
+
+
 @router.get("/api/employees/{emp_id}/assets")
 def api_employee_assets(emp_id: int, db: Session = Depends(get_db)):
     """Return assets belonging to a single employee — used by ticket_new
@@ -2088,7 +2161,25 @@ def data_purge_execute(
 ):
     me = require_supervisor(request, db)
     if not verify_password(password, me.password_hash):
-        return flash("/settings?tab=purge", "รหัสผ่านไม่ถูกต้อง", "danger")
+        # The tab's preview normally derives mode/before_date/categories from
+        # the query string (see _settings_page_ctx) -- but a POST has none,
+        # so override with what was actually submitted or the reopened modal
+        # would show a reset (iatf/no-date) preview instead of the admin's
+        # actual selection.
+        page_ctx = _settings_page_ctx(request, db, "purge")
+        cutoff = _purge_cutoff(mode, before_date or None)
+        page_ctx["purge_mode"] = mode
+        page_ctx["purge_before"] = before_date
+        page_ctx["purge_cats"] = categories
+        if mode == "custom" and categories and cutoff:
+            page_ctx["purge_preview"] = _purge_preview_filtered(db, cutoff, categories)
+        elif cutoff:
+            page_ctx["purge_preview"] = _purge_preview(db, cutoff)
+        else:
+            page_ctx["purge_preview"] = None
+        return form_error(request, db, "settings.html", page_ctx,
+                          open_modal="purgeConfirmModal",
+                          errors={"password": "รหัสผ่านไม่ถูกต้อง"})
 
     cutoff = _purge_cutoff(mode, before_date or None)
     if not cutoff:
@@ -2259,18 +2350,21 @@ def asset_new_form(request: Request, db: Session = Depends(get_db)):
 # approving (keep current assignment) / marking-as-stock (clear employee,
 # set Available) / rejecting (delete). Until approved they don't appear
 # in the main /assets list.
-@router.get("/assets/inbox", response_class=HTMLResponse)
-def assets_inbox(request: Request, db: Session = Depends(get_db)):
+def _assets_inbox_ctx(db: Session) -> dict:
     rows = (
         db.query(Asset)
         .filter(Asset.status == AssetStatus.PENDING)
         .order_by(Asset.last_sync.desc().nullslast(), Asset.id.desc())
         .all()
     )
+    active_branches = db.query(Branch).filter(Branch.enabled == True).order_by(Branch.name).all()
+    return dict(rows=rows, employees=_employees_for_picker(db), active_branches=active_branches)
+
+
+@router.get("/assets/inbox", response_class=HTMLResponse)
+def assets_inbox(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(
-        "assets_inbox.html",
-        ctx(request, db, rows=rows,
-            employees=_employees_for_picker(db)),
+        "assets_inbox.html", ctx(request, db, **_assets_inbox_ctx(db)),
     )
 
 
@@ -2397,11 +2491,7 @@ def assets_export(db: Session = Depends(get_db)):
     )
 
 
-@router.get("/assets/{asset_id}", response_class=HTMLResponse)
-def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db)):
-    asset = db.get(Asset, asset_id)
-    if not asset:
-        return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
+def _asset_detail_ctx(db: Session, asset: Asset) -> dict:
     history = (
         db.query(AssetHistory)
         .filter(AssetHistory.asset_id == asset.id)
@@ -2416,13 +2506,18 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
         .order_by(ConsumableIssue.issued_at.desc())
         .all()
     )
+    return dict(asset=asset, history=history, employees=_employees_for_picker(db),
+                active_branches=active_branches, consumables=consumables,
+                consumable_issues=consumable_issues)
+
+
+@router.get("/assets/{asset_id}", response_class=HTMLResponse)
+def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db)):
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
     return templates.TemplateResponse(
-        "asset_detail.html",
-        ctx(request, db, asset=asset, history=history,
-            employees=_employees_for_picker(db),
-            active_branches=active_branches,
-            consumables=consumables,
-            consumable_issues=consumable_issues),
+        "asset_detail.html", ctx(request, db, **_asset_detail_ctx(db, asset)),
     )
 
 
@@ -2538,7 +2633,9 @@ def asset_release(asset_id: int, request: Request, db: Session = Depends(get_db)
     if not asset:
         return flash("/assets", "ไม่พบอุปกรณ์", "danger")
     if not asset.employee_id:
-        return flash(f"/assets/{asset_id}", "อุปกรณ์นี้ยังไม่ได้ผูกกับใครอยู่แล้ว", "warning")
+        return form_error(request, db, "asset_detail.html", _asset_detail_ctx(db, asset),
+                          open_modal="releaseModal",
+                          values={"note": note}, warning="อุปกรณ์นี้ยังไม่ได้ผูกกับใครอยู่แล้ว")
     before = asset_snapshot(asset)
     asset.employee_id = None
     asset.status = AssetStatus.AVAILABLE
@@ -2551,14 +2648,23 @@ def asset_release(asset_id: int, request: Request, db: Session = Depends(get_db)
 
 @router.post("/assets/{asset_id}/transfer")
 def asset_transfer(asset_id: int, request: Request, db: Session = Depends(get_db),
-                   employee_id: int = Form(...), note: str = Form("")):
+                   employee_id: str = Form(""), note: str = Form("")):
     """Hand the device to a different (existing) employee."""
     asset = db.get(Asset, asset_id)
-    target = db.get(Employee, employee_id)
-    if not asset or not target:
+    if not asset:
+        return flash("/assets", "ไม่พบอุปกรณ์", "danger")
+    values = {"employee_id": employee_id, "note": note}
+    if not employee_id.strip().isdigit():
+        return form_error(request, db, "asset_detail.html", _asset_detail_ctx(db, asset),
+                          open_modal="transferModal",
+                          errors={"employee_id": "กรุณาเลือกพนักงานปลายทาง"}, values=values)
+    target = db.get(Employee, int(employee_id))
+    if not target:
         return flash("/assets", "ไม่พบอุปกรณ์หรือพนักงาน", "danger")
     if asset.employee_id == target.id:
-        return flash(f"/assets/{asset_id}", "อุปกรณ์ผูกกับคนนี้อยู่แล้ว", "warning")
+        return form_error(request, db, "asset_detail.html", _asset_detail_ctx(db, asset),
+                          open_modal="transferModal", values=values,
+                          warning="อุปกรณ์ผูกกับคนนี้อยู่แล้ว")
     before = asset_snapshot(asset)
     asset.employee_id = target.id
     if asset.status == AssetStatus.AVAILABLE:
@@ -2617,7 +2723,8 @@ async def asset_issue_consumable(asset_id: int, request: Request, db: Session = 
         issued_items.append(f"{item.name} × {qty}")
 
     if not issued_items and not errors:
-        return flash(f"/assets/{asset_id}", "กรุณาเลือกอย่างน้อย 1 รายการ", "danger")
+        return form_error(request, db, "asset_detail.html", _asset_detail_ctx(db, asset),
+                          open_modal="issueConsumableModal", warning="กรุณาเลือกอย่างน้อย 1 รายการ")
 
     db.commit()
     parts = []
@@ -2662,8 +2769,7 @@ def reporters_redirect():
     return RedirectResponse("/employees", status_code=303)
 
 
-@router.get("/employees", response_class=HTMLResponse)
-def employees_page(request: Request, db: Session = Depends(get_db)):
+def _employees_page_ctx(db: Session) -> dict:
     employees = (
         db.query(Employee)
         .order_by(Employee.is_active.desc(), Employee.name)
@@ -2672,24 +2778,18 @@ def employees_page(request: Request, db: Session = Depends(get_db)):
     departments = db.query(Department).order_by(Department.name).all()
     branches = db.query(Branch).order_by(Branch.name).all()
     active_branches = [b for b in branches if b.enabled]
+    return dict(employees=employees, departments=departments, active_branches=active_branches)
+
+
+@router.get("/employees", response_class=HTMLResponse)
+def employees_page(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(
-        "employees.html",
-        ctx(
-            request, db,
-            employees=employees,
-            departments=departments,
-            active_branches=active_branches,
-        ),
+        "employees.html", ctx(request, db, **_employees_page_ctx(db)),
     )
 
 
 # --- settings (hub page with tabs) ----------------------------------------
-@router.get("/settings", response_class=HTMLResponse)
-def settings_page(
-    request: Request,
-    db: Session = Depends(get_db),
-    tab: str = "mode",
-):
+def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict:
     mode = assignment.get_assignment_mode(db)
     users = db.query(User).order_by(User.is_active.desc(), User.username).all()
     departments = db.query(Department).order_by(Department.name).all()
@@ -2748,27 +2848,33 @@ def settings_page(
             "auto_purge_enabled": auto_purge_enabled,
         }
 
+    return dict(
+        assignment_mode=mode,
+        ASSIGNMENT_MODES=AssignmentMode.ALL,
+        users=users,
+        departments=departments,
+        branches=branches,
+        active_branches=active_branches,
+        antiviruses=antiviruses,
+        topics=topics,
+        ROLES=UserRole.ALL,
+        utc_now=datetime.utcnow(),
+        system=system_ctx,
+        MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH,
+        active_tab=active_tab,
+        current_user_id=request.session.get("user_id"),
+        **purge_ctx,
+    )
+
+
+@router.get("/settings", response_class=HTMLResponse)
+def settings_page(
+    request: Request,
+    db: Session = Depends(get_db),
+    tab: str = "mode",
+):
     return templates.TemplateResponse(
-        "settings.html",
-        ctx(
-            request,
-            db,
-            assignment_mode=mode,
-            ASSIGNMENT_MODES=AssignmentMode.ALL,
-            users=users,
-            departments=departments,
-            branches=branches,
-            active_branches=active_branches,
-            antiviruses=antiviruses,
-            topics=topics,
-            ROLES=UserRole.ALL,
-            utc_now=datetime.utcnow(),
-            system=system_ctx,
-            MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH,
-            active_tab=active_tab,
-            current_user_id=request.session.get("user_id"),
-            **purge_ctx,
-        ),
+        "settings.html", ctx(request, db, **_settings_page_ctx(request, db, tab)),
     )
 
 
@@ -2783,6 +2889,14 @@ def settings_save(
     return flash("/settings?tab=mode", "บันทึกการตั้งค่าแล้ว")
 
 
+def _settings_error(
+    request: Request, db: Session, tab: str, *, open_modal: str,
+    errors: dict | None = None, values: dict | None = None, warning: str | None = None,
+) -> HTMLResponse:
+    return form_error(request, db, "settings.html", _settings_page_ctx(request, db, tab),
+                      open_modal=open_modal, errors=errors, values=values, warning=warning)
+
+
 # === Employees (single source of truth for person-level data) ==============
 # A row here is one human in the company. They own zero or more Assets and,
 # once /start through the Telegram bot, get a telegram_chat_id so the bot
@@ -2794,43 +2908,93 @@ _EMP_FLASH_URL = "/employees"
 @router.post("/employees/new")
 def employees_new(
     request: Request, db: Session = Depends(get_db),
-    name: str = Form(...),
+    first_name: str = Form(""),
+    last_name: str = Form(""),
     department: str = Form(""),
     branch: str = Form(""),
     email: str = Form(""),
     phone: str = Form(""),
     telegram_chat_id: str = Form(""),
+    confirm_duplicate: str = Form(""),
 ):
-    n = name.strip()
-    if not n:
-        return flash(_EMP_FLASH_URL, "ต้องใส่ชื่อ", "danger")
+    fn, ln = first_name.strip(), last_name.strip()
+    values = dict(first_name=fn, last_name=ln, department=department, branch=branch,
+                  email=email, phone=phone, telegram_chat_id=telegram_chat_id)
+    errors: dict[str, str] = {}
+    if not fn:
+        errors["first_name"] = "ต้องใส่ชื่อ"
+    if not ln:
+        errors["last_name"] = "ต้องใส่นามสกุล"
+    if errors:
+        return form_error(request, db, "employees.html", _employees_page_ctx(db),
+                          open_modal="newEmpModal", errors=errors, values=values)
+
+    name = f"{fn} {ln}"
     e = email.strip() or None
     tg = telegram_chat_id.strip() or None
-    if e and db.query(Employee).filter(func.lower(Employee.email) == e.lower()).first():
-        return flash(_EMP_FLASH_URL, f"อีเมล '{e}' ถูกใช้แล้ว", "danger")
-    if tg and db.query(Employee).filter(Employee.telegram_chat_id == tg).first():
-        return flash(_EMP_FLASH_URL, "Telegram ID นี้มีผู้ใช้งานแล้ว", "danger")
+
+    # Allow duplicates (an admin may knowingly re-enter someone, or two
+    # people can legitimately share a work email) but warn first so it's
+    # a deliberate choice, not a silent double-entry. Name match takes
+    # priority since it's the case the name-suggest typeahead is meant to
+    # catch; email/telegram catch the cases where the name was typo'd too.
+    dup_msg = None
+    name_clash = db.query(Employee).filter(func.lower(Employee.name) == name.lower()).first()
+    if name_clash:
+        dup_msg = (f"มีพนักงานชื่อ '{name}' อยู่แล้วในระบบ "
+                   f"({name_clash.department or 'ไม่ระบุแผนก'}) ต้องการเพิ่มเป็นคนใหม่ต่อหรือไม่?")
+    elif e and db.query(Employee).filter(func.lower(Employee.email) == e.lower()).first():
+        dup_msg = f"อีเมล '{e}' มีพนักงานคนอื่นใช้อยู่แล้ว ต้องการเพิ่มพนักงานคนนี้ต่อหรือไม่?"
+    elif tg and db.query(Employee).filter(Employee.telegram_chat_id == tg).first():
+        dup_msg = "Telegram ID นี้มีพนักงานคนอื่นใช้อยู่แล้ว ต้องการเพิ่มพนักงานคนนี้ต่อหรือไม่?"
+    if dup_msg and not confirm_duplicate:
+        return form_error(request, db, "employees.html", _employees_page_ctx(db),
+                          open_modal="newEmpModal", values=values, warning=dup_msg)
+
     db.add(Employee(
-        name=n,
+        name=name,
         department=department.strip() or None,
         branch=branch.strip() or None,
         email=e, phone=phone.strip() or None,
         telegram_chat_id=tg, is_active=True,
     ))
     db.commit()
-    return flash(_EMP_FLASH_URL, f"เพิ่มพนักงาน '{n}' แล้ว")
+    return flash(_EMP_FLASH_URL, f"เพิ่มพนักงาน '{name}' แล้ว")
+
+
+def _employees_edit_error(
+    request: Request, db: Session, eid: int, redirect_url: str,
+    *, errors: dict | None = None, values: dict | None = None, warning: str | None = None,
+) -> HTMLResponse:
+    """employees_edit's error-reopen dispatches to whichever of the 3 pages
+    this edit modal can be posted from (see `redirect_url`, sourced from the
+    form's `next` field) -- each needs its own full page context re-queried."""
+    values = dict(values or {}, eid=eid)
+    if redirect_url.startswith("/assets/inbox"):
+        return form_error(request, db, "assets_inbox.html", _assets_inbox_ctx(db),
+                          open_modal="editEmpModal", errors=errors, values=values, warning=warning)
+    if redirect_url.startswith("/assets/"):
+        tail = redirect_url.split("?", 1)[0].rsplit("/", 1)[-1]
+        asset = db.get(Asset, int(tail)) if tail.isdigit() else None
+        if asset:
+            return form_error(request, db, "asset_detail.html", _asset_detail_ctx(db, asset),
+                              open_modal="editEmpModal", errors=errors, values=values, warning=warning)
+    return form_error(request, db, "employees.html", _employees_page_ctx(db),
+                      open_modal=f"editEmp-{eid}", errors=errors, values=values, warning=warning)
 
 
 @router.post("/employees/{eid}/edit")
 def employees_edit(
-    eid: int, db: Session = Depends(get_db),
-    name: str = Form(...),
+    eid: int, request: Request, db: Session = Depends(get_db),
+    first_name: str = Form(""),
+    last_name: str = Form(""),
     department: str = Form(""),
     branch: str = Form(""),
     email: str = Form(""),
     phone: str = Form(""),
     telegram_chat_id: str = Form(""),
     next: str = Form(""),
+    confirm_duplicate: str = Form(""),
 ):
     # `next` lets callers other than the Employees-tab modal (e.g. the
     # /assets/inbox or /assets/{id} pages) redirect back to their own
@@ -2843,21 +3007,45 @@ def employees_edit(
     emp = db.get(Employee, eid)
     if not emp:
         return flash(redirect_url, "ไม่พบพนักงาน", "danger")
+
+    fn, ln = first_name.strip(), last_name.strip()
+    values = dict(first_name=fn, last_name=ln, department=department, branch=branch,
+                  email=email, phone=phone, telegram_chat_id=telegram_chat_id, next=nxt)
+    errors: dict[str, str] = {}
+    if not fn:
+        errors["first_name"] = "ต้องใส่ชื่อ"
+    if not ln:
+        errors["last_name"] = "ต้องใส่นามสกุล"
+    if errors:
+        return _employees_edit_error(request, db, eid, redirect_url, errors=errors, values=values)
+
+    new_name = f"{fn} {ln}"
     new_email = email.strip() or None
     new_tg = telegram_chat_id.strip() or None
-    if new_email:
+
+    dup_msg = None
+    name_clash = (db.query(Employee)
+                 .filter(func.lower(Employee.name) == new_name.lower(), Employee.id != emp.id)
+                 .first())
+    if name_clash:
+        dup_msg = (f"มีพนักงานชื่อ '{new_name}' อยู่แล้วในระบบ "
+                   f"({name_clash.department or 'ไม่ระบุแผนก'}) ต้องการบันทึกต่อหรือไม่?")
+    elif new_email:
         clash = (db.query(Employee)
                  .filter(func.lower(Employee.email) == new_email.lower(),
                          Employee.id != emp.id).first())
         if clash:
-            return flash(redirect_url, f"อีเมล '{new_email}' ถูกใช้แล้ว", "danger")
-    if new_tg:
+            dup_msg = f"อีเมล '{new_email}' มีพนักงานคนอื่นใช้อยู่แล้ว ต้องการบันทึกต่อหรือไม่?"
+    if not dup_msg and new_tg:
         clash = (db.query(Employee)
                  .filter(Employee.telegram_chat_id == new_tg,
                          Employee.id != emp.id).first())
         if clash:
-            return flash(redirect_url, "Telegram ID นี้มีผู้ใช้งานแล้ว", "danger")
-    emp.name = name.strip() or emp.name
+            dup_msg = "Telegram ID นี้มีพนักงานคนอื่นใช้อยู่แล้ว ต้องการบันทึกต่อหรือไม่?"
+    if dup_msg and not confirm_duplicate:
+        return _employees_edit_error(request, db, eid, redirect_url, values=values, warning=dup_msg)
+
+    emp.name = new_name
     emp.department = department.strip() or None
     emp.branch = branch.strip() or None
     emp.email = new_email
@@ -2955,11 +3143,13 @@ async def employees_import(request: Request, db: Session = Depends(get_db)):
     form = await request.form()
     upload = form.get("file")
     if not upload or not hasattr(upload, "file"):
-        return flash(_EMP_FLASH_URL, "ไม่ได้แนบไฟล์", "danger")
+        return form_error(request, db, "employees.html", _employees_page_ctx(db),
+                          open_modal="importEmpModal", errors={"file": "ไม่ได้แนบไฟล์"})
     try:
         wb = load_workbook(upload.file, read_only=True, data_only=True)
     except Exception as e:
-        return flash(_EMP_FLASH_URL, f"อ่านไฟล์ไม่ได้: {e}", "danger")
+        return form_error(request, db, "employees.html", _employees_page_ctx(db),
+                          open_modal="importEmpModal", errors={"file": f"อ่านไฟล์ไม่ได้: {e}"})
     ws = wb.active
 
     # Header row → column index mapping. Tolerate extra cols (ignored).
@@ -2967,15 +3157,17 @@ async def employees_import(request: Request, db: Session = Depends(get_db)):
     try:
         header_row = next(rows)
     except StopIteration:
-        return flash(_EMP_FLASH_URL, "ไฟล์ว่างเปล่า", "danger")
+        return form_error(request, db, "employees.html", _employees_page_ctx(db),
+                          open_modal="importEmpModal", errors={"file": "ไฟล์ว่างเปล่า"})
     col_map: dict[str, int] = {}
     for idx, h in enumerate(header_row):
         canon = _resolve_header(h)
         if canon:
             col_map[canon] = idx
     if "name" not in col_map:
-        return flash(_EMP_FLASH_URL,
-                     "ไม่พบคอลัมน์ 'name' — ดาวน์โหลด template ก่อน", "danger")
+        return form_error(request, db, "employees.html", _employees_page_ctx(db),
+                          open_modal="importEmpModal",
+                          errors={"file": "ไม่พบคอลัมน์ 'name' — ดาวน์โหลด template ก่อน"})
 
     def cell(row, key):
         idx = col_map.get(key)
@@ -3042,29 +3234,34 @@ _OPTIONS_FLASH_URL = "/settings?tab=options"
 
 
 @router.post("/options/department/new")
-def options_dept_new(db: Session = Depends(get_db), name: str = Form(...)):
+def options_dept_new(request: Request, db: Session = Depends(get_db), name: str = Form("")):
     n = name.strip()
     if not n:
-        return flash(_OPTIONS_FLASH_URL, "ใส่ชื่อแผนกก่อน", "danger")
+        return _settings_error(request, db, "options", open_modal="deptNewForm",
+                               errors={"name": "ใส่ชื่อแผนกก่อน"}, values={"name": name})
     if db.query(Department).filter(func.lower(Department.name) == n.lower()).first():
-        return flash(_OPTIONS_FLASH_URL, f"มี '{n}' อยู่แล้ว", "danger")
+        return _settings_error(request, db, "options", open_modal="deptNewForm",
+                               errors={"name": f"มี '{n}' อยู่แล้ว"}, values={"name": name})
     db.add(Department(name=n))
     db.commit()
     return flash(_OPTIONS_FLASH_URL, f"เพิ่มแผนก '{n}' แล้ว")
 
 
 @router.post("/options/department/{did}/edit")
-def options_dept_edit(did: int, name: str = Form(...), db: Session = Depends(get_db)):
+def options_dept_edit(did: int, request: Request, name: str = Form(""), db: Session = Depends(get_db)):
     d = db.get(Department, did)
     if not d:
         return flash(_OPTIONS_FLASH_URL, "ไม่พบแผนกนี้", "danger")
+    values = {"name": name, "opt_type": "department", "opt_id": did, "opt_label": "แผนก"}
     new_name = name.strip()
     if not new_name:
-        return flash(_OPTIONS_FLASH_URL, "ชื่อต้องไม่ว่าง", "danger")
+        return _settings_error(request, db, "options", open_modal="renameOptionModal",
+                               errors={"name": "ชื่อต้องไม่ว่าง"}, values=values)
     if new_name == d.name:
         return flash(_OPTIONS_FLASH_URL, "ไม่มีการเปลี่ยนแปลง", "warning")
     if db.query(Department).filter(func.lower(Department.name) == new_name.lower(), Department.id != did).first():
-        return flash(_OPTIONS_FLASH_URL, f"มีแผนก '{new_name}' อยู่แล้ว", "danger")
+        return _settings_error(request, db, "options", open_modal="renameOptionModal",
+                               errors={"name": f"มีแผนก '{new_name}' อยู่แล้ว"}, values=values)
     old_name = d.name
     d.name = new_name
     affected = db.query(Employee).filter(Employee.department == old_name).update({"department": new_name})
@@ -3089,31 +3286,37 @@ def options_dept_delete(did: int, db: Session = Depends(get_db)):
 
 
 @router.post("/options/branch/new")
-def options_branch_new(db: Session = Depends(get_db), name: str = Form(...)):
+def options_branch_new(request: Request, db: Session = Depends(get_db), name: str = Form("")):
     n = name.strip()
     if not n:
-        return flash(_OPTIONS_FLASH_URL, "ใส่ชื่อสาขาก่อน", "danger")
+        return _settings_error(request, db, "options", open_modal="branchNewForm",
+                               errors={"name": "ใส่ชื่อสาขาก่อน"}, values={"name": name})
     if db.query(func.count(Branch.id)).scalar() >= 20:
-        return flash(_OPTIONS_FLASH_URL, "เพิ่มสาขาได้สูงสุด 20 รายการ", "danger")
+        return _settings_error(request, db, "options", open_modal="branchNewForm",
+                               errors={"name": "เพิ่มสาขาได้สูงสุด 20 รายการ"}, values={"name": name})
     if db.query(Branch).filter(func.lower(Branch.name) == n.lower()).first():
-        return flash(_OPTIONS_FLASH_URL, f"มี '{n}' อยู่แล้ว", "danger")
+        return _settings_error(request, db, "options", open_modal="branchNewForm",
+                               errors={"name": f"มี '{n}' อยู่แล้ว"}, values={"name": name})
     db.add(Branch(name=n))
     db.commit()
     return flash(_OPTIONS_FLASH_URL, f"เพิ่มสาขา '{n}' แล้ว")
 
 
 @router.post("/options/branch/{bid}/edit")
-def options_branch_edit(bid: int, name: str = Form(...), db: Session = Depends(get_db)):
+def options_branch_edit(bid: int, request: Request, name: str = Form(""), db: Session = Depends(get_db)):
     b = db.get(Branch, bid)
     if not b:
         return flash(_OPTIONS_FLASH_URL, "ไม่พบสาขานี้", "danger")
+    values = {"name": name, "opt_type": "branch", "opt_id": bid, "opt_label": "สาขา"}
     new_name = name.strip()
     if not new_name:
-        return flash(_OPTIONS_FLASH_URL, "ชื่อต้องไม่ว่าง", "danger")
+        return _settings_error(request, db, "options", open_modal="renameOptionModal",
+                               errors={"name": "ชื่อต้องไม่ว่าง"}, values=values)
     if new_name == b.name:
         return flash(_OPTIONS_FLASH_URL, "ไม่มีการเปลี่ยนแปลง", "warning")
     if db.query(Branch).filter(func.lower(Branch.name) == new_name.lower(), Branch.id != bid).first():
-        return flash(_OPTIONS_FLASH_URL, f"มีสาขา '{new_name}' อยู่แล้ว", "danger")
+        return _settings_error(request, db, "options", open_modal="renameOptionModal",
+                               errors={"name": f"มีสาขา '{new_name}' อยู่แล้ว"}, values=values)
     old_name = b.name
     b.name = new_name
     affected = db.query(Employee).filter(Employee.branch == old_name).update({"branch": new_name})
@@ -3149,29 +3352,34 @@ def options_branch_toggle(bid: int, db: Session = Depends(get_db)):
 
 
 @router.post("/options/antivirus/new")
-def options_av_new(db: Session = Depends(get_db), name: str = Form(...)):
+def options_av_new(request: Request, db: Session = Depends(get_db), name: str = Form("")):
     n = name.strip()
     if not n:
-        return flash(_OPTIONS_FLASH_URL, "ใส่ชื่อ Antivirus ก่อน", "danger")
+        return _settings_error(request, db, "options", open_modal="avNewForm",
+                               errors={"name": "ใส่ชื่อ Antivirus ก่อน"}, values={"name": name})
     if db.query(Antivirus).filter(func.lower(Antivirus.name) == n.lower()).first():
-        return flash(_OPTIONS_FLASH_URL, f"มี '{n}' อยู่แล้ว", "danger")
+        return _settings_error(request, db, "options", open_modal="avNewForm",
+                               errors={"name": f"มี '{n}' อยู่แล้ว"}, values={"name": name})
     db.add(Antivirus(name=n))
     db.commit()
     return flash(_OPTIONS_FLASH_URL, f"เพิ่ม Antivirus '{n}' แล้ว")
 
 
 @router.post("/options/antivirus/{aid}/edit")
-def options_av_edit(aid: int, name: str = Form(...), db: Session = Depends(get_db)):
+def options_av_edit(aid: int, request: Request, name: str = Form(""), db: Session = Depends(get_db)):
     av = db.get(Antivirus, aid)
     if not av:
         return flash(_OPTIONS_FLASH_URL, "ไม่พบ Antivirus นี้", "danger")
+    values = {"name": name, "opt_type": "antivirus", "opt_id": aid, "opt_label": "Antivirus"}
     new_name = name.strip()
     if not new_name:
-        return flash(_OPTIONS_FLASH_URL, "ชื่อต้องไม่ว่าง", "danger")
+        return _settings_error(request, db, "options", open_modal="renameOptionModal",
+                               errors={"name": "ชื่อต้องไม่ว่าง"}, values=values)
     if new_name == av.name:
         return flash(_OPTIONS_FLASH_URL, "ไม่มีการเปลี่ยนแปลง", "warning")
     if db.query(Antivirus).filter(func.lower(Antivirus.name) == new_name.lower(), Antivirus.id != aid).first():
-        return flash(_OPTIONS_FLASH_URL, f"มี '{new_name}' อยู่แล้ว", "danger")
+        return _settings_error(request, db, "options", open_modal="renameOptionModal",
+                               errors={"name": f"มี '{new_name}' อยู่แล้ว"}, values=values)
     old_name = av.name
     av.name = new_name
     affected = db.query(Asset).filter(Asset.antivirus == old_name).update({"antivirus": new_name})
@@ -3203,17 +3411,21 @@ _TOPICS_FLASH_URL = "/settings?tab=topics"
 
 @router.post("/topics/new")
 def topics_new(
+    request: Request,
     db: Session = Depends(get_db),
-    name: str = Form(...),
+    name: str = Form(""),
     category: str = Form(TicketCategory.OTHER),
     priority: str = Form(Priority.NORMAL),
     description: str = Form(""),
 ):
+    values = dict(name=name, category=category, priority=priority, description=description)
     n = name.strip()
     if not n:
-        return flash(_TOPICS_FLASH_URL, "ต้องใส่ชื่อหัวข้อ", "danger")
+        return _settings_error(request, db, "topics", open_modal="newTopicModal",
+                               errors={"name": "ต้องใส่ชื่อหัวข้อ"}, values=values)
     if db.query(TicketTopic).filter(func.lower(TicketTopic.name) == n.lower()).first():
-        return flash(_TOPICS_FLASH_URL, f"มี '{n}' อยู่แล้ว", "danger")
+        return _settings_error(request, db, "topics", open_modal="newTopicModal",
+                               errors={"name": f"มี '{n}' อยู่แล้ว"}, values=values)
     cat = category if category in TicketCategory.ALL else TicketCategory.OTHER
     prio = priority if priority in Priority.ALL else Priority.NORMAL
     # Append to the bottom of the picker by default
@@ -3229,8 +3441,8 @@ def topics_new(
 
 @router.post("/topics/{tid}/edit")
 def topics_edit(
-    tid: int, db: Session = Depends(get_db),
-    name: str = Form(...),
+    tid: int, request: Request, db: Session = Depends(get_db),
+    name: str = Form(""),
     category: str = Form(TicketCategory.OTHER),
     priority: str = Form(Priority.NORMAL),
     description: str = Form(""),
@@ -3238,14 +3450,17 @@ def topics_edit(
     t = db.get(TicketTopic, tid)
     if not t:
         return flash(_TOPICS_FLASH_URL, "ไม่พบหัวข้อ", "danger")
+    values = dict(name=name, category=category, priority=priority, description=description)
     n = name.strip()
     if not n:
-        return flash(_TOPICS_FLASH_URL, "ต้องใส่ชื่อหัวข้อ", "danger")
+        return _settings_error(request, db, "topics", open_modal=f"editTopicModal{tid}",
+                               errors={"name": "ต้องใส่ชื่อหัวข้อ"}, values=values)
     clash = (db.query(TicketTopic)
              .filter(func.lower(TicketTopic.name) == n.lower(),
                      TicketTopic.id != tid).first())
     if clash:
-        return flash(_TOPICS_FLASH_URL, f"มี '{n}' อยู่แล้ว", "danger")
+        return _settings_error(request, db, "topics", open_modal=f"editTopicModal{tid}",
+                               errors={"name": f"มี '{n}' อยู่แล้ว"}, values=values)
     t.name = n
     if category in TicketCategory.ALL:
         t.category = category
@@ -3284,10 +3499,8 @@ def topics_delete(tid: int, db: Session = Depends(get_db)):
 
 
 # === Consumables (mice, keyboards, ...) ====================================
-@router.get("/consumables", response_class=HTMLResponse)
-def consumables_list(request: Request, db: Session = Depends(get_db),
-                     category: str | None = None, q: str | None = None,
-                     low: str | None = None):
+def _consumables_page_ctx(db: Session, category: str | None = None,
+                          q: str | None = None, low: str | None = None) -> dict:
     query = db.query(Consumable)
     if category:
         query = query.filter(Consumable.category == category)
@@ -3317,15 +3530,22 @@ def consumables_list(request: Request, db: Session = Depends(get_db),
     def _distinct(col):
         return sorted({v for (v,) in db.query(col).filter(col.isnot(None), col != "").distinct()})
 
+    return dict(items=items, by_user=by_user,
+                CATEGORIES=ConsumableCategory.ALL,
+                filters={"category": category, "q": q, "low": low},
+                name_options=_distinct(Consumable.name),
+                brand_options=_distinct(Consumable.brand),
+                model_options=_distinct(Consumable.model),
+                unit_options=_distinct(Consumable.unit))
+
+
+@router.get("/consumables", response_class=HTMLResponse)
+def consumables_list(request: Request, db: Session = Depends(get_db),
+                     category: str | None = None, q: str | None = None,
+                     low: str | None = None):
     return templates.TemplateResponse(
         "consumables.html",
-        ctx(request, db, items=items, by_user=by_user,
-            CATEGORIES=ConsumableCategory.ALL,
-            filters={"category": category, "q": q, "low": low},
-            name_options=_distinct(Consumable.name),
-            brand_options=_distinct(Consumable.brand),
-            model_options=_distinct(Consumable.model),
-            unit_options=_distinct(Consumable.unit)),
+        ctx(request, db, **_consumables_page_ctx(db, category, q, low)),
     )
 
 
@@ -3384,15 +3604,19 @@ def consumable_detail(cid: int, request: Request, db: Session = Depends(get_db))
 @router.post("/consumables/new")
 def consumables_new(
     request: Request, db: Session = Depends(get_db),
-    name: str = Form(...),
+    name: str = Form(""),
     category: str = Form(ConsumableCategory.OTHER),
     brand: str = Form(""), model: str = Form(""),
     unit: str = Form("ชิ้น"),
     stock_qty: int = Form(0),
     low_stock_threshold: int = Form(5),
 ):
+    values = dict(name=name, category=category, brand=brand, model=model, unit=unit,
+                  stock_qty=stock_qty, low_stock_threshold=low_stock_threshold)
     if not name.strip():
-        return flash("/consumables", "ต้องมีชื่อรายการ", "danger")
+        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
+                          open_modal="newItemModal",
+                          errors={"name": "ต้องมีชื่อรายการ"}, values=values)
     if category not in ConsumableCategory.ALL:
         category = ConsumableCategory.OTHER
     db.add(Consumable(
@@ -3411,7 +3635,7 @@ def consumables_new(
 @router.post("/consumables/{cid}/issue")
 def consumables_issue(
     cid: int, request: Request, db: Session = Depends(get_db),
-    issued_to: str = Form(...),
+    issued_to: str = Form(""),
     department: str = Form(""),
     qty: int = Form(1),
     note: str = Form(""),
@@ -3419,14 +3643,18 @@ def consumables_issue(
     item = db.get(Consumable, cid)
     if not item:
         return flash("/consumables", "ไม่พบรายการ", "danger")
+    values = dict(issued_to=issued_to, department=department, qty=qty, note=note)
     to = issued_to.strip()
     if not to:
-        return flash("/consumables", "ต้องระบุผู้รับ", "danger")
+        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
+                          open_modal=f"issueModal-{cid}",
+                          errors={"issued_to": "ต้องระบุผู้รับ"}, values=values)
     q = max(1, qty)
     if item.stock_qty < q:
-        return flash("/consumables",
-                     f"สต็อกไม่พอ ('{item.name}' เหลือ {item.stock_qty} {item.unit})",
-                     "danger")
+        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
+                          open_modal=f"issueModal-{cid}",
+                          errors={"qty": f"สต็อกไม่พอ (เหลือ {item.stock_qty} {item.unit})"},
+                          values=values)
     item.stock_qty -= q
     db.add(ConsumableIssue(
         consumable_id=item.id,
@@ -3512,26 +3740,30 @@ async def consumables_import(request: Request, db: Session = Depends(get_db)):
     form = await request.form()
     upload = form.get("file")
     if not upload or not hasattr(upload, "file"):
-        return flash("/consumables", "ไม่ได้แนบไฟล์", "danger")
+        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
+                          open_modal="importItemModal", errors={"file": "ไม่ได้แนบไฟล์"})
     try:
         wb = load_workbook(upload.file, read_only=True, data_only=True)
     except Exception as e:
-        return flash("/consumables", f"อ่านไฟล์ไม่ได้: {e}", "danger")
+        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
+                          open_modal="importItemModal", errors={"file": f"อ่านไฟล์ไม่ได้: {e}"})
     ws = wb.active
 
     rows = ws.iter_rows(values_only=True)
     try:
         header_row = next(rows)
     except StopIteration:
-        return flash("/consumables", "ไฟล์ว่างเปล่า", "danger")
+        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
+                          open_modal="importItemModal", errors={"file": "ไฟล์ว่างเปล่า"})
     col_map: dict[str, int] = {}
     for idx, h in enumerate(header_row):
         canon = _resolve_header(h, _CONSUMABLE_IMPORT_HEADERS)
         if canon:
             col_map[canon] = idx
     if "name" not in col_map:
-        return flash("/consumables",
-                     "ไม่พบคอลัมน์ 'name' — ดาวน์โหลด template ก่อน", "danger")
+        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
+                          open_modal="importItemModal",
+                          errors={"file": "ไม่พบคอลัมน์ 'name' — ดาวน์โหลด template ก่อน"})
 
     def cell(row, key):
         idx = col_map.get(key)

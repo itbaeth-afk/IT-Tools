@@ -132,6 +132,19 @@
   });
 })();
 
+// Reopen a modal the server re-rendered because its form had an error
+// (see `open_modal` / form_error() in web.py) -- without this the page
+// would just reload with the modal closed and the admin would lose the
+// error context and whatever they'd typed.
+(function () {
+  const el = document.querySelector('.modal[data-reopen="true"]');
+  if (!el) return;
+  const modal = bootstrap.Modal.getOrCreateInstance(el);
+  modal.show();
+  const firstInvalid = el.querySelector('.is-invalid');
+  el.addEventListener('shown.bs.modal', () => firstInvalid && firstInvalid.focus(), { once: true });
+})();
+
 // Scroll-to-top button: shown once the page has scrolled past one
 // screen, so long lists (e.g. Settings > employees) always have a
 // quick way back up.

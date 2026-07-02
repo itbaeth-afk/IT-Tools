@@ -114,6 +114,26 @@ One employee can own **multiple assets** (one-to-many). Two machines
 submitting the same employee name/email are linked to the same Employee
 row — both appear under that employee in the dashboard.
 
+`Employee.email` and `Employee.telegram_chat_id` are **not DB-unique**
+(deliberately — see `models.py`). The `/employees` add/edit forms warn on
+a duplicate email or Telegram ID and require an explicit "ยืนยันเพิ่ม"
+click to save anyway, so an admin can knowingly record a duplicate. If
+two rows do end up sharing a `telegram_chat_id`, `_resolve_employee()`'s
+match-by-telegram_chat_id lookup becomes ambiguous (picks whichever row
+the query returns first) — acceptable since it only happens via an
+admin's own confirmed override, not silently.
+
+DB migration (run once on each environment upgrading from before this
+change):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+DROP INDEX IF EXISTS ix_employees_email;
+CREATE INDEX IF NOT EXISTS ix_employees_email ON employees (email);
+ALTER TABLE employees DROP CONSTRAINT IF EXISTS employees_telegram_chat_id_key;
+CREATE INDEX IF NOT EXISTS ix_employees_telegram_chat_id ON employees (telegram_chat_id);
+"
+```
+
 ## Notification model
 
 Two parallel channels, mirrored:

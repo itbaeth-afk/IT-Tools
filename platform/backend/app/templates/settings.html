@@ -170,14 +170,18 @@
             </tr>
 
             {# Reset password modal #}
-            <div class="modal fade" id="resetModal-{{ u.id }}" tabindex="-1">
+            {% set reset_open = (open_modal == 'resetModal-' ~ u.id) %}
+            <div class="modal fade" id="resetModal-{{ u.id }}" tabindex="-1"
+                 data-reopen="{% if reset_open %}true{% endif %}">
               <div class="modal-dialog"><div class="modal-content"><form method="post" action="/users/{{ u.id }}/reset-password">
                 <div class="modal-header"><h2 class="modal-title">รีเซ็ตรหัสผ่าน — {{ u.username }}</h2>
                   <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
                 <div class="modal-body">
                   <p class="text-muted small">รหัสผ่านชั่วคราว — ผู้ใช้จะถูกบังคับเปลี่ยนตอน login</p>
-                  <input class="form-control" type="text" name="new_password"
+                  <input class="form-control {% if reset_open and 'new_password' in form_errors %}is-invalid{% endif %}"
+                         type="text" name="new_password"
                          minlength="{{ MIN_PASSWORD_LENGTH }}" required>
+                  {% if reset_open and 'new_password' in form_errors %}<div class="invalid-feedback">{{ form_errors.new_password }}</div>{% endif %}
                 </div>
                 <div class="modal-footer">
                   <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
@@ -187,13 +191,18 @@
             </div>
 
             {# Telegram chat id edit modal #}
-            <div class="modal fade" id="tgModal-{{ u.id }}" tabindex="-1">
+            {% set tg_open = (open_modal == 'tgModal-' ~ u.id) %}
+            <div class="modal fade" id="tgModal-{{ u.id }}" tabindex="-1"
+                 data-reopen="{% if tg_open %}true{% endif %}">
               <div class="modal-dialog"><div class="modal-content"><form method="post" action="/users/{{ u.id }}/telegram">
                 <div class="modal-header"><h2 class="modal-title">Telegram ID — {{ u.username }}</h2>
                   <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
                 <div class="modal-body">
-                  <input class="form-control" name="telegram_chat_id"
-                         value="{{ u.telegram_chat_id or '' }}" placeholder="ตัวเลข Telegram ID">
+                  <input class="form-control {% if tg_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"
+                         name="telegram_chat_id"
+                         value="{{ form_values.telegram_chat_id if (tg_open and form_values) else (u.telegram_chat_id or '') }}"
+                         placeholder="ตัวเลข Telegram ID">
+                  {% if tg_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback">{{ form_errors.telegram_chat_id }}</div>{% endif %}
                 </div>
                 <div class="modal-footer">
                   <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
@@ -215,9 +224,15 @@
         <div class="card h-100">
           <div class="card-body">
             <h2 class="card-title">แผนก</h2>
-            <form method="post" action="/options/department/new" class="d-flex gap-2 mb-3">
-              <input class="form-control" name="name" placeholder="ชื่อแผนกใหม่" required>
-              <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
+            {% set dept_new_open = (open_modal == 'deptNewForm') %}
+            <form method="post" action="/options/department/new" class="mb-3">
+              <div class="d-flex gap-2">
+                <input class="form-control {% if dept_new_open and 'name' in form_errors %}is-invalid{% endif %}"
+                       name="name" placeholder="ชื่อแผนกใหม่" required
+                       value="{{ form_values.name if (dept_new_open and form_values) else '' }}">
+                <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
+              </div>
+              {% if dept_new_open and 'name' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.name }}</div>{% endif %}
             </form>
             {% if departments %}
             <ul class="list-group">
@@ -246,9 +261,15 @@
         <div class="card h-100">
           <div class="card-body">
             <h2 class="card-title">สาขา</h2>
-            <form method="post" action="/options/branch/new" class="d-flex gap-2 mb-3">
-              <input class="form-control" name="name" placeholder="ชื่อสาขาใหม่" required>
-              <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
+            {% set branch_new_open = (open_modal == 'branchNewForm') %}
+            <form method="post" action="/options/branch/new" class="mb-3">
+              <div class="d-flex gap-2">
+                <input class="form-control {% if branch_new_open and 'name' in form_errors %}is-invalid{% endif %}"
+                       name="name" placeholder="ชื่อสาขาใหม่" required
+                       value="{{ form_values.name if (branch_new_open and form_values) else '' }}">
+                <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
+              </div>
+              {% if branch_new_open and 'name' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.name }}</div>{% endif %}
             </form>
             {% if branches %}
             <ul class="list-group">
@@ -286,9 +307,15 @@
         <div class="card h-100">
           <div class="card-body">
             <h2 class="card-title">Antivirus</h2>
-            <form method="post" action="/options/antivirus/new" class="d-flex gap-2 mb-3">
-              <input class="form-control" name="name" placeholder="ชื่อโปรแกรมใหม่" required>
-              <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
+            {% set av_new_open = (open_modal == 'avNewForm') %}
+            <form method="post" action="/options/antivirus/new" class="mb-3">
+              <div class="d-flex gap-2">
+                <input class="form-control {% if av_new_open and 'name' in form_errors %}is-invalid{% endif %}"
+                       name="name" placeholder="ชื่อโปรแกรมใหม่" required
+                       value="{{ form_values.name if (av_new_open and form_values) else '' }}">
+                <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
+              </div>
+              {% if av_new_open and 'name' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.name }}</div>{% endif %}
             </form>
             {% if antiviruses %}
             <ul class="list-group">
@@ -317,17 +344,25 @@
   </div>
 
   {# Shared rename modal for department / branch / antivirus #}
-  <div class="modal fade" id="renameOptionModal" tabindex="-1" aria-labelledby="renameOptionLabel" aria-hidden="true">
+  {% set rename_open = (open_modal == 'renameOptionModal') %}
+  <div class="modal fade" id="renameOptionModal" tabindex="-1" aria-labelledby="renameOptionLabel" aria-hidden="true"
+       data-reopen="{% if rename_open %}true{% endif %}">
     <div class="modal-dialog modal-sm">
       <div class="modal-content">
-        <form id="renameOptionForm" method="post">
+        <form id="renameOptionForm" method="post"
+              action="{% if rename_open and form_values %}/options/{{ form_values.opt_type }}/{{ form_values.opt_id }}/edit{% else %}#{% endif %}">
           <div class="modal-header">
-            <h5 class="modal-title" id="renameOptionLabel">แก้ไขชื่อ</h5>
+            <h5 class="modal-title" id="renameOptionLabel">
+              {% if rename_open and form_values %}แก้ไข{{ form_values.opt_label }}{% else %}แก้ไขชื่อ{% endif %}
+            </h5>
             <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
           </div>
           <div class="modal-body">
             <label class="form-label">ชื่อใหม่</label>
-            <input type="text" class="form-control" name="name" id="renameOptionInput" required>
+            <input type="text" class="form-control {% if rename_open and 'name' in form_errors %}is-invalid{% endif %}"
+                   name="name" id="renameOptionInput" required
+                   value="{{ form_values.name if (rename_open and form_values) else '' }}">
+            {% if rename_open and 'name' in form_errors %}<div class="invalid-feedback">{{ form_errors.name }}</div>{% endif %}
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
@@ -346,6 +381,7 @@
     var labels = {department: 'แผนก', branch: 'สาขา', antivirus: 'Antivirus'};
     document.getElementById('renameOptionLabel').textContent = 'แก้ไข' + (labels[type] || type);
     document.getElementById('renameOptionInput').value = name;
+    document.getElementById('renameOptionInput').classList.remove('is-invalid');
     document.getElementById('renameOptionForm').action = '/options/' + type + '/' + id + '/edit';
   });
   </script>
@@ -749,7 +785,8 @@
 </div>{# /tab-content #}
 
 {# === Topic modals === #}
-<div class="modal fade" id="newTopicModal" tabindex="-1">
+{% set new_topic_open = (open_modal == 'newTopicModal') %}
+<div class="modal fade" id="newTopicModal" tabindex="-1" data-reopen="{% if new_topic_open %}true{% endif %}">
   <div class="modal-dialog"><div class="modal-content">
     <form method="post" action="/topics/new">
       <div class="modal-header">
@@ -759,25 +796,30 @@
       <div class="modal-body">
         <div class="mb-2">
           <label class="form-label">ชื่อหัวข้อ *</label>
-          <input class="form-control" name="name" required>
+          <input class="form-control {% if new_topic_open and 'name' in form_errors %}is-invalid{% endif %}"
+                 name="name" required
+                 value="{{ form_values.name if (new_topic_open and form_values) else '' }}">
+          {% if new_topic_open and 'name' in form_errors %}<div class="invalid-feedback">{{ form_errors.name }}</div>{% endif %}
         </div>
         <div class="row g-2 mb-2">
           <div class="col-6">
             <label class="form-label">หมวด</label>
+            {% set cur_cat = form_values.category if (new_topic_open and form_values) else '' %}
             <select class="form-select" name="category">
-              {% for c in TICKET_CATEGORIES %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
+              {% for c in TICKET_CATEGORIES %}<option value="{{ c }}" {% if cur_cat == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
             </select>
           </div>
           <div class="col-6">
             <label class="form-label">ความสำคัญ</label>
+            {% set cur_prio = form_values.priority if (new_topic_open and form_values) else 'normal' %}
             <select class="form-select" name="priority">
-              {% for p in PRIORITIES %}<option value="{{ p }}" {% if p=='normal' %}selected{% endif %}>{{ p }}</option>{% endfor %}
+              {% for p in PRIORITIES %}<option value="{{ p }}" {% if p==cur_prio %}selected{% endif %}>{{ p }}</option>{% endfor %}
             </select>
           </div>
         </div>
         <div class="mb-2">
           <label class="form-label">คำอธิบายเพิ่มเติม (ถ้ามี)</label>
-          <textarea class="form-control" name="description" rows="2"></textarea>
+          <textarea class="form-control" name="description" rows="2">{{ form_values.description if (new_topic_open and form_values) else '' }}</textarea>
         </div>
       </div>
       <div class="modal-footer">
@@ -789,7 +831,9 @@
 </div>
 
 {% for t in topics %}
-<div class="modal fade" id="editTopicModal{{ t.id }}" tabindex="-1">
+{% set edit_topic_open = (open_modal == 'editTopicModal' ~ t.id) %}
+<div class="modal fade" id="editTopicModal{{ t.id }}" tabindex="-1"
+     data-reopen="{% if edit_topic_open %}true{% endif %}">
   <div class="modal-dialog"><div class="modal-content">
     <form method="post" action="/topics/{{ t.id }}/edit">
       <div class="modal-header">
@@ -799,25 +843,30 @@
       <div class="modal-body">
         <div class="mb-2">
           <label class="form-label">ชื่อหัวข้อ *</label>
-          <input class="form-control" name="name" value="{{ t.name }}" required>
+          <input class="form-control {% if edit_topic_open and 'name' in form_errors %}is-invalid{% endif %}"
+                 name="name" required
+                 value="{{ form_values.name if (edit_topic_open and form_values) else t.name }}">
+          {% if edit_topic_open and 'name' in form_errors %}<div class="invalid-feedback">{{ form_errors.name }}</div>{% endif %}
         </div>
         <div class="row g-2 mb-2">
           <div class="col-6">
             <label class="form-label">หมวด</label>
+            {% set cur_cat = form_values.category if (edit_topic_open and form_values) else t.category %}
             <select class="form-select" name="category">
-              {% for c in TICKET_CATEGORIES %}<option value="{{ c }}" {% if t.category==c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+              {% for c in TICKET_CATEGORIES %}<option value="{{ c }}" {% if cur_cat==c %}selected{% endif %}>{{ c }}</option>{% endfor %}
             </select>
           </div>
           <div class="col-6">
             <label class="form-label">ความสำคัญ</label>
+            {% set cur_prio = form_values.priority if (edit_topic_open and form_values) else t.priority %}
             <select class="form-select" name="priority">
-              {% for p in PRIORITIES %}<option value="{{ p }}" {% if t.priority==p %}selected{% endif %}>{{ p }}</option>{% endfor %}
+              {% for p in PRIORITIES %}<option value="{{ p }}" {% if cur_prio==p %}selected{% endif %}>{{ p }}</option>{% endfor %}
             </select>
           </div>
         </div>
         <div class="mb-2">
           <label class="form-label">คำอธิบายเพิ่มเติม</label>
-          <textarea class="form-control" name="description" rows="2">{{ t.description or '' }}</textarea>
+          <textarea class="form-control" name="description" rows="2">{{ form_values.description if (edit_topic_open and form_values) else (t.description or '') }}</textarea>
         </div>
       </div>
       <div class="modal-footer">
@@ -830,7 +879,8 @@
 {% endfor %}
 
 {# === New User modal === #}
-<div class="modal fade" id="newUserModal" tabindex="-1">
+{% set new_user_open = (open_modal == 'newUserModal') %}
+<div class="modal fade" id="newUserModal" tabindex="-1" data-reopen="{% if new_user_open %}true{% endif %}">
   <div class="modal-dialog"><div class="modal-content">
     <form method="post" action="/users/new">
       <div class="modal-header">
@@ -839,18 +889,30 @@
       </div>
       <div class="modal-body">
         <div class="mb-3"><label class="form-label">ชื่อผู้ใช้ *</label>
-          <input class="form-control" name="username" required pattern="[A-Za-z0-9._-]+"></div>
+          <input class="form-control {% if new_user_open and 'username' in form_errors %}is-invalid{% endif %}"
+                 name="username" required pattern="[A-Za-z0-9._-]+"
+                 value="{{ form_values.username if (new_user_open and form_values) else '' }}">
+          {% if new_user_open and 'username' in form_errors %}<div class="invalid-feedback">{{ form_errors.username }}</div>{% endif %}
+        </div>
         <div class="mb-3"><label class="form-label">ชื่อ-นามสกุล</label>
-          <input class="form-control" name="full_name"></div>
+          <input class="form-control" name="full_name"
+                 value="{{ form_values.full_name if (new_user_open and form_values) else '' }}"></div>
         <div class="mb-3"><label class="form-label">บทบาท</label>
+          {% set cur_role = form_values.role if (new_user_open and form_values) else 'admin' %}
           <select class="form-select" name="role">
-            <option value="admin">แอดมิน</option>
-            <option value="supervisor">หัวหน้า</option>
+            <option value="admin" {% if cur_role=='admin' %}selected{% endif %}>แอดมิน</option>
+            <option value="supervisor" {% if cur_role=='supervisor' %}selected{% endif %}>หัวหน้า</option>
           </select></div>
         <div class="mb-3"><label class="form-label">Telegram ID</label>
-          <input class="form-control" name="telegram_chat_id"></div>
+          <input class="form-control {% if new_user_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"
+                 name="telegram_chat_id"
+                 value="{{ form_values.telegram_chat_id if (new_user_open and form_values) else '' }}">
+          {% if new_user_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback">{{ form_errors.telegram_chat_id }}</div>{% endif %}
+        </div>
         <div class="mb-3"><label class="form-label">รหัสผ่านชั่วคราว (≥ {{ MIN_PASSWORD_LENGTH }} ตัว)</label>
-          <input class="form-control" type="text" name="password" minlength="{{ MIN_PASSWORD_LENGTH }}" required>
+          <input class="form-control {% if new_user_open and 'password' in form_errors %}is-invalid{% endif %}"
+                 type="text" name="password" minlength="{{ MIN_PASSWORD_LENGTH }}" required>
+          {% if new_user_open and 'password' in form_errors %}<div class="invalid-feedback">{{ form_errors.password }}</div>{% endif %}
           <small class="text-muted">ผู้ใช้จะถูกบังคับให้เปลี่ยนตอนเข้าใช้งานครั้งแรก</small></div>
       </div>
       <div class="modal-footer">
@@ -863,7 +925,9 @@
 
 {# ── Modal ยืนยันรหัสผ่านก่อนลบ (supervisor only) ── #}
 {% if is_supervisor %}
-<div class="modal fade" id="purgeConfirmModal" tabindex="-1" aria-hidden="true">
+{% set purge_open = (open_modal == 'purgeConfirmModal') %}
+<div class="modal fade" id="purgeConfirmModal" tabindex="-1" aria-hidden="true"
+     data-reopen="{% if purge_open %}true{% endif %}">
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">
       <form method="post" action="/settings/data-purge">
@@ -884,8 +948,10 @@
           </p>
           <div class="mb-3">
             <label class="form-label fw-semibold"><i class="bi bi-lock"></i> ยืนยันด้วยรหัสผ่านของคุณ</label>
-            <input type="password" class="form-control" name="password" id="purgePassword"
+            <input type="password" class="form-control {% if purge_open and 'password' in form_errors %}is-invalid{% endif %}"
+                   name="password" id="purgePassword"
                    required autocomplete="current-password" placeholder="รหัสผ่านปัจจุบัน">
+            {% if purge_open and 'password' in form_errors %}<div class="invalid-feedback">{{ form_errors.password }}</div>{% endif %}
           </div>
         </div>
         <div class="modal-footer">
