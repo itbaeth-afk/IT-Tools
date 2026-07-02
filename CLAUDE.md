@@ -471,6 +471,53 @@ Three-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend / Asset 
 - **The max-height/overflow-y must live on `.table-responsive`, not `.table-wrap`** ([app.css](platform/backend/app/static/app.css)). Bootstrap's `.table-responsive` already sets `overflow-x: auto`, which makes *it* the scroll container the sticky `thead th` resolves against. Putting the vertical scroll on the outer `.table-wrap` instead leaves the header scrolling away with the body — looks fine until you actually scroll.
 - **Scroll-to-top button**: `#scrollTopBtn` in `base.html`, styled by `.scroll-top-btn` in `app.css`, site-wide (every logged-in page, not just long tables). Shows once `window.scrollY > 400`, smooth-scrolls to `0` on click. Hidden in `@media print`.
 
+## Modal validation UX (keep-open + inline errors)
+
+Every add/edit modal in the app (employees, assets, consumables, settings
+sub-resources, Excel import, data-purge password) follows one convention
+instead of the old `flash(url, msg, "danger")` redirect, which used to
+close the modal and lose whatever the admin had typed:
+
+- `form_error()` in `routers/web.py` re-renders the **same page template
+  directly** (status 400, no redirect) with `open_modal` (the target
+  modal's `id`), `form_errors` (dict of field → message), `form_values`
+  (repopulate what was typed), and optional `form_warning`.
+- Each convertible modal sets `data-reopen="{% if open_modal == 'thisModalId' %}true{% endif %}"` on the `.modal` element. A single generic script in
+  `base.html` finds `.modal[data-reopen="true"]` on page load and calls
+  `bootstrap.Modal.getOrCreateInstance(el).show()`.
+- Every field's `is-invalid` class / `.invalid-feedback` text is **always**
+  guarded by `open_modal == '<that specific modal id>'` — required for
+  per-row modals (e.g. `editEmp-{{ emp.id }}`) that share a field name
+  like `name` across many rows; otherwise one row's error highlights
+  every row.
+- Shared JS-driven modals (one DOM element reused across rows, e.g.
+  `renameOptionModal` for department/branch/antivirus, or `editEmpModal`
+  in `assets_inbox.html`) need the reopened form's `action` attribute and
+  field values set **server-side** from `form_values` (including the row
+  id, e.g. `opt_type`/`opt_id`/`eid`) — the JS `show.bs.modal` pre-fill
+  only runs on a real button click (`e.relatedTarget` is `null` on a
+  programmatic reopen), so it can't restore state by itself.
+- "Allow duplicate but confirm" fields (currently: Employee name/email
+  only — **not** Telegram ID, see Employee linkage above) render
+  `form_warning` as an `alert-warning` banner with a
+  `<button type="submit" data-confirm-flag="confirm_duplicate">ยืนยันเพิ่ม</button>`.
+  **Do not give this button its own `name`/`value` pair** — a submit
+  button's name/value can get silently dropped from the submitted form
+  data if anything disables that button while the `submit` event is
+  still being handled (which is exactly what the double-submit guard
+  below does), turning every "confirm" click into a silent no-op that
+  just redisplays the same warning forever. `data-confirm-flag="x"`
+  + the click listener in `base.html` sets a hidden `<input name="x">`
+  instead, which the guard never touches.
+
+The double-submit guard mentioned above (`base.html`, the inline script
+right after the bootstrap bundle `<script>` tag) disables all submit
+buttons in a form on `submit` to stop double-clicks from creating
+duplicate records. Any new "this button's value matters" submit control
+(not just a plain "save this form") must use `data-confirm-flag` instead
+of `name`/`value`, or add `data-no-submit-guard` on the `<form>` if the
+guard's disable-and-spinner behavior is actively wrong for that form.
+
 ## Common tasks
 
 **Add a route**: drop a function in `routers/web.py` (or `legacy.py` /
@@ -590,6 +637,19 @@ all dropdowns will be empty.
   (`tickets_list()` in `web.py`); it's now `str | None` parsed manually with
   `int(assignee) if assignee else None`. `/assets` and `/consumables` are
   unaffected — all their filter params are already `str | None`.
+- Don't give a "confirm anyway" submit button (e.g. the duplicate-employee
+  warning banner) its own `name`/`value` pair — use
+  `data-confirm-flag="x"` instead (see "Modal validation UX" above). A
+  named submit button's value can get silently dropped from the request
+  by the double-submit guard disabling that button mid-submit, which is
+  exactly what happened in production: clicking "ยืนยันเพิ่ม" looked like
+  it did nothing and re-showed the same warning forever.
+- Don't reintroduce `flash(url, msg, "danger")` for a modal form's
+  validation errors — every add/edit modal keeps itself open with inline
+  `is-invalid` + `.invalid-feedback` instead (see "Modal validation UX").
+  `flash()` is still correct for success messages, not-found edge cases
+  with no modal to reopen, and destructive-action confirmations without a
+  retriable field.
 
 ## Useful one-liners
 
