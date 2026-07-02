@@ -290,7 +290,7 @@ class TicketResult:
 `Branch` model has an `enabled` Boolean column (default `True`). Key rules:
 
 - **Settings → ตัวเลือก → สาขา**: max 20 branches total. Each row shows a toggle button (POST `/options/branch/{id}/toggle`) and disabled ones get a grey badge.
-- **`active_branches`**: computed as `[b for b in branches if b.enabled]` in routes that drive dropdowns (Settings employee modals, asset_detail edit modal, ticket_new_form). Never show disabled branches in dropdowns.
+- **`active_branches`**: computed as `[b for b in branches if b.enabled]` in routes that drive dropdowns (`/employees` page modals, asset_detail edit modal, ticket_new_form). Never show disabled branches in dropdowns.
 - **`legacy._get_options()`**: filters `Branch.enabled == True` so the collector only receives active branches.
 - **`ticket_new_form()`**: queries `Branch.enabled == True` directly.
 - **`ticket_print()`**: prints `ticket.branch` as plain text (not a checkbox list of all branches) — the printed F-IT-01 form only has room for the one branch that applies to this ticket, and a checkbox-per-branch layout doesn't scale once the branch count is no longer fixed at 3.
@@ -396,6 +396,11 @@ same rules as web — high+due_date → `due_date 23:59 − created_at`, else `n
   its own `ConsumableIssue` row (all sharing one `asset_id` + one `note`);
   a line whose `qty` exceeds stock is **skipped with its own error message**
   in the flash, it does not fail the whole batch.
+  The "เลือกรายการ" `<select>` lists every row in `consumables` — on a fresh
+  install (or a fresh TrueNAS deploy before anyone has added catalog items)
+  it's expected to show nothing but the placeholder option. That's not a
+  bug; add items via `/consumables` (one at a time or via Excel import)
+  before the dropdown has anything to offer.
 - **`ConsumableIssue.asset_id`** (nullable FK → `assets.id`) links an issue to
   the asset it was issued for — `NULL` for issues made directly on
   `/consumables` (no asset context there). Asset detail page shows a
@@ -444,7 +449,7 @@ Three-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend / Asset 
 
 ## Long tables & scroll-to-top button
 
-- **`.table-wrap.scrollable`** (add alongside the existing `.table-wrap` class): caps a table at `65vh` with a sticky header, for tables that scale with data volume and have no pagination (currently only Settings → พนักงาน — a ~300-person org with no employee pagination). Plain `.table-wrap` tables are left alone.
+- **`.table-wrap.scrollable`** (add alongside the existing `.table-wrap` class): caps a table at `65vh` with a sticky header, for tables that scale with data volume and have no pagination (currently only `/employees` — a ~300-person org with no employee pagination). Plain `.table-wrap` tables are left alone.
 - **The max-height/overflow-y must live on `.table-responsive`, not `.table-wrap`** ([app.css](platform/backend/app/static/app.css)). Bootstrap's `.table-responsive` already sets `overflow-x: auto`, which makes *it* the scroll container the sticky `thead th` resolves against. Putting the vertical scroll on the outer `.table-wrap` instead leaves the header scrolling away with the body — looks fine until you actually scroll.
 - **Scroll-to-top button**: `#scrollTopBtn` in `base.html`, styled by `.scroll-top-btn` in `app.css`, site-wide (every logged-in page, not just long tables). Shows once `window.scrollY > 400`, smooth-scrolls to `0` on click. Hidden in `@media print`.
 

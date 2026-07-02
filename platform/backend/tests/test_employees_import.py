@@ -166,8 +166,8 @@ print(f'  blank/null rows skipped with row numbers:',
 
 # === 8. Settings UI mentions new buttons ===
 print()
-print('=== 8. Settings UI has buttons + modal ===')
-b = op.open(BASE + '/settings?tab=employees').read().decode('utf-8', 'replace')
+print('=== 8. Employees UI has buttons + modal ===')
+b = op.open(BASE + '/employees').read().decode('utf-8', 'replace')
 checks = {
     'download template button': 'href="/employees/import/template.xlsx"' in b,
     'import modal trigger': 'data-bs-target="#importEmpModal"' in b,

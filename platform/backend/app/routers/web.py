@@ -1156,7 +1156,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             {
                 "title": "เพิ่มพนักงานคนแรก",
                 "hint": "พนักงานคือผู้ใช้อุปกรณ์ + ผู้แจ้งซ่อมผ่านบอท",
-                "href": "/settings?tab=employees",
+                "href": "/employees",
                 "done": db.query(Employee).count() > 0,
             },
             {
@@ -2656,10 +2656,31 @@ def _fmt_date(d) -> str:
     return ""
 
 
-# Old /reporters URL folded into /settings?tab=employees
+# Old /reporters URL folded into /employees
 @router.get("/reporters")
 def reporters_redirect():
-    return RedirectResponse("/settings?tab=employees", status_code=303)
+    return RedirectResponse("/employees", status_code=303)
+
+
+@router.get("/employees", response_class=HTMLResponse)
+def employees_page(request: Request, db: Session = Depends(get_db)):
+    employees = (
+        db.query(Employee)
+        .order_by(Employee.is_active.desc(), Employee.name)
+        .all()
+    )
+    departments = db.query(Department).order_by(Department.name).all()
+    branches = db.query(Branch).order_by(Branch.name).all()
+    active_branches = [b for b in branches if b.enabled]
+    return templates.TemplateResponse(
+        "employees.html",
+        ctx(
+            request, db,
+            employees=employees,
+            departments=departments,
+            active_branches=active_branches,
+        ),
+    )
 
 
 # --- settings (hub page with tabs) ----------------------------------------
@@ -2671,11 +2692,6 @@ def settings_page(
 ):
     mode = assignment.get_assignment_mode(db)
     users = db.query(User).order_by(User.is_active.desc(), User.username).all()
-    employees = (
-        db.query(Employee)
-        .order_by(Employee.is_active.desc(), Employee.name)
-        .all()
-    )
     departments = db.query(Department).order_by(Department.name).all()
     branches = db.query(Branch).order_by(Branch.name).all()
     active_branches = [b for b in branches if b.enabled]
@@ -2683,7 +2699,7 @@ def settings_page(
     topics = (db.query(TicketTopic)
               .order_by(TicketTopic.is_active.desc(),
                         TicketTopic.sort_order, TicketTopic.id).all())
-    valid_tabs = {"mode", "staff", "employees", "options", "topics", "system"}
+    valid_tabs = {"mode", "staff", "options", "topics", "system"}
     session_role = request.session.get("role", "")
     if session_role == "supervisor":
         valid_tabs.add("purge")
@@ -2740,7 +2756,6 @@ def settings_page(
             assignment_mode=mode,
             ASSIGNMENT_MODES=AssignmentMode.ALL,
             users=users,
-            employees=employees,
             departments=departments,
             branches=branches,
             active_branches=active_branches,
@@ -2773,7 +2788,7 @@ def settings_save(
 # once /start through the Telegram bot, get a telegram_chat_id so the bot
 # can route ticket notifications. The PowerShell collector also resolves to
 # rows in this table -- see legacy._resolve_employee().
-_EMP_FLASH_URL = "/settings?tab=employees"
+_EMP_FLASH_URL = "/employees"
 
 
 @router.post("/employees/new")

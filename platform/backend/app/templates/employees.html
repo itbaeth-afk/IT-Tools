@@ -1,0 +1,212 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1><i class="bi bi-person-badge"></i> พนักงาน</h1>
+</div>
+
+<div class="d-flex justify-content-end mb-3 flex-wrap gap-2">
+  <a class="btn btn-outline-secondary" href="/employees/import/template.xlsx"
+     title="ดาวน์โหลดไฟล์ตัวอย่างสำหรับนำเข้าพนักงาน">
+    <i class="bi bi-download"></i> ดาวน์โหลด template
+  </a>
+  <button class="btn btn-outline-primary" data-bs-toggle="modal" data-bs-target="#importEmpModal">
+    <i class="bi bi-file-earmark-excel"></i> นำเข้าจาก Excel
+  </button>
+  <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newEmpModal">
+    <i class="bi bi-person-plus"></i> เพิ่มพนักงาน
+  </button>
+</div>
+
+{# Import modal — POST multipart/form-data to /employees/import #}
+<div class="modal fade" id="importEmpModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form method="post" action="/employees/import" enctype="multipart/form-data">
+        <div class="modal-header">
+          <h5 class="modal-title"><i class="bi bi-file-earmark-excel"></i> นำเข้าพนักงานจาก Excel</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <label class="form-label" for="emp-import-file">เลือกไฟล์ .xlsx</label>
+            <input class="form-control" type="file" name="file" id="emp-import-file"
+                   accept=".xlsx" required>
+            <small class="form-text text-muted d-block mt-2">
+              ไฟล์ต้องมีคอลัมน์ <strong>ชื่อ</strong> (จำเป็น), อีเมล, แผนก, สาขา, เบอร์โทร —
+              รองรับชื่อคอลัมน์ภาษาอังกฤษด้วย
+            </small>
+            <small class="form-text text-muted d-block mt-2">
+              <i class="bi bi-info-circle"></i> หากอีเมลซ้ำกับที่มีอยู่ ระบบจะ <strong>เติมข้อมูล</strong>
+              ที่ยังว่างเท่านั้น (ไม่ทับข้อมูลเดิม)
+            </small>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-primary">
+            <i class="bi bi-cloud-upload"></i> เริ่มนำเข้า
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<div class="table-wrap scrollable">
+  <div class="table-responsive">
+    <table class="table align-middle mb-0">
+      <thead>
+        <tr>
+          <th>ชื่อ</th>
+          <th class="d-none d-md-table-cell">แผนก / สาขา</th>
+          <th class="d-none d-lg-table-cell">ติดต่อ</th>
+          <th class="d-none d-md-table-cell">เครื่อง</th>
+          <th>Telegram</th>
+          <th class="text-end" style="min-width: 140px">จัดการ</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for emp in employees %}
+        <tr>
+          <td>
+            <div class="fw-semibold">{{ emp.name }}</div>
+            {% if not emp.is_active %}<span class="badge bg-secondary">ปิดอยู่</span>{% endif %}
+          </td>
+          <td class="d-none d-md-table-cell">
+            {{ emp.department or '—' }}
+            {% if emp.branch %}<small class="text-muted d-block">{{ emp.branch }}</small>{% endif %}
+          </td>
+          <td class="d-none d-lg-table-cell">
+            <small>{{ emp.email or '' }}{% if emp.phone %}<br>{{ emp.phone }}{% endif %}</small>
+          </td>
+          <td class="d-none d-md-table-cell">
+            {% if emp.assets %}<span class="badge bg-primary">{{ emp.assets|length }}</span>
+            {% else %}<span class="text-muted">—</span>{% endif %}
+          </td>
+          <td>
+            {% if emp.telegram_chat_id %}
+              <i class="bi bi-check-circle-fill text-success" title="ผูกแล้ว"></i>
+            {% else %}
+              <i class="bi bi-circle text-muted" title="ยังไม่ผูก"></i>
+            {% endif %}
+          </td>
+          <td class="text-end">
+            <div class="btn-group btn-group-sm">
+              <button class="btn btn-outline-secondary" data-bs-toggle="modal"
+                      data-bs-target="#editEmp-{{ emp.id }}" title="แก้ไข">
+                <i class="bi bi-pencil"></i>
+              </button>
+              <form method="post" action="/employees/{{ emp.id }}/toggle-active" class="d-inline">
+                <button class="btn {% if emp.is_active %}btn-outline-warning{% else %}btn-outline-success{% endif %}"
+                        title="{{ 'ปิด' if emp.is_active else 'เปิด' }}">
+                  <i class="bi {{ 'bi-toggle-on' if emp.is_active else 'bi-toggle-off' }}"></i>
+                </button>
+              </form>
+              <form method="post" action="/employees/{{ emp.id }}/delete" class="d-inline"
+                    onsubmit="return confirm('ลบ {{ emp.name }}?')">
+                <button class="btn btn-outline-danger" title="ลบ"><i class="bi bi-trash"></i></button>
+              </form>
+            </div>
+          </td>
+        </tr>
+
+        {# Edit employee modal #}
+        <div class="modal fade" id="editEmp-{{ emp.id }}" tabindex="-1">
+          <div class="modal-dialog modal-lg"><div class="modal-content">
+            <form method="post" action="/employees/{{ emp.id }}/edit">
+              <div class="modal-header">
+                <h2 class="modal-title">แก้ไขพนักงาน — {{ emp.name }}</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+              </div>
+              <div class="modal-body">
+                <div class="row g-2">
+                  <div class="col-md-6"><label class="form-label">ชื่อ *</label>
+                    <input class="form-control" name="name" value="{{ emp.name }}" required></div>
+                  <div class="col-md-6"><label class="form-label">Telegram ID</label>
+                    <input class="form-control" name="telegram_chat_id" value="{{ emp.telegram_chat_id or '' }}"
+                           placeholder="(ไม่บังคับ)"></div>
+                  <div class="col-md-6"><label class="form-label">แผนก</label>
+                    <select class="form-select" name="department">
+                      <option value="">-- ไม่ระบุ --</option>
+                      {% for d in departments %}
+                      <option value="{{ d.name }}" {% if emp.department == d.name %}selected{% endif %}>{{ d.name }}</option>
+                      {% endfor %}
+                    </select></div>
+                  <div class="col-md-6"><label class="form-label">สาขา</label>
+                    <select class="form-select" name="branch">
+                      <option value="">-- ไม่ระบุ --</option>
+                      {% for b in active_branches %}
+                      <option value="{{ b.name }}" {% if emp.branch == b.name %}selected{% endif %}>{{ b.name }}</option>
+                      {% endfor %}
+                    </select></div>
+                  <div class="col-md-6"><label class="form-label">อีเมล</label>
+                    <input class="form-control" name="email" value="{{ emp.email or '' }}"></div>
+                  <div class="col-md-6"><label class="form-label">เบอร์โทร</label>
+                    <input class="form-control" name="phone" value="{{ emp.phone or '' }}"></div>
+                </div>
+                {% if emp.assets %}
+                <div class="alert alert-info mt-3 small">
+                  <i class="bi bi-info-circle"></i> เครื่องที่ครอบครองตอนนี้:
+                  {% for a in emp.assets %}
+                    <a href="/assets/{{ a.id }}" class="text-decoration-none">
+                      {{ a.pc_name or a.device_code or a.serial_number }}</a>{% if not loop.last %}, {% endif %}
+                  {% endfor %}
+                </div>
+                {% endif %}
+              </div>
+              <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+                <button type="submit" class="btn btn-primary">บันทึก</button>
+              </div>
+            </form>
+          </div></div>
+        </div>
+        {% else %}
+        <tr><td colspan="6" class="text-center text-muted py-4">
+          ยังไม่มีพนักงาน — ระบบจะสร้างให้อัตโนมัติเมื่อมีการส่งข้อมูล
+          หรือกด "เพิ่มพนักงาน" เพื่อเพิ่มล่วงหน้า
+        </td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{# === New Employee modal === #}
+<div class="modal fade" id="newEmpModal" tabindex="-1">
+  <div class="modal-dialog modal-lg"><div class="modal-content">
+    <form method="post" action="/employees/new">
+      <div class="modal-header">
+        <h2 class="modal-title">เพิ่มพนักงาน</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="row g-2">
+          <div class="col-md-6"><label class="form-label">ชื่อ-นามสกุล *</label>
+            <input class="form-control" name="name" required></div>
+          <div class="col-md-6"><label class="form-label">Telegram ID</label>
+            <input class="form-control" name="telegram_chat_id" placeholder="(ไม่บังคับ)"></div>
+          <div class="col-md-6"><label class="form-label">แผนก</label>
+            <select class="form-select" name="department">
+              <option value="">-- ไม่ระบุ --</option>
+              {% for d in departments %}<option value="{{ d.name }}">{{ d.name }}</option>{% endfor %}
+            </select></div>
+          <div class="col-md-6"><label class="form-label">สาขา</label>
+            <select class="form-select" name="branch">
+              <option value="">-- ไม่ระบุ --</option>
+              {% for b in active_branches %}<option value="{{ b.name }}">{{ b.name }}</option>{% endfor %}
+            </select></div>
+          <div class="col-md-6"><label class="form-label">อีเมล</label>
+            <input class="form-control" name="email"></div>
+          <div class="col-md-6"><label class="form-label">เบอร์โทร</label>
+            <input class="form-control" name="phone"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary"><i class="bi bi-person-plus"></i> เพิ่ม</button>
+      </div>
+    </form>
+  </div></div>
+</div>
+{% endblock %}

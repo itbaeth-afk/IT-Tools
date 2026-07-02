@@ -43,6 +43,9 @@
       <a class="nav-link {% if request.url.path.startswith('/tickets') %}active{% endif %}" href="/tickets">
         <i class="bi bi-ticket-detailed"></i> <span>ใบแจ้งซ่อม</span>
       </a>
+      <a class="nav-link {% if request.url.path.startswith('/reports') %}active{% endif %}" href="/reports/tickets">
+        <i class="bi bi-bar-chart-line"></i> <span>รายงาน</span>
+      </a>
       <a class="nav-link {% if request.url.path.startswith('/assets') %}active{% endif %}" href="/assets">
         <i class="bi bi-hdd-stack"></i> <span>อุปกรณ์ (Assets)</span>
         {% if pending_asset_count %}<span class="badge rounded-pill text-bg-warning ms-auto">{{ pending_asset_count }}</span>{% endif %}
@@ -50,8 +53,8 @@
       <a class="nav-link {% if request.url.path.startswith('/consumables') %}active{% endif %}" href="/consumables">
         <i class="bi bi-box-seam"></i> <span>วัสดุสิ้นเปลือง</span>
       </a>
-      <a class="nav-link {% if request.url.path.startswith('/reports') %}active{% endif %}" href="/reports/tickets">
-        <i class="bi bi-bar-chart-line"></i> <span>รายงาน</span>
+      <a class="nav-link {% if request.url.path.startswith('/employees') %}active{% endif %}" href="/employees">
+        <i class="bi bi-person-badge"></i> <span>พนักงาน</span>
       </a>
       {% if is_supervisor %}
       <a class="nav-link {% if request.url.path.startswith('/settings') or request.url.path.startswith('/users') %}active{% endif %}" href="/settings">
