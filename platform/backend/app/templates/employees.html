@@ -130,7 +130,7 @@
                 {% if this_open and form_warning %}
                 <div class="alert alert-warning d-flex justify-content-between align-items-center gap-2 flex-wrap">
                   <span>{{ form_warning }}</span>
-                  <button type="submit" name="confirm_duplicate" value="1" class="btn btn-sm btn-warning text-nowrap">ยืนยันบันทึก</button>
+                  <button type="submit" data-confirm-flag="confirm_duplicate" class="btn btn-sm btn-warning text-nowrap">ยืนยันบันทึก</button>
                 </div>
                 {% endif %}
                 <div class="row g-2">
@@ -217,7 +217,7 @@
         {% if new_open and form_warning %}
         <div class="alert alert-warning d-flex justify-content-between align-items-center gap-2 flex-wrap">
           <span>{{ form_warning }}</span>
-          <button type="submit" name="confirm_duplicate" value="1" class="btn btn-sm btn-warning text-nowrap">ยืนยันเพิ่ม</button>
+          <button type="submit" data-confirm-flag="confirm_duplicate" class="btn btn-sm btn-warning text-nowrap">ยืนยันเพิ่ม</button>
         </div>
         {% endif %}
         <div class="row g-2">

@@ -132,6 +132,28 @@
   });
 })();
 
+// "Confirm anyway" buttons (e.g. the duplicate-employee warning banner)
+// carry their flag via a hidden input toggled on click, NOT via the
+// button's own name/value pair -- some browsers drop a submit button's
+// name/value from the submitted form data if anything (like the
+// double-submit guard above) disables that button while the submit event
+// is still being handled, which silently turned every "ยืนยันเพิ่ม" click
+// back into a no-op resubmit. A plain hidden input isn't touched by that
+// guard, so this is immune to it regardless of the browser.
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-confirm-flag]');
+  if (!btn || !btn.form) return;
+  const flagName = btn.dataset.confirmFlag;
+  let hidden = btn.form.querySelector(`input[type="hidden"][name="${flagName}"]`);
+  if (!hidden) {
+    hidden = document.createElement('input');
+    hidden.type = 'hidden';
+    hidden.name = flagName;
+    btn.form.appendChild(hidden);
+  }
+  hidden.value = '1';
+});
+
 // Reopen a modal the server re-rendered because its form had an error
 // (see `open_modal` / form_error() in web.py) -- without this the page
 // would just reload with the modal closed and the admin would lose the
