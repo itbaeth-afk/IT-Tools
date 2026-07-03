@@ -138,18 +138,28 @@ confirm-anyway** — `employees_new()` / `employees_edit()` reject an exact
 still repeat freely (unrelated people sharing a given name, relatives
 sharing a surname — this org has real cases of both), but the same full
 name is always treated as the same physical person. This was tightened
-after a real incident: two people ended up both named "มนตรี ..." because
-one of them was actually a different employee whose row got silently
-renamed by the pre-fix collector Telegram-ID bug (see "PowerShell
-quirks" → the stale-Telegram-ID entry) — admin then deleted what looked
-like the extra "มนตรี" row, which was actually the renamed victim's
-original record, permanently losing that person's history. `_resolve_employee()`
-in `legacy.py` was updated to match the same policy: its third-tier
-match (after telegram_chat_id and email) is **full name alone**, not
-name + department like before — matching on department too would let the
-collector re-create a second row for someone who just changed
-departments, which is exactly the kind of duplicate this hard-block
-exists to prevent. `backfill()` still updates department/branch/etc.
+after two real incidents on the same day, confirmed via
+`SELECT ... GROUP BY name HAVING COUNT(*) > 1` on production:
+"มนตรี ..." was reported duplicated first (suspected, never confirmed via
+DB query, to be the pre-fix collector stale-Telegram-ID bug — see
+"PowerShell quirks" — silently renaming an unrelated employee's row; the
+admin then deleted what looked like the redundant "มนตรี" row before it
+could be inspected, possibly losing that other person's history for
+good). "วิรศรุต ..." turned up duplicated right after and *was* confirmed
+via `created_at`/`updated_at`: two rows one day apart, identical
+email/phone/department/branch, no Telegram ID on either — i.e. two
+near-simultaneous collector submissions where the first missed the
+name+department match (empty email/department on that particular
+submission is the leading theory) and created a second row, and a
+follow-up submission minutes later matched-and-backfilled the original
+row instead of the new one. `_resolve_employee()` in `legacy.py` was
+updated to match the same policy: its third-tier match (after
+telegram_chat_id and email) is **full name alone**, not name + department
+like before — matching on department too would let the collector
+re-create a second row for someone who just changed departments (or
+whose department was blank on one particular submission), which is
+exactly the kind of duplicate this hard-block exists to prevent.
+`backfill()` still updates department/branch/etc.
 from whatever the collector reports once matched.
 
 DB migration (run once on each environment upgrading from before this
@@ -803,12 +813,12 @@ all dropdowns will be empty.
   it did nothing and re-showed the same warning forever.
 - Don't turn the full-name duplicate check back into a soft "confirm
   anyway" warning, and don't add `department` back into `_resolve_employee()`'s
-  name-match tier — see "Employee linkage". A real duplicate ("มนตรี ...")
-  was created and traced back to exactly this combination (soft check +
-  department-qualified matching), and cleaning it up by hand accidentally
-  deleted a *different* employee's actual history because the row had
-  been silently renamed by an unrelated bug. First/last name alone can
-  still repeat; the full name together may not.
+  name-match tier — see "Employee linkage". Two real duplicates ("มนตรี
+  ...", "วิรศรุต ...") were created in production and traced back to
+  exactly this combination (soft check + department-qualified matching),
+  and cleaning one of them up by hand risked (in one case, likely did)
+  destroy a *different* employee's actual history along with it. First/last
+  name alone can still repeat; the full name together may not.
 - Don't reintroduce `flash(url, msg, "danger")` for a modal form's
   validation errors — every add/edit modal keeps itself open with inline
   `is-invalid` + `.invalid-feedback` instead (see "Modal validation UX").
