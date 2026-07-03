@@ -127,13 +127,30 @@ submitting the same employee name/email are linked to the same Employee
 row — both appear under that employee in the dashboard.
 
 `Employee.email` is **not DB-unique** (deliberately — see `models.py`).
-The `/employees` add/edit forms warn on a duplicate name or email and
-require an explicit "ยืนยันเพิ่ม" click to save anyway, so an admin can
-knowingly record a duplicate. `Employee.telegram_chat_id` **stays
-DB-unique** — it's the identity key `_resolve_employee()` matches on
-first (legacy.py), so a duplicate would make bot/ticket routing
-ambiguous. The form still warns on a Telegram ID clash but always blocks
-the save; there is no confirm-anyway override for this one field.
+The `/employees` add/edit forms warn on a duplicate **email** and require
+an explicit "ยืนยันเพิ่ม" click to save anyway (two people can legitimately
+share a work inbox). `Employee.telegram_chat_id` **stays DB-unique** — the
+form always blocks a clash, no confirm-anyway.
+
+**Full name (first + last together) is also a hard block, no
+confirm-anyway** — `employees_new()` / `employees_edit()` reject an exact
+`lower(name)` match outright. First name alone or last name alone can
+still repeat freely (unrelated people sharing a given name, relatives
+sharing a surname — this org has real cases of both), but the same full
+name is always treated as the same physical person. This was tightened
+after a real incident: two people ended up both named "มนตรี ..." because
+one of them was actually a different employee whose row got silently
+renamed by the pre-fix collector Telegram-ID bug (see "PowerShell
+quirks" → the stale-Telegram-ID entry) — admin then deleted what looked
+like the extra "มนตรี" row, which was actually the renamed victim's
+original record, permanently losing that person's history. `_resolve_employee()`
+in `legacy.py` was updated to match the same policy: its third-tier
+match (after telegram_chat_id and email) is **full name alone**, not
+name + department like before — matching on department too would let the
+collector re-create a second row for someone who just changed
+departments, which is exactly the kind of duplicate this hard-block
+exists to prevent. `backfill()` still updates department/branch/etc.
+from whatever the collector reports once matched.
 
 DB migration (run once on each environment upgrading from before this
 change):
@@ -608,9 +625,9 @@ close the modal and lose whatever the admin had typed:
   id, e.g. `opt_type`/`opt_id`/`eid`) — the JS `show.bs.modal` pre-fill
   only runs on a real button click (`e.relatedTarget` is `null` on a
   programmatic reopen), so it can't restore state by itself.
-- "Allow duplicate but confirm" fields (currently: Employee name/email
-  only — **not** Telegram ID, see Employee linkage above) render
-  `form_warning` as an `alert-warning` banner with a
+- "Allow duplicate but confirm" fields (currently: Employee **email**
+  only — **not** full name, **not** Telegram ID, see "Employee linkage"
+  above) render `form_warning` as an `alert-warning` banner with a
   `<button type="submit" data-confirm-flag="confirm_duplicate">ยืนยันเพิ่ม</button>`.
   **Do not give this button its own `name`/`value` pair** — a submit
   button's name/value can get silently dropped from the submitted form
@@ -784,6 +801,14 @@ all dropdowns will be empty.
   by the double-submit guard disabling that button mid-submit, which is
   exactly what happened in production: clicking "ยืนยันเพิ่ม" looked like
   it did nothing and re-showed the same warning forever.
+- Don't turn the full-name duplicate check back into a soft "confirm
+  anyway" warning, and don't add `department` back into `_resolve_employee()`'s
+  name-match tier — see "Employee linkage". A real duplicate ("มนตรี ...")
+  was created and traced back to exactly this combination (soft check +
+  department-qualified matching), and cleaning it up by hand accidentally
+  deleted a *different* employee's actual history because the row had
+  been silently renamed by an unrelated bug. First/last name alone can
+  still repeat; the full name together may not.
 - Don't reintroduce `flash(url, msg, "danger")` for a modal form's
   validation errors — every add/edit modal keeps itself open with inline
   `is-invalid` + `.invalid-feedback` instead (see "Modal validation UX").

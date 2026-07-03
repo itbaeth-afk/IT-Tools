@@ -2966,6 +2966,7 @@ def employees_new(
     filter_branch: str = Form(""),
 ):
     fn, ln = first_name.strip(), last_name.strip()
+    name = f"{fn} {ln}".strip()
     values = dict(first_name=fn, last_name=ln, department=department, branch=branch,
                   email=email, phone=phone, telegram_chat_id=telegram_chat_id)
     tg = telegram_chat_id.strip() or None
@@ -2985,24 +2986,32 @@ def employees_new(
     # would make ticket routing ambiguous, unlike name/email.
     if tg and db.query(Employee).filter(Employee.telegram_chat_id == tg).first():
         errors["telegram_chat_id"] = "Telegram ID นี้มีผู้ใช้งานแล้ว"
+    # Full name (first + last together) is a hard block, no confirm-anyway --
+    # first name alone or last name alone can legitimately repeat (siblings/
+    # relatives sharing a surname, unrelated people sharing a given name),
+    # but the exact same full name is treated as the same physical person.
+    # This closes the gap that let true duplicates through before:
+    # Employee.telegram_chat_id is DB-unique but only when non-null, so two
+    # rows with no Telegram ID set could otherwise both be created under an
+    # identical name.
+    name_clash = None
+    if fn and ln:
+        name_clash = db.query(Employee).filter(func.lower(Employee.name) == name.lower()).first()
+        if name_clash:
+            errors["first_name"] = (f"มีพนักงานชื่อ '{name}' อยู่แล้วในระบบ "
+                                    f"({name_clash.department or 'ไม่ระบุแผนก'}) "
+                                    f"— แก้ไขแถวเดิมแทนการเพิ่มใหม่")
     if errors:
         return form_error(request, db, "employees.html", page_ctx,
                           open_modal="newEmpModal", errors=errors, values=values)
 
-    name = f"{fn} {ln}"
     e = email.strip() or None
 
-    # Allow duplicates (an admin may knowingly re-enter someone, or two
-    # people can legitimately share a work email) but warn first so it's
-    # a deliberate choice, not a silent double-entry. Name match takes
-    # priority since it's the case the name-suggest typeahead is meant to
-    # catch; email catches the case where the name was typo'd too.
+    # Email match still just warns-and-confirms (not a hard block) -- unlike
+    # name, two different people can legitimately share a work email (e.g. a
+    # shared department inbox).
     dup_msg = None
-    name_clash = db.query(Employee).filter(func.lower(Employee.name) == name.lower()).first()
-    if name_clash:
-        dup_msg = (f"มีพนักงานชื่อ '{name}' อยู่แล้วในระบบ "
-                   f"({name_clash.department or 'ไม่ระบุแผนก'}) ต้องการเพิ่มเป็นคนใหม่ต่อหรือไม่?")
-    elif e and db.query(Employee).filter(func.lower(Employee.email) == e.lower()).first():
+    if e and db.query(Employee).filter(func.lower(Employee.email) == e.lower()).first():
         dup_msg = f"อีเมล '{e}' มีพนักงานคนอื่นใช้อยู่แล้ว ต้องการเพิ่มพนักงานคนนี้ต่อหรือไม่?"
     if dup_msg and not confirm_duplicate:
         return form_error(request, db, "employees.html", page_ctx,
@@ -3073,6 +3082,7 @@ def employees_edit(
         return flash(redirect_url, "ไม่พบพนักงาน", "danger")
 
     fn, ln = first_name.strip(), last_name.strip()
+    new_name = f"{fn} {ln}".strip()
     values = dict(first_name=fn, last_name=ln, department=department, branch=branch,
                   email=email, phone=phone, telegram_chat_id=telegram_chat_id, next=nxt)
     new_tg = telegram_chat_id.strip() or None
@@ -3092,21 +3102,26 @@ def employees_edit(
                     .first())
         if tg_clash:
             errors["telegram_chat_id"] = "Telegram ID นี้มีผู้ใช้งานแล้ว"
+    # Full name is a hard block, no confirm-anyway -- see employees_new()
+    # for why (first/last name alone can repeat, e.g. relatives sharing a
+    # surname, but the exact full name is treated as the same person).
+    if fn and ln:
+        name_clash = (db.query(Employee)
+                      .filter(func.lower(Employee.name) == new_name.lower(), Employee.id != emp.id)
+                      .first())
+        if name_clash:
+            errors["first_name"] = (f"มีพนักงานชื่อ '{new_name}' อยู่แล้วในระบบ "
+                                    f"({name_clash.department or 'ไม่ระบุแผนก'}) "
+                                    f"— แก้ไขแถวเดิมแทนการเพิ่มใหม่")
     if errors:
         return _employees_edit_error(request, db, eid, redirect_url, errors=errors, values=values,
                                      **edit_error_kwargs)
 
-    new_name = f"{fn} {ln}"
     new_email = email.strip() or None
 
+    # Email match still just warns-and-confirms -- see employees_new().
     dup_msg = None
-    name_clash = (db.query(Employee)
-                 .filter(func.lower(Employee.name) == new_name.lower(), Employee.id != emp.id)
-                 .first())
-    if name_clash:
-        dup_msg = (f"มีพนักงานชื่อ '{new_name}' อยู่แล้วในระบบ "
-                   f"({name_clash.department or 'ไม่ระบุแผนก'}) ต้องการบันทึกต่อหรือไม่?")
-    elif new_email:
+    if new_email:
         clash = (db.query(Employee)
                  .filter(func.lower(Employee.email) == new_email.lower(),
                          Employee.id != emp.id).first())

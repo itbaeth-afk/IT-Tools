@@ -55,7 +55,13 @@ def _resolve_employee(db: Session, data: dict,
 
       1. by telegram_chat_id (unique, set by the user via /myid + Collector)
       2. by email (case-insensitive)
-      3. by name + department (case-insensitive)
+      3. by full name alone (case-insensitive) -- NOT name + department.
+         The web add/edit forms treat an exact full-name match as always
+         the same physical person (hard-blocked there, no confirm-anyway);
+         this path has to agree, or the collector would keep creating a
+         second row for someone who legitimately transferred departments
+         (backfill() below updates department/branch from what the
+         collector reports, same as it always has).
       4. otherwise insert a new row with whatever was supplied
          (skipped when create_if_missing=False -- used during the
          ownership-conflict check on re-submits, where we just want to
@@ -97,7 +103,7 @@ def _resolve_employee(db: Session, data: dict,
             e.telegram_chat_id = telegram_chat_id
         return e
 
-    # Match priority: telegram_chat_id (unique) → email → name+dept
+    # Match priority: telegram_chat_id (unique) → email → full name
     if telegram_chat_id:
         e = (db.query(Employee)
              .filter(Employee.telegram_chat_id == telegram_chat_id)
@@ -112,10 +118,7 @@ def _resolve_employee(db: Session, data: dict,
         if e:
             return backfill(e)
 
-    q = db.query(Employee).filter(func.lower(Employee.name) == name.lower())
-    if department:
-        q = q.filter(func.lower(Employee.department) == department.lower())
-    e = q.first()
+    e = db.query(Employee).filter(func.lower(Employee.name) == name.lower()).first()
     if e:
         return backfill(e)
 
