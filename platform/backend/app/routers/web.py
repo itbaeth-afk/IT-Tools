@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import logging
 from collections import OrderedDict
 import urllib.parse
 from datetime import date, datetime, timedelta
@@ -2411,11 +2412,13 @@ async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
                      "ต้องเลือกผู้ใช้ก่อนกด ‘อนุมัติ + ผูกกับผู้ใช้’", "warning")
 
     actor = request.session.get("user", "web")
+    log = logging.getLogger("uvicorn.error")
     n_done = 0
     n_skipped = 0
     for aid in ids:
         a = db.get(Asset, aid)
         if not a:
+            log.warning("assets_inbox_action: id %s not found (action=%s, ids=%s)", aid, action, ids)
             n_skipped += 1
             continue
         # Reject is an explicit user intent (modal + typed DELETE confirmation),
@@ -2428,6 +2431,8 @@ async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
             db.delete(a); n_done += 1
             continue
         if a.status != AssetStatus.PENDING:
+            log.warning("assets_inbox_action: id %s status=%r not PENDING (action=%s, ids=%s)",
+                       aid, a.status, action, ids)
             n_skipped += 1
             continue
         before = asset_snapshot(a)
