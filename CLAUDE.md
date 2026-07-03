@@ -132,6 +132,53 @@ CREATE INDEX IF NOT EXISTS ix_employees_email ON employees (email);
 "
 ```
 
+### Employee deletion (PDPA erasure vs. soft-close)
+
+`employees_delete()` in `web.py` branches on `emp.assets`, not on ticket
+history:
+
+- **Still holding an asset** → soft-close only (`is_active = False`).
+  Not a real offboarding yet — the admin must transfer/release the
+  asset first. Personal data is left alone.
+- **No assets left** → **hard-delete the row outright**, including
+  name/email/phone/`telegram_chat_id`. PDPA gives no legitimate reason
+  to keep a former employee's contact info once there's no active
+  asset link, so this is deliberate erasure, not a bug to "fix" back
+  into a permanent soft-delete. `Ticket.employee_id` is nulled first
+  (it's a nullable FK) so the delete doesn't hit a constraint — the
+  IATF audit trail survives intact because `Ticket.reporter_name` /
+  `reporter_contact` / `department` / `branch` are snapshotted onto the
+  ticket at creation time, fully independent of the `Employee` row.
+  Don't reintroduce a `has_tickets → soft-delete` branch here.
+
+`asset_delete()` follows the same "check every FK before hard-deleting"
+principle but can't erase-and-keep-history the way employees do (no
+`Ticket.reporter_name`-style snapshot exists on `Asset`) — it just
+**blocks** the delete with a flash message when `Ticket.asset_id` or
+`ConsumableIssue.asset_id` rows reference it, telling the admin the
+history is why. Same reasoning applies to any future hard-delete route:
+check every FK pointing at the row being deleted before calling
+`db.delete()` — Postgres has no `ON DELETE` clause on these FKs, so an
+unguarded delete on a referenced row 500s instead of failing cleanly.
+
+### Delete confirmation modals
+
+Employee delete, asset delete, and consumable delete (all irreversible,
+real-data-loss actions — consumable delete cascades its issue history
+too) use a modal that requires typing `DELETE` before the submit button
+enables, instead of a bare `onsubmit="return confirm(...)"`. Pattern:
+a `<button type="button" data-bs-toggle="modal" data-bs-target="#id">`
+carrying `data-*-action`/`data-*-name` (for shared modals reused across
+table rows, e.g. `employees.html`/`consumables.html`) or a fixed
+`action=` (for a single-instance modal, e.g. `asset_detail.html`'s own
+delete button) + a modal with a text input wired to disable/enable the
+danger button on `input`/`show.bs.modal`. Mirrors the pre-existing
+typed-`DELETE` reject flow in `assets_inbox.html`. Lower-risk deletes
+(department/branch/antivirus/topic) already refuse server-side when the
+row is in use, so they're left on the simpler `confirm()` — don't
+convert those unless the risk profile changes (e.g. the in-use guard
+gets removed).
+
 ## Notification model
 
 Two parallel channels, mirrored:
@@ -676,6 +723,21 @@ all dropdowns will be empty.
   `flash()` is still correct for success messages, not-found edge cases
   with no modal to reopen, and destructive-action confirmations without a
   retriable field.
+- Don't make `employees_delete()` soft-delete (keep the row) just because
+  an employee has ticket history — PDPA requires erasing a departed
+  employee's contact info once they no longer hold an asset. Only
+  `emp.assets` non-empty should trigger the soft-close path; see
+  "Employee deletion (PDPA erasure vs. soft-close)".
+- Don't `db.delete()` a row without checking every FK that points at it
+  first (`Ticket.asset_id`, `Ticket.employee_id`, `ConsumableIssue.asset_id`,
+  etc.) — none of these have an `ON DELETE` clause in Postgres, so an
+  unguarded delete on a referenced row 500s instead of failing cleanly.
+  `asset_delete()` and `employees_delete()` both check first; copy that
+  pattern for any new hard-delete route.
+- Don't leave a new irreversible, real-data-loss delete button on a bare
+  `onsubmit="return confirm(...)"` — use the typed-`DELETE` modal pattern
+  (see "Delete confirmation modals") like `asset_detail.html` /
+  `employees.html` / `consumables.html` already do.
 
 ## Useful one-liners
 
