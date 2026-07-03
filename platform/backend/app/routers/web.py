@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Iterable
 
 import openpyxl
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
@@ -2477,7 +2478,7 @@ def assets_export(db: Session = Depends(get_db)):
     ws.append(EXPORT_HEADERS)
     for a in db.query(Asset).order_by(Asset.asset_type, Asset.device_code, Asset.id).all():
         emp = a.employee
-        ws.append([
+        ws.append([_xlsx_safe(v) for v in [
             a.status or "", a.asset_type or "", a.device_code or "",
             (emp.name if emp else ""), (emp.department if emp else ""),
             (emp.branch if emp else ""),
@@ -2488,7 +2489,7 @@ def assets_export(db: Session = Depends(get_db)):
             _fmt_date(a.antivirus_expiry), a.antivirus_renewal_count or "",
             _fmt_date(a.purchase_date), _fmt_date(a.warranty_expiry),
             a.remote_id or "", a.supplier or "",
-        ])
+        ]])
     widths = [10, 12, 18, 22, 14, 14, 26, 16, 14, 22, 22, 24, 8, 8, 12, 14,
               22, 16, 8, 14, 16, 14, 36]
     for i, w in enumerate(widths, start=1):
@@ -2785,6 +2786,17 @@ def _fmt_date(d) -> str:
     if isinstance(d, date):
         return d.strftime("%Y-%m-%d")
     return ""
+
+
+def _xlsx_safe(value):
+    """Strip control characters openpyxl rejects as invalid XML 1.0 content.
+    Multi-drive `storage`/`storage_capacity` strings from WMI occasionally
+    carry a stray control byte from a bad/OEM drive's serial or model field
+    -- ws.append() raises IllegalCharacterError and 500s the whole export
+    otherwise (hit in production on a genuine hardware report)."""
+    if isinstance(value, str):
+        return ILLEGAL_CHARACTERS_RE.sub("", value)
+    return value
 
 
 # Old /reporters URL folded into /employees
@@ -3668,10 +3680,10 @@ def consumables_export(db: Session = Depends(get_db)):
     ws.title = "Consumables"
     ws.append(_CONSUMABLE_EXPORT_HEADERS)
     for it in db.query(Consumable).order_by(Consumable.category, Consumable.name).all():
-        ws.append([
+        ws.append([_xlsx_safe(v) for v in [
             it.name, it.category, it.brand or "", it.model or "",
             it.unit, it.stock_qty, it.low_stock_threshold,
-        ])
+        ]])
     for col, width in zip("ABCDEFG", (28, 14, 16, 18, 10, 12, 18)):
         ws.column_dimensions[col].width = width
     ws.freeze_panes = "A2"

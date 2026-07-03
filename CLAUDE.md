@@ -472,6 +472,21 @@ Column order (left → right):
 Branch is drawn from `asset.employee.branch`. The `EXPORT_HEADERS` list and
 the `widths` list in `assets_export()` must stay in sync — 23 entries each.
 
+**Every value written to a worksheet cell must go through `_xlsx_safe()`**
+(defined next to `_fmt_date()`) — wrap the whole row list:
+`ws.append([_xlsx_safe(v) for v in [...]])`. Hit in production: a
+multi-drive `Asset.storage_capacity` string (WMI-detected, one segment
+per physical disk — see "PowerShell quirks" for why this column has to
+stay wide) carried a stray control character from a bad/OEM drive's
+reported serial or model text, which openpyxl's `ws.append()` rejects
+outright with `IllegalCharacterError`, 500ing the *entire* export for
+*every* asset, not just the one bad row. `_xlsx_safe()` strips exactly
+what openpyxl's own `ILLEGAL_CHARACTERS_RE` (control chars invalid in
+XML 1.0) would otherwise reject — reused directly from `openpyxl.cell.cell`
+rather than re-guessing the character ranges. `consumables_export()` in
+`web.py` uses the same helper for the same reason; any new xlsx-writing
+route must too.
+
 ## Telegram bot (`/new` flow)
 
 Key state machine in `telegram_bot.py`:
@@ -865,6 +880,11 @@ all dropdowns will be empty.
   `onsubmit="return confirm(...)"` — use the typed-`DELETE` modal pattern
   (see "Delete confirmation modals") like `asset_detail.html` /
   `employees.html` / `consumables.html` already do.
+- Don't write a raw DB value straight into `ws.append([...])` on any xlsx
+  export — wrap every value with `_xlsx_safe()` (see "Excel export").
+  One asset with a stray control character in its (WMI-detected)
+  `storage_capacity` string 500'd the *entire* export for *every* asset
+  in production, not just that one row.
 
 ## Useful one-liners
 
