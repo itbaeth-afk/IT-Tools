@@ -2476,9 +2476,11 @@ def assets_export(db: Session = Depends(get_db)):
     ws = wb.active
     ws.title = "IT Assets"
     ws.append(EXPORT_HEADERS)
-    for a in db.query(Asset).order_by(Asset.asset_type, Asset.device_code, Asset.id).all():
+    query = db.query(Asset).order_by(Asset.asset_type, Asset.device_code, Asset.id).all()
+    for i, a in enumerate(query, start=1):
         emp = a.employee
         ws.append([_xlsx_safe(v) for v in [
+            i,
             a.status or "", a.asset_type or "", a.device_code or "",
             (emp.name if emp else ""), (emp.department if emp else ""),
             (emp.branch if emp else ""),
@@ -2490,7 +2492,7 @@ def assets_export(db: Session = Depends(get_db)):
             _fmt_date(a.purchase_date), _fmt_date(a.warranty_expiry),
             a.remote_id or "", a.supplier or "",
         ]])
-    widths = [10, 12, 18, 22, 14, 14, 26, 16, 14, 22, 22, 24, 8, 8, 12, 14,
+    widths = [6, 10, 12, 18, 22, 14, 14, 26, 16, 14, 22, 22, 24, 8, 8, 12, 14,
               22, 16, 8, 14, 16, 14, 36]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
@@ -2772,7 +2774,7 @@ def asset_delete(asset_id: int, db: Session = Depends(get_db)):
 
 # --- Excel export ----------------------------------------------------------
 EXPORT_HEADERS = [
-    "Status", "Asset Type", "Device Code", "Assigned User", "Department",
+    "ลำดับ", "Status", "Asset Type", "Device Code", "Assigned User", "Department",
     "Branch", "Email", "Phone Number", "Brand", "Model", "Serial Number",
     "CPU", "Gen", "RAM", "Storage Type", "Storage Capacity", "OS",
     "Antivirus Expiry", "Antivirus Count", "Purchase Date", "Warranty Expiry",

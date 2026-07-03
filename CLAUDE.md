@@ -480,10 +480,16 @@ Monthly (or date-range) summary for IATF audits. Key design notes:
 
 Column order (left → right):
 
-`Status | Asset Type | Device Code | Assigned User | Department | **Branch** | Email | Phone Number | Brand | Model | Serial Number | CPU | Gen | RAM | Storage Type | Storage Capacity | OS | Antivirus Expiry | Antivirus Count | Purchase Date | Warranty Expiry | Remote ID | Supplier`
+`ลำดับ | Status | Asset Type | Device Code | Assigned User | Department | **Branch** | Email | Phone Number | Brand | Model | Serial Number | CPU | Gen | RAM | Storage Type | Storage Capacity | OS | Antivirus Expiry | Antivirus Count | Purchase Date | Warranty Expiry | Remote ID | Supplier`
 
 Branch is drawn from `asset.employee.branch`. The `EXPORT_HEADERS` list and
-the `widths` list in `assets_export()` must stay in sync — 23 entries each.
+the `widths` list in `assets_export()` must stay in sync — 24 entries each.
+`ลำดับ` is a plain `enumerate(query, start=1)` row counter, not a DB column
+— it exists purely so the row number printed here lines up with the
+`ลำดับ` column on `/assets` (`assets_list.html` computes its own from
+`pagination.start_idx + loop.index0`). Both routes sort by the exact
+same `Asset.asset_type, Asset.device_code, Asset.id` — if that order
+ever diverges between the two, the numbers stop lining up.
 
 **Every value written to a worksheet cell must go through `_xlsx_safe()`**
 (defined next to `_fmt_date()`) — wrap the whole row list:
