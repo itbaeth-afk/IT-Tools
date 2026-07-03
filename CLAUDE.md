@@ -90,6 +90,18 @@ collector submits ──► PENDING ──► admin approves in /assets/inbox �
 - Re-submitting the same serial with **different** employee data triggers
   the `ownership_conflict` error in `legacy._submit()` — admin must move
   or delete the row first.
+- **`/assets/inbox`'s bulk action buttons ("อนุมัติที่เลือก" / "เก็บเข้าสต็อกที่เลือก" /
+  "ลบที่เลือก") require at least 1 row ticked and are `disabled` otherwise** —
+  there is no more implicit "0 ticked = act on every row" fallback. That
+  fallback (an on-submit JS handler that force-checked every box right
+  before serializing) used to make the buttons double as both "act on
+  selection" and "act on everything" depending on what was ticked, which
+  read as "ทั้งหมด" worked unpredictably to admins — the safer, unambiguous
+  fix is requiring an explicit selection (individual rows, or "เลือกทั้งหมด"
+  for all of them) before the buttons even become clickable. The backend
+  (`assets_inbox_action()` in `web.py`) is unchanged — it already required
+  non-empty `ids[]` and already skips any row whose status isn't PENDING
+  anymore (stale-page protection, not something to remove).
 
 ## Employee linkage
 

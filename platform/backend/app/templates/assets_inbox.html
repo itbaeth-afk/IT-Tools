@@ -38,9 +38,11 @@
          approve as-collected; OR
        * Approve as-collected, then use "ย้ายเครื่อง" on /assets/{id}
          to re-link to a different Employee.
-     Each bulk button acts on:
-       * 0 ticked  → every row in the inbox
-       * ≥1 ticked → just the ticked rows. #}
+     Each bulk button requires at least 1 row ticked -- disabled otherwise
+     (see the disabled attribute below + refreshLabels() in the script).
+     Ticking every row (individually or via "เลือกทั้งหมด") acts on all of
+     them; there is no longer an implicit "0 ticked = act on everything"
+     fallback. #}
   <div class="inbox-action-bar card mb-3">
     <div class="card-body">
       <div class="d-flex flex-wrap gap-2 align-items-center">
@@ -49,25 +51,25 @@
           <span id="toggle-all-label">เลือกทั้งหมด</span>
         </button>
         <span class="selected-count text-muted small me-auto"
-              id="selected-count" aria-live="polite">ไม่ได้เลือกรายการ — มีผลกับทุกอุปกรณ์ ({{ rows|length }})</span>
+              id="selected-count" aria-live="polite">ยังไม่ได้เลือกอุปกรณ์ — เลือกอย่างน้อย 1 เครื่องก่อน</span>
 
         <button type="submit" name="action" value="approve_as_collected"
-                class="btn btn-success" id="btn-approve-collected">
+                class="btn btn-success" id="btn-approve-collected" disabled>
           <i class="bi bi-check2-square"></i>
-          <span class="btn-label">อนุมัติทั้งหมด ({{ rows|length }})</span>
+          <span class="btn-label">อนุมัติที่เลือก (0)</span>
         </button>
 
         <button type="submit" name="action" value="stock" class="btn btn-outline-primary"
-                id="btn-stock">
+                id="btn-stock" disabled>
           <i class="bi bi-box-seam"></i>
-          <span class="btn-label">เก็บเข้าสต็อกทั้งหมด ({{ rows|length }})</span>
+          <span class="btn-label">เก็บเข้าสต็อกที่เลือก (0)</span>
         </button>
 
         <button type="button" class="btn btn-outline-danger"
-                id="btn-reject-open"
+                id="btn-reject-open" disabled
                 data-bs-toggle="modal" data-bs-target="#rejectConfirmModal">
           <i class="bi bi-trash"></i>
-          <span class="btn-label">ลบทั้งหมด ({{ rows|length }})</span>
+          <span class="btn-label">ลบที่เลือก (0)</span>
         </button>
       </div>
     </div>
@@ -319,25 +321,29 @@
   function selectedRows() {
     return Array.from(checks).filter(c => c.checked);
   }
-  // Update labels + counter based on selection. With 0 ticked the bulk
-  // buttons act on every row (auto-select-all on submit) so we say
-  // "ทั้งหมด (N)" to make that intent obvious. With ≥1 ticked we show the
-  // explicit count.
+  // Update labels + counter + the bulk buttons' disabled state based on
+  // selection. The bulk buttons only ever act on ticked rows now -- no more
+  // implicit "0 ticked = act on everything", so they stay disabled until
+  // at least 1 row is ticked (individually or via "เลือกทั้งหมด").
   function refreshLabels() {
     const n = selectedRows().length;
-    if (n === 0) {
-      counter.textContent = `ไม่ได้เลือกรายการ — มีผลกับทุกอุปกรณ์ (${TOTAL})`;
+    const noneSelected = (n === 0);
+    if (noneSelected) {
+      counter.textContent = 'ยังไม่ได้เลือกอุปกรณ์ — เลือกอย่างน้อย 1 เครื่องก่อน';
     } else if (n === TOTAL) {
       counter.textContent = `เลือกครบทุกอุปกรณ์ (${TOTAL})`;
     } else {
       counter.textContent = `เลือก ${n} อุปกรณ์ (จาก ${TOTAL})`;
     }
+    btnApproveCollected.disabled = noneSelected;
+    btnStock.disabled = noneSelected;
+    btnRejectOpen.disabled = noneSelected;
     btnApproveCollected.querySelector('.btn-label').textContent =
-      (n === 0 || n === TOTAL) ? `อนุมัติทั้งหมด (${TOTAL})` : `อนุมัติ ${n} เครื่อง`;
+      (n === TOTAL && TOTAL > 0) ? `อนุมัติทั้งหมด (${TOTAL})` : `อนุมัติที่เลือก (${n})`;
     btnStock.querySelector('.btn-label').textContent =
-      (n === 0 || n === TOTAL) ? `เก็บเข้าสต็อกทั้งหมด (${TOTAL})` : `เก็บเข้าสต็อก ${n} เครื่อง`;
+      (n === TOTAL && TOTAL > 0) ? `เก็บเข้าสต็อกทั้งหมด (${TOTAL})` : `เก็บเข้าสต็อกที่เลือก (${n})`;
     btnRejectOpen.querySelector('.btn-label').textContent =
-      (n === 0 || n === TOTAL) ? `ลบทั้งหมด (${TOTAL})` : `ลบ ${n} เครื่อง`;
+      (n === TOTAL && TOTAL > 0) ? `ลบทั้งหมด (${TOTAL})` : `ลบที่เลือก (${n})`;
     // Toggle-all label flips when everything is already ticked.
     toggleAllLabel.textContent = (n === TOTAL && TOTAL > 0)
       ? 'ยกเลิกการเลือกทั้งหมด' : 'เลือกทั้งหมด';
@@ -360,34 +366,21 @@
     refreshLabels();
   });
 
-  // Reject modal: populate the list of rows about to be deleted. With 0
-  // ticked we treat the action as "delete all" (matches the button label
-  // "ลบทั้งหมด (N)") so the modal shows every row.
+  // Reject modal: populate the list of rows about to be deleted. Only
+  // reachable via btn-reject-open, which is disabled unless ≥1 row is
+  // ticked, so `target` is never empty here.
   document.getElementById('rejectConfirmModal').addEventListener('show.bs.modal', () => {
-    let target = selectedRows();
-    const fullDelete = target.length === 0;
-    if (fullDelete) target = Array.from(checks);   // act on all rows
+    const target = selectedRows();
     rejectCount.textContent = target.length;
     rejectList.innerHTML = target.slice(0, 20).map(c =>
       '<li>' + c.dataset.label + '</li>').join('') +
       (target.length > 20 ? `<li class="text-muted">…และอีก ${target.length - 20} เครื่อง</li>` : '');
     rejectBtn.disabled = true;
     rejectInput.value = '';
-    rejectInput.dataset.fullDelete = fullDelete ? '1' : '';
     setTimeout(() => rejectInput.focus(), 100);
   });
   rejectInput.addEventListener('input', () => {
     rejectBtn.disabled = (rejectInput.value !== 'DELETE');
-  });
-
-  // Auto-select-all on submit when nothing is ticked. The backend reads
-  // the ids[] checkbox values from the form, so we need to flip them on
-  // BEFORE the form serialises. Done here in the bubble phase so the
-  // global submit guard still kicks in afterward (one disable cycle).
-  document.getElementById('inbox-form').addEventListener('submit', () => {
-    if (!selectedRows().length) {
-      checks.forEach(c => { c.checked = true; });
-    }
   });
 
   refreshLabels();
