@@ -443,6 +443,57 @@ class TicketResult:
 - `verified_by` is pre-filled from the logged-in user's name; editable before submit. The input uses a `<datalist>` backed by `localStorage` key `verified_by_history` (max 20 entries, most-recent-first) — previous values autocomplete as the user types. No server storage needed; it's per-browser by design.
 - `root_cause` and `preventive_action` are **required** for non-DUPLICATE results (enforced at both server and client). The resolve form uses `novalidate` + JS: on submit it scans for visible required fields with empty values, adds Bootstrap `is-invalid` to each, and scrolls/focuses the first bad field; the red border clears as soon as the user starts typing. If server validation fires anyway (bypass), `ticket_resolve()` redirects back with `?highlight=<field_name>`; the same JS reads that param on page load and re-applies the highlight. `DUPLICATE` result exempts both fields entirely.
 
+## Asset tag auto-generation (`device_code`)
+
+`Department.code_prefix` (nullable `String(20)`, e.g. `"PL"`, `"ENG"`) is
+optional per department, set via Settings → ตัวเลือก → แผนก's edit modal
+(the prefix field only renders there for `opt_type == 'department'`, hidden
+for branch/antivirus — see the JS in `settings.html`). When set,
+`_next_device_code(db, department)` in `web.py` generates `"PL-001"`,
+`"PL-002"`, etc.
+
+- **Fills gaps instead of always incrementing.** It scans `1, 2, 3, ...`
+  and returns the first number NOT already used as `f"{prefix}-{n:03d}"`
+  for that prefix — if `PL-002` was freed up because that asset row got
+  deleted, the next call returns `PL-002` again, not `PL-006`. This is
+  deliberate: admins eyeball the sequence to gauge roughly how many seats
+  a department has, so burning through numbers on every add/delete
+  inflates that count for no real reason.
+- **Only fires when `device_code` is blank.** An explicitly typed code
+  always wins — this only auto-fills what the admin left empty, at three
+  points, all gated on "does this asset now have a department to derive
+  a prefix from, and does it not already have a code":
+  1. `/assets/{id}/transfer` — the moment a stock (or reassigned) asset
+     gets an owner. **Reassigning an asset that already has a code to a
+     *different* employee never regenerates it** — the tag identifies
+     the physical machine, not whoever's using it today. A machine
+     tagged `PL-001` stays `PL-001` when it moves from an employee who
+     left to their replacement.
+  2. `/assets/inbox/action` approve paths (`approve_as_collected`,
+     `approve_with_emp`, `approve`) — collector submissions never set a
+     device_code, so this is the main place a brand-new PENDING asset
+     actually gets one, at approval time. **Calls `db.flush()` after each
+     assignment inside the bulk-approve loop** — the session runs with
+     `autoflush=False`, so without the explicit flush, two PENDING assets
+     for the same department approved in one bulk request wouldn't see
+     each other's just-assigned code and could both get `PL-001`.
+  3. `/assets/{id}/edit` (`_apply_asset_form`, now takes an optional `db`
+     param) — if device_code is submitted blank and the asset has (or is
+     being given) an employee, generate one on save.
+  `/assets/new` deliberately does **not** trigger this — that form has no
+  employee/department field at all (asset creation is always "stock"
+  first; ownership comes later via Transfer), so there's nothing to
+  derive a prefix from at that point. It just gets one the first time it's
+  transferred to someone.
+- **No cross-request race protection beyond the DB's own `unique=True` on
+  `device_code`.** Two admins concurrently approving different PENDING
+  assets for the same department in the same instant could theoretically
+  both compute the same "next" number and have the second one's commit
+  fail with an `IntegrityError`. Judged not worth a retry loop for how
+  rarely this small a team would hit it — if this ever becomes a real
+  problem, that's where to add one.
+- Migration for existing environments: `ALTER TABLE departments ADD COLUMN IF NOT EXISTS code_prefix VARCHAR(20);`
+
 ## Branch management
 
 `Branch` model has an `enabled` Boolean column (default `True`). Key rules:
@@ -912,6 +963,12 @@ all dropdowns will be empty.
   One asset with a stray control character in its (WMI-detected)
   `storage_capacity` string 500'd the *entire* export for *every* asset
   in production, not just that one row.
+- Don't auto-generate/overwrite `Asset.device_code` on `/assets/{id}/transfer`
+  when it's already set — see "Asset tag auto-generation". The tag
+  identifies the physical machine, not its current owner; regenerating it
+  on every reassignment would both create needless churn and break the
+  "roughly how many seats does this department have" reading admins get
+  from the sequence.
 
 ## Useful one-liners
 

@@ -141,6 +141,11 @@ class Department(Base):
     __tablename__ = "departments"
     id = Column(Integer, primary_key=True)
     name = Column(String(200), unique=True, nullable=False)
+    # Optional asset-tag prefix (e.g. "PL", "ENG") -- when set, new assets
+    # linked to an employee in this department get an auto-generated
+    # Asset.device_code ("PL-001", "PL-002", ...) instead of requiring the
+    # admin to type one by hand. See _next_device_code() in routers/web.py.
+    code_prefix = Column(String(20))
     created_at = Column(DateTime, server_default=func.now())
 
 

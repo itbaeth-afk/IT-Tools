@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 from collections import OrderedDict
 import urllib.parse
 from datetime import date, datetime, timedelta
@@ -2453,6 +2454,21 @@ async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
             log.warning("assets_inbox_action: id %s unrecognized action=%r (ids=%s)", aid, action, ids)
             n_skipped += 1
             continue
+        # Auto-fill device_code only when this asset never had one and it
+        # now has an owner to derive a department from -- collector
+        # submissions never set a tag, so this is the main place new
+        # PENDING assets actually get one on approval.
+        if not a.device_code and a.employee_id:
+            emp = db.get(Employee, a.employee_id)
+            if emp:
+                a.device_code = _next_device_code(db, emp.department)
+                # Flush (not commit) so the next asset in this same batch --
+                # if it's a different PENDING row for the same department --
+                # sees this code as taken. The session has autoflush=False,
+                # so without this, _next_device_code()'s query wouldn't see
+                # an uncommitted sibling's assignment and could hand out
+                # the same code twice in one bulk-approve request.
+                db.flush()
         log_asset_changes(db, a, before, actor=actor)
         n_done += 1
     db.commit()
@@ -2562,7 +2578,41 @@ _ASSET_TEXT_FIELDS = (
 _ASSET_DATE_FIELDS = ("antivirus_expiry", "purchase_date", "warranty_expiry")
 
 
-def _apply_asset_form(asset: Asset, form: dict) -> str | None:
+def _next_device_code(db: Session, department: str | None) -> str | None:
+    """Auto-generate the next free asset tag ("PL-001", "PL-002", ...) for a
+    department's configured Department.code_prefix.
+
+    Fills gaps left by deleted assets instead of always incrementing past
+    them -- e.g. if PL-002 was freed up because that asset row was deleted,
+    the next generated code is PL-002 again, not PL-006. This is
+    deliberate: admins use the sequence to eyeball roughly how many seats
+    a department has, so burning through numbers on every add/delete
+    inflates that count for no reason. Reassigning an *existing* coded
+    asset to a different employee (Transfer) never calls this -- the tag
+    stays with the physical machine regardless of who's using it now.
+
+    Returns None when the department has no prefix configured (or no
+    department at all) -- caller leaves device_code exactly as submitted
+    in that case, no forced auto-generation.
+    """
+    if not department:
+        return None
+    dept = db.query(Department).filter(Department.name == department).first()
+    prefix = (dept.code_prefix or "").strip() if dept else ""
+    if not prefix:
+        return None
+    taken = {
+        code for (code,) in db.query(Asset.device_code)
+        .filter(Asset.device_code.like(f"{prefix}-%"))
+        .all()
+    }
+    n = 1
+    while f"{prefix}-{n:03d}" in taken:
+        n += 1
+    return f"{prefix}-{n:03d}"
+
+
+def _apply_asset_form(asset: Asset, form: dict, db: Session | None = None) -> str | None:
     """Apply text/date/employee fields from a posted form.
 
     Returns a violation message instead of applying changes when the form
@@ -2586,6 +2636,13 @@ def _apply_asset_form(asset: Asset, form: dict) -> str | None:
     for k in _ASSET_DATE_FIELDS:
         setattr(asset, k, parse_date(form.get(k)))
     asset.employee_id = new_eid
+    # Auto-fill device_code only when the admin left it blank -- an
+    # explicitly typed code always wins, matching how the field behaved
+    # before auto-generation existed.
+    if db is not None and not asset.device_code and new_eid:
+        emp = db.get(Employee, new_eid)
+        if emp:
+            asset.device_code = _next_device_code(db, emp.department)
     return None
 
 
@@ -2607,7 +2664,7 @@ def _override_renewal_count(asset: Asset, form: dict) -> None:
 async def asset_new_submit(request: Request, db: Session = Depends(get_db)):
     form = dict(await request.form())
     asset = Asset()
-    _apply_asset_form(asset, form)  # asset.id is None → guard cannot trigger
+    _apply_asset_form(asset, form, db)  # asset.id is None → guard cannot trigger
     if not asset.status:
         asset.status = AssetStatus.ACTIVE if asset.employee_id else AssetStatus.AVAILABLE
     if not asset.asset_type:
@@ -2630,7 +2687,7 @@ async def asset_edit_submit(asset_id: int, request: Request,
         return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
     before = asset_snapshot(asset)
     form = dict(await request.form())
-    violation = _apply_asset_form(asset, form)
+    violation = _apply_asset_form(asset, form, db)
     if violation:
         return flash(f"/assets/{asset_id}", violation, "warning")
     log_asset_changes(db, asset, before,
@@ -2686,6 +2743,11 @@ def asset_transfer(asset_id: int, request: Request, db: Session = Depends(get_db
     asset.employee_id = target.id
     if asset.status == AssetStatus.AVAILABLE:
         asset.status = AssetStatus.ACTIVE
+    # Only auto-fill when this asset never had a tag -- Transfer must never
+    # regenerate an *existing* code just because the owner changed; the tag
+    # identifies the physical machine, not whoever's using it right now.
+    if not asset.device_code:
+        asset.device_code = _next_device_code(db, target.department)
     log_asset_changes(db, asset, before,
                       actor=request.session.get("user", "web"),
                       extra_note=note.strip() or None)
@@ -3364,25 +3426,37 @@ def options_dept_new(request: Request, db: Session = Depends(get_db), name: str 
 
 
 @router.post("/options/department/{did}/edit")
-def options_dept_edit(did: int, request: Request, name: str = Form(""), db: Session = Depends(get_db)):
+def options_dept_edit(did: int, request: Request, name: str = Form(""),
+                      code_prefix: str = Form(""), db: Session = Depends(get_db)):
     d = db.get(Department, did)
     if not d:
         return flash(_OPTIONS_FLASH_URL, "ไม่พบแผนกนี้", "danger")
-    values = {"name": name, "opt_type": "department", "opt_id": did, "opt_label": "แผนก"}
+    values = {"name": name, "code_prefix": code_prefix,
+              "opt_type": "department", "opt_id": did, "opt_label": "แผนก"}
     new_name = name.strip()
+    new_prefix = code_prefix.strip().upper() or None
     if not new_name:
         return _settings_error(request, db, "options", open_modal="renameOptionModal",
                                errors={"name": "ชื่อต้องไม่ว่าง"}, values=values)
-    if new_name == d.name:
-        return flash(_OPTIONS_FLASH_URL, "ไม่มีการเปลี่ยนแปลง", "warning")
-    if db.query(Department).filter(func.lower(Department.name) == new_name.lower(), Department.id != did).first():
+    if new_prefix and not re.fullmatch(r"[A-Z0-9]{1,10}", new_prefix):
         return _settings_error(request, db, "options", open_modal="renameOptionModal",
-                               errors={"name": f"มีแผนก '{new_name}' อยู่แล้ว"}, values=values)
+                               errors={"code_prefix": "ใช้ได้เฉพาะตัวอักษร A-Z และตัวเลข ไม่เกิน 10 ตัว"},
+                               values=values)
+    if new_prefix and db.query(Department).filter(
+            func.upper(Department.code_prefix) == new_prefix, Department.id != did).first():
+        return _settings_error(request, db, "options", open_modal="renameOptionModal",
+                               errors={"code_prefix": f"รหัสย่อ '{new_prefix}' มีแผนกอื่นใช้อยู่แล้ว"},
+                               values=values)
+    if new_name == d.name and new_prefix == d.code_prefix:
+        return flash(_OPTIONS_FLASH_URL, "ไม่มีการเปลี่ยนแปลง", "warning")
     old_name = d.name
     d.name = new_name
-    affected = db.query(Employee).filter(Employee.department == old_name).update({"department": new_name})
+    d.code_prefix = new_prefix
+    affected = 0
+    if new_name != old_name:
+        affected = db.query(Employee).filter(Employee.department == old_name).update({"department": new_name})
     db.commit()
-    msg = f"เปลี่ยนชื่อแผนกเป็น '{new_name}' แล้ว"
+    msg = f"บันทึกแผนก '{new_name}' แล้ว"
     if affected:
         msg += f" (อัปเดตพนักงาน {affected} คน)"
     return flash(_OPTIONS_FLASH_URL, msg)

@@ -238,11 +238,15 @@
             <ul class="list-group">
               {% for d in departments %}
               <li class="list-group-item d-flex justify-content-between align-items-center">
-                <span>{{ d.name }}</span>
+                <span>
+                  {{ d.name }}
+                  {% if d.code_prefix %}<code class="small text-muted ms-1">{{ d.code_prefix }}-xxx</code>{% endif %}
+                </span>
                 <span class="d-flex gap-1">
                   <button type="button" class="btn btn-sm btn-outline-secondary"
                           data-bs-toggle="modal" data-bs-target="#renameOptionModal"
-                          data-opt-type="department" data-opt-id="{{ d.id }}" data-opt-name="{{ d.name | e }}">
+                          data-opt-type="department" data-opt-id="{{ d.id }}" data-opt-name="{{ d.name | e }}"
+                          data-opt-prefix="{{ d.code_prefix or '' }}">
                     <i class="bi bi-pencil"></i>
                   </button>
                   <form method="post" action="/options/department/{{ d.id }}/delete" class="d-inline"
@@ -363,6 +367,22 @@
                    name="name" id="renameOptionInput" required
                    value="{{ form_values.name if (rename_open and form_values) else '' }}">
             {% if rename_open and 'name' in form_errors %}<div class="invalid-feedback">{{ form_errors.name }}</div>{% endif %}
+            {# Asset-tag prefix -- department only; hidden for branch/antivirus via JS.
+               Initial display resolved server-side too, since a programmatic
+               reopen after a validation error fires show.bs.modal with
+               relatedTarget=null, so the JS branch below can't set it. #}
+            <div id="renameOptionPrefixWrap" class="mt-3"
+                 style="display:{% if rename_open and form_values and form_values.opt_type == 'department' %}block{% else %}none{% endif %}">
+              <label class="form-label">รหัสย่อ (สำหรับตั้งรหัสประจำเครื่องอัตโนมัติ)</label>
+              <input type="text" class="form-control {% if rename_open and 'code_prefix' in form_errors %}is-invalid{% endif %}"
+                     name="code_prefix" id="renameOptionPrefixInput" maxlength="10"
+                     placeholder="เช่น PL, ENG (ไม่บังคับ)"
+                     value="{{ form_values.code_prefix if (rename_open and form_values) else '' }}">
+              {% if rename_open and 'code_prefix' in form_errors %}<div class="invalid-feedback">{{ form_errors.code_prefix }}</div>{% endif %}
+              <small class="form-text text-muted">
+                เว้นว่างได้ถ้าไม่ต้องการให้ตั้งรหัสประจำเครื่องอัตโนมัติสำหรับแผนกนี้
+              </small>
+            </div>
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
@@ -375,14 +395,29 @@
   <script>
   document.getElementById('renameOptionModal').addEventListener('show.bs.modal', function(e) {
     var btn = e.relatedTarget;
+    // Null on a programmatic reopen (validation-error redisplay) -- the
+    // form's action + field values are already set server-side from
+    // form_values for that case, so there's nothing left for this
+    // click-driven pre-fill to do.
+    if (!btn) return;
     var type = btn.getAttribute('data-opt-type');
     var id   = btn.getAttribute('data-opt-id');
     var name = btn.getAttribute('data-opt-name');
+    var prefix = btn.getAttribute('data-opt-prefix') || '';
     var labels = {department: 'แผนก', branch: 'สาขา', antivirus: 'Antivirus'};
     document.getElementById('renameOptionLabel').textContent = 'แก้ไข' + (labels[type] || type);
     document.getElementById('renameOptionInput').value = name;
     document.getElementById('renameOptionInput').classList.remove('is-invalid');
     document.getElementById('renameOptionForm').action = '/options/' + type + '/' + id + '/edit';
+    var prefixWrap = document.getElementById('renameOptionPrefixWrap');
+    var prefixInput = document.getElementById('renameOptionPrefixInput');
+    if (type === 'department') {
+      prefixWrap.style.display = '';
+      prefixInput.value = prefix;
+      prefixInput.classList.remove('is-invalid');
+    } else {
+      prefixWrap.style.display = 'none';
+    }
   });
   </script>
 
