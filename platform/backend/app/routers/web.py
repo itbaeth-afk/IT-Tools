@@ -49,6 +49,7 @@ from ..models import (
     Department,
     Employee,
     EventType,
+    NotificationOutbox,
     Priority,
     Role,
     Setting,
@@ -2195,6 +2196,13 @@ def data_purge_execute(
     if not ticket_ids:
         return flash("/settings?tab=purge", "ไม่มีข้อมูลที่ตรงตามเงื่อนไข", "warning")
 
+    # NotificationOutbox.ticket_id also FKs to tickets.id (sent rows are kept
+    # for audit, per its docstring) and has no cascade -- without clearing it
+    # first, the Ticket delete below 500s on the constraint for any ticket
+    # that ever sent a Telegram notification, i.e. nearly all of them.
+    db.query(NotificationOutbox).filter(NotificationOutbox.ticket_id.in_(ticket_ids)).delete(
+        synchronize_session=False
+    )
     db.query(TicketEvent).filter(TicketEvent.ticket_id.in_(ticket_ids)).delete(
         synchronize_session=False
     )

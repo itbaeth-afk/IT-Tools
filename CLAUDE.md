@@ -514,7 +514,13 @@ Lives as a tab inside `/settings?tab=purge`, not a standalone page.
 - Helper `_purge_cutoff(mode, before_date)` → `datetime | None`.
 - Helper `_purge_preview(db, cutoff)` → `{ticket_count, event_count, oldest}` —
   used for the preview card.
-- Bulk DELETE order: `TicketEvent` first (FK), then `Ticket`.
+- Bulk DELETE order: `NotificationOutbox` first, then `TicketEvent`, then
+  `Ticket` — both child tables FK to `tickets.id` with no cascade.
+  `NotificationOutbox` rows with `sent_at` set are kept for audit (per its
+  docstring) and are *not* auto-pruned anywhere else, so almost every real
+  ticket has at least one; skipping this step 500s on the FK constraint
+  for any ticket that ever sent a Telegram notification — i.e. the purge
+  silently failed on virtually all real data until this was added.
   Uses `.delete(synchronize_session=False)` — do NOT use ORM cascade here,
   it would load every object into memory.
 - Only `status == DONE` tickets are eligible; open tickets are never deleted.
@@ -733,7 +739,10 @@ all dropdowns will be empty.
   etc.) — none of these have an `ON DELETE` clause in Postgres, so an
   unguarded delete on a referenced row 500s instead of failing cleanly.
   `asset_delete()` and `employees_delete()` both check first; copy that
-  pattern for any new hard-delete route.
+  pattern for any new hard-delete route. Bulk deletes have the same
+  requirement — `data_purge_execute()` clears `NotificationOutbox` then
+  `TicketEvent` before deleting `Ticket` rows; forgetting either child
+  table 500s the whole purge.
 - Don't leave a new irreversible, real-data-loss delete button on a bare
   `onsubmit="return confirm(...)"` — use the typed-`DELETE` modal pattern
   (see "Delete confirmation modals") like `asset_detail.html` /
