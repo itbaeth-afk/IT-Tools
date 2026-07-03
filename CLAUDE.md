@@ -379,6 +379,7 @@ class TicketResult:
 - **`ticket_new_form()`**: queries `Branch.enabled == True` directly.
 - **`ticket_print()`**: prints `ticket.branch` as plain text (not a checkbox list of all branches) — the printed F-IT-01 form only has room for the one branch that applies to this ticket, and a checkbox-per-branch layout doesn't scale once the branch count is no longer fixed at 3.
 - Branch is recorded on `Ticket.branch` from `emp.branch` at ticket-creation time (bot uses employee's branch automatically — users cannot choose branch in the bot).
+- **`Employee.branch` is a required field on the `/employees` add/edit modals** (both client-side `required` on the `<select>` and server-side in `employees_new()` / `employees_edit()`) — an admin cannot save a new or edited employee without picking a branch. `department` stays optional; this asymmetry is deliberate (branch drives ticket routing/reporting, department doesn't). Employees created before this rule may still have `branch = NULL`; their next edit will require picking one even if the admin only meant to change something else.
 
 DB migration (run once on each environment):
 ```bash
@@ -601,6 +602,28 @@ duplicate records. Any new "this button's value matters" submit control
 (not just a plain "save this form") must use `data-confirm-flag` instead
 of `name`/`value`, or add `data-no-submit-guard` on the `<form>` if the
 guard's disable-and-spinner behavior is actively wrong for that form.
+
+## Filter-preserving redirects (`/employees`)
+
+Saving from the add/edit employee modal used to always bounce back to the
+bare `/employees` list, dropping whatever `?q=` / `?department=` / `?branch=`
+filter the admin had active — annoying when editing several rows in the
+same filtered department one after another. Pattern to reuse for any other
+list page that gains a filter bar + row-level modals:
+
+- The filter bar's current values are rendered into **hidden inputs**
+  (`filter_q` / `filter_department` / `filter_branch`) inside every form
+  that can mutate a row from that list page — both the page-level "add"
+  modal and each row's "edit" modal (`employees.html`).
+- The route reads those hidden fields and rebuilds the list URL with
+  `_employees_list_url(filter_q, filter_department, filter_branch)`
+  instead of hardcoding `_EMP_FLASH_URL`, for **both** the success
+  redirect and the validation-error reopen (`_employees_page_ctx(db, q=...,
+  department=..., branch=...)` so the background table behind the
+  reopened modal shows the same filtered set, not the full list).
+- This only applies when redirecting back to the list itself. `employees_edit()`'s
+  existing `next` param (redirecting back to `/assets/{id}` or `/assets/inbox`
+  instead) still takes priority — filters are irrelevant there.
 
 ## Common tasks
 

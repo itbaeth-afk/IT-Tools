@@ -2936,6 +2936,20 @@ def _settings_error(
 _EMP_FLASH_URL = "/employees"
 
 
+def _employees_list_url(filter_q: str, filter_department: str, filter_branch: str) -> str:
+    """Rebuild the /employees list URL with whatever filter was active when
+    the add/edit modal was opened, so saving doesn't dump the admin back to
+    the unfiltered list mid-cleanup (e.g. filtering to one department and
+    editing several rows in a row)."""
+    params = {k: v for k, v in {
+        "q": filter_q.strip(), "department": filter_department.strip(),
+        "branch": filter_branch.strip(),
+    }.items() if v}
+    if not params:
+        return _EMP_FLASH_URL
+    return f"{_EMP_FLASH_URL}?{urllib.parse.urlencode(params)}"
+
+
 @router.post("/employees/new")
 def employees_new(
     request: Request, db: Session = Depends(get_db),
@@ -2947,23 +2961,32 @@ def employees_new(
     phone: str = Form(""),
     telegram_chat_id: str = Form(""),
     confirm_duplicate: str = Form(""),
+    filter_q: str = Form(""),
+    filter_department: str = Form(""),
+    filter_branch: str = Form(""),
 ):
     fn, ln = first_name.strip(), last_name.strip()
     values = dict(first_name=fn, last_name=ln, department=department, branch=branch,
                   email=email, phone=phone, telegram_chat_id=telegram_chat_id)
     tg = telegram_chat_id.strip() or None
+    list_url = _employees_list_url(filter_q, filter_department, filter_branch)
+    page_ctx = _employees_page_ctx(db, q=filter_q or None,
+                                   department=filter_department or None,
+                                   branch=filter_branch or None)
     errors: dict[str, str] = {}
     if not fn:
         errors["first_name"] = "ต้องใส่ชื่อ"
     if not ln:
         errors["last_name"] = "ต้องใส่นามสกุล"
+    if not branch.strip():
+        errors["branch"] = "ต้องเลือกสาขา"
     # Telegram ID stays a hard block (no confirm-anyway) -- it's the
     # identity key the bot/collector match employees by, so a duplicate
     # would make ticket routing ambiguous, unlike name/email.
     if tg and db.query(Employee).filter(Employee.telegram_chat_id == tg).first():
         errors["telegram_chat_id"] = "Telegram ID นี้มีผู้ใช้งานแล้ว"
     if errors:
-        return form_error(request, db, "employees.html", _employees_page_ctx(db),
+        return form_error(request, db, "employees.html", page_ctx,
                           open_modal="newEmpModal", errors=errors, values=values)
 
     name = f"{fn} {ln}"
@@ -2982,7 +3005,7 @@ def employees_new(
     elif e and db.query(Employee).filter(func.lower(Employee.email) == e.lower()).first():
         dup_msg = f"อีเมล '{e}' มีพนักงานคนอื่นใช้อยู่แล้ว ต้องการเพิ่มพนักงานคนนี้ต่อหรือไม่?"
     if dup_msg and not confirm_duplicate:
-        return form_error(request, db, "employees.html", _employees_page_ctx(db),
+        return form_error(request, db, "employees.html", page_ctx,
                           open_modal="newEmpModal", values=values, warning=dup_msg)
 
     db.add(Employee(
@@ -2993,12 +3016,13 @@ def employees_new(
         telegram_chat_id=tg, is_active=True,
     ))
     db.commit()
-    return flash(_EMP_FLASH_URL, f"เพิ่มพนักงาน '{name}' แล้ว")
+    return flash(list_url, f"เพิ่มพนักงาน '{name}' แล้ว")
 
 
 def _employees_edit_error(
     request: Request, db: Session, eid: int, redirect_url: str,
     *, errors: dict | None = None, values: dict | None = None, warning: str | None = None,
+    filter_q: str = "", filter_department: str = "", filter_branch: str = "",
 ) -> HTMLResponse:
     """employees_edit's error-reopen dispatches to whichever of the 3 pages
     this edit modal can be posted from (see `redirect_url`, sourced from the
@@ -3013,7 +3037,10 @@ def _employees_edit_error(
         if asset:
             return form_error(request, db, "asset_detail.html", _asset_detail_ctx(db, asset),
                               open_modal="editEmpModal", errors=errors, values=values, warning=warning)
-    return form_error(request, db, "employees.html", _employees_page_ctx(db),
+    page_ctx = _employees_page_ctx(db, q=filter_q or None,
+                                   department=filter_department or None,
+                                   branch=filter_branch or None)
+    return form_error(request, db, "employees.html", page_ctx,
                       open_modal=f"editEmp-{eid}", errors=errors, values=values, warning=warning)
 
 
@@ -3029,6 +3056,9 @@ def employees_edit(
     telegram_chat_id: str = Form(""),
     next: str = Form(""),
     confirm_duplicate: str = Form(""),
+    filter_q: str = Form(""),
+    filter_department: str = Form(""),
+    filter_branch: str = Form(""),
 ):
     # `next` lets callers other than the Employees-tab modal (e.g. the
     # /assets/inbox or /assets/{id} pages) redirect back to their own
@@ -3037,7 +3067,7 @@ def employees_edit(
     nxt = next.strip()
     if nxt and not (nxt.startswith("/assets") or nxt.startswith("/settings")):
         nxt = ""
-    redirect_url = nxt or _EMP_FLASH_URL
+    redirect_url = nxt or _employees_list_url(filter_q, filter_department, filter_branch)
     emp = db.get(Employee, eid)
     if not emp:
         return flash(redirect_url, "ไม่พบพนักงาน", "danger")
@@ -3046,11 +3076,15 @@ def employees_edit(
     values = dict(first_name=fn, last_name=ln, department=department, branch=branch,
                   email=email, phone=phone, telegram_chat_id=telegram_chat_id, next=nxt)
     new_tg = telegram_chat_id.strip() or None
+    edit_error_kwargs = dict(filter_q=filter_q, filter_department=filter_department,
+                             filter_branch=filter_branch)
     errors: dict[str, str] = {}
     if not fn:
         errors["first_name"] = "ต้องใส่ชื่อ"
     if not ln:
         errors["last_name"] = "ต้องใส่นามสกุล"
+    if not branch.strip():
+        errors["branch"] = "ต้องเลือกสาขา"
     # Telegram ID stays a hard block (no confirm-anyway) -- see employees_new.
     if new_tg:
         tg_clash = (db.query(Employee)
@@ -3059,7 +3093,8 @@ def employees_edit(
         if tg_clash:
             errors["telegram_chat_id"] = "Telegram ID นี้มีผู้ใช้งานแล้ว"
     if errors:
-        return _employees_edit_error(request, db, eid, redirect_url, errors=errors, values=values)
+        return _employees_edit_error(request, db, eid, redirect_url, errors=errors, values=values,
+                                     **edit_error_kwargs)
 
     new_name = f"{fn} {ln}"
     new_email = email.strip() or None
@@ -3078,7 +3113,8 @@ def employees_edit(
         if clash:
             dup_msg = f"อีเมล '{new_email}' มีพนักงานคนอื่นใช้อยู่แล้ว ต้องการบันทึกต่อหรือไม่?"
     if dup_msg and not confirm_duplicate:
-        return _employees_edit_error(request, db, eid, redirect_url, values=values, warning=dup_msg)
+        return _employees_edit_error(request, db, eid, redirect_url, values=values, warning=dup_msg,
+                                     **edit_error_kwargs)
 
     emp.name = new_name
     emp.department = department.strip() or None

@@ -153,6 +153,9 @@
              data-reopen="{% if this_open %}true{% endif %}">
           <div class="modal-dialog modal-lg"><div class="modal-content">
             <form method="post" action="/employees/{{ emp.id }}/edit">
+              <input type="hidden" name="filter_q" value="{{ filters.q or '' }}">
+              <input type="hidden" name="filter_department" value="{{ filters.department or '' }}">
+              <input type="hidden" name="filter_branch" value="{{ filters.branch or '' }}">
               <div class="modal-header">
                 <h2 class="modal-title">แก้ไขพนักงาน — {{ emp.name }}</h2>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
@@ -192,14 +195,17 @@
                       <option value="{{ d.name }}" {% if cur_dept == d.name %}selected{% endif %}>{{ d.name }}</option>
                       {% endfor %}
                     </select></div>
-                  <div class="col-md-6"><label class="form-label">สาขา</label>
-                    <select class="form-select" name="branch">
-                      <option value="">-- ไม่ระบุ --</option>
+                  <div class="col-md-6"><label class="form-label">สาขา *</label>
+                    <select class="form-select {% if this_open and 'branch' in form_errors %}is-invalid{% endif %}"
+                            name="branch" required>
+                      <option value="">-- เลือกสาขา --</option>
                       {% set cur_branch = form_values.branch if (this_open and form_values) else emp.branch %}
                       {% for b in active_branches %}
                       <option value="{{ b.name }}" {% if cur_branch == b.name %}selected{% endif %}>{{ b.name }}</option>
                       {% endfor %}
-                    </select></div>
+                    </select>
+                    {% if this_open and 'branch' in form_errors %}<div class="invalid-feedback">{{ form_errors.branch }}</div>{% endif %}
+                  </div>
                   <div class="col-md-6"><label class="form-label">อีเมล</label>
                     <input class="form-control" name="email"
                            value="{{ form_values.email if (this_open and form_values) else (emp.email or '') }}"></div>
@@ -244,6 +250,9 @@
 <div class="modal fade" id="newEmpModal" tabindex="-1" data-reopen="{% if new_open %}true{% endif %}">
   <div class="modal-dialog modal-lg"><div class="modal-content">
     <form method="post" action="/employees/new" id="newEmpForm">
+      <input type="hidden" name="filter_q" value="{{ filters.q or '' }}">
+      <input type="hidden" name="filter_department" value="{{ filters.department or '' }}">
+      <input type="hidden" name="filter_branch" value="{{ filters.branch or '' }}">
       <div class="modal-header">
         <h2 class="modal-title">เพิ่มพนักงาน</h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
@@ -285,12 +294,15 @@
               {% set new_dept = form_values.department if (new_open and form_values) else '' %}
               {% for d in departments %}<option value="{{ d.name }}" {% if new_dept == d.name %}selected{% endif %}>{{ d.name }}</option>{% endfor %}
             </select></div>
-          <div class="col-md-6"><label class="form-label">สาขา</label>
-            <select class="form-select" name="branch">
-              <option value="">-- ไม่ระบุ --</option>
+          <div class="col-md-6"><label class="form-label">สาขา *</label>
+            <select class="form-select {% if new_open and 'branch' in form_errors %}is-invalid{% endif %}"
+                    name="branch" required>
+              <option value="">-- เลือกสาขา --</option>
               {% set new_branch = form_values.branch if (new_open and form_values) else '' %}
               {% for b in active_branches %}<option value="{{ b.name }}" {% if new_branch == b.name %}selected{% endif %}>{{ b.name }}</option>{% endfor %}
-            </select></div>
+            </select>
+            {% if new_open and 'branch' in form_errors %}<div class="invalid-feedback">{{ form_errors.branch }}</div>{% endif %}
+          </div>
           <div class="col-md-6"><label class="form-label">อีเมล</label>
             <input class="form-control" name="email"
                    value="{{ form_values.email if (new_open and form_values) else '' }}"></div>
