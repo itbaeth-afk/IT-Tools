@@ -324,6 +324,14 @@ the 4 category labels).
   +1-year default and overwrite that. Mirrors `$dtExpire.Enabled` in every
   lock/unlock branch (existing-owner lock, stock-mode toggle) so the
   checkbox can't be toggled somewhere the date picker itself is locked.
+  The web `/assets/{id}/edit` form (`asset_form.html`) has the same
+  `#cbNoExpiry` checkbox for the same reason — checking it `disabled`s
+  `#antivirusExpiryInput` so it's simply absent from the submitted form,
+  which `_apply_asset_form()` already treats as "clear the field" via
+  `parse_date(None) -> None` (no backend change needed there either).
+  Pre-checks itself whenever `a.antivirus_expiry` is already `None` on
+  an existing asset — unambiguous in this direction since it's reading
+  the live DB column, not a re-serialized JSON field.
 - **Submit button enable/disable rules** (managed by `Apply-EmployeeLock` +
   the existing-owner check in `Update-FormState`):
   - No employee selected → disabled

@@ -149,7 +149,17 @@
         <small class="text-muted">เพิ่ม/แก้รายการที่หน้าตั้งค่า → ตัวเลือก</small>
       </div>
       <div class="col-md-3"><label class="form-label">Antivirus หมดอายุ</label>
-        <input type="date" class="form-control" name="antivirus_expiry" value="{{ a.antivirus_expiry or '' if a else '' }}"></div>
+        <input type="date" class="form-control" name="antivirus_expiry" id="antivirusExpiryInput"
+               value="{{ a.antivirus_expiry or '' if a else '' }}"
+               {% if a and not a.antivirus_expiry %}disabled{% endif %}>
+        <div class="form-check mt-1">
+          <input class="form-check-input" type="checkbox" id="cbNoExpiry"
+                 {% if a and not a.antivirus_expiry %}checked{% endif %}>
+          <label class="form-check-label small text-muted" for="cbNoExpiry">
+            ไม่มีวันหมดอายุ (เช่น Windows Defender)
+          </label>
+        </div>
+      </div>
       <div class="col-md-2">
         <label class="form-label">ต่ออายุแล้ว (ครั้ง)</label>
         {% if mode == 'edit' %}
@@ -211,6 +221,19 @@
 
 {% block scripts %}
 <script>
+(function () {
+  // "No expiry" checkbox -- disabling the date input means it's simply
+  // absent from the submitted form, and _apply_asset_form() already
+  // treats a missing/empty antivirus_expiry as "clear the field" via
+  // parse_date(None) -> None, so no backend change is needed here.
+  const cbNoExpiry = document.getElementById('cbNoExpiry');
+  const expiryInputEl = document.getElementById('antivirusExpiryInput');
+  if (cbNoExpiry && expiryInputEl) {
+    cbNoExpiry.addEventListener('change', function () {
+      expiryInputEl.disabled = cbNoExpiry.checked;
+    });
+  }
+})();
 (function () {
   const btn = document.getElementById('btnRenew');
   if (!btn) return;
