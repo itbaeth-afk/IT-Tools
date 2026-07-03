@@ -107,10 +107,11 @@
                   <i class="bi {{ 'bi-toggle-on' if emp.is_active else 'bi-toggle-off' }}"></i>
                 </button>
               </form>
-              <form method="post" action="/employees/{{ emp.id }}/delete" class="d-inline"
-                    onsubmit="return confirm('ลบ {{ emp.name }}?')">
-                <button class="btn btn-outline-danger" title="ลบ"><i class="bi bi-trash"></i></button>
-              </form>
+              <button class="btn btn-outline-danger" title="ลบ" type="button"
+                      data-bs-toggle="modal" data-bs-target="#deleteEmpModal"
+                      data-emp-action="/employees/{{ emp.id }}/delete" data-emp-name="{{ emp.name }}">
+                <i class="bi bi-trash"></i>
+              </button>
             </div>
           </td>
         </tr>
@@ -271,6 +272,42 @@
     </form>
   </div></div>
 </div>
+
+{# === Delete confirm modal — shared across rows, replaces the bare
+     confirm() so a stray click can't destroy someone's employee record
+     (and, since the delete now erases their contact info outright, this
+     one is not undoable). #}
+<div class="modal fade" id="deleteEmpModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title text-danger"><i class="bi bi-exclamation-triangle"></i> ลบพนักงานออกถาวร?</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+      </div>
+      <form method="post" id="deleteEmpForm">
+        <div class="modal-body">
+          <p>กำลังจะลบ <strong id="delete-emp-name"></strong></p>
+          <p class="text-muted small">
+            การลบเป็นการ <strong>ดำเนินการถาวร</strong> ไม่สามารถกู้คืนข้อมูลได้
+            กรุณาตรวจสอบให้แน่ใจก่อนยืนยัน
+          </p>
+          <div class="mt-3">
+            <label for="delete-emp-confirm" class="form-label small">
+              พิมพ์ <code>DELETE</code> เพื่อยืนยัน
+            </label>
+            <input type="text" class="form-control" id="delete-emp-confirm" autocomplete="off">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-danger" id="delete-emp-btn" disabled>
+            <i class="bi bi-trash"></i> ลบถาวร
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -323,6 +360,25 @@
       newModalEl.removeEventListener('hidden.bs.modal', once);
       bootstrap.Modal.getOrCreateInstance(editModalEl).show();
     });
+  });
+})();
+
+(function () {
+  var modalEl = document.getElementById('deleteEmpModal');
+  var form = document.getElementById('deleteEmpForm');
+  var nameEl = document.getElementById('delete-emp-name');
+  var input = document.getElementById('delete-emp-confirm');
+  var btn = document.getElementById('delete-emp-btn');
+  if (!modalEl || !form || !nameEl || !input || !btn) return;
+  modalEl.addEventListener('show.bs.modal', function (e) {
+    var trigger = e.relatedTarget;
+    form.action = trigger.dataset.empAction;
+    nameEl.textContent = trigger.dataset.empName;
+    input.value = '';
+    btn.disabled = true;
+  });
+  input.addEventListener('input', function () {
+    btn.disabled = (input.value !== 'DELETE');
   });
 })();
 </script>

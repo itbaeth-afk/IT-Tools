@@ -271,10 +271,10 @@
       </div>
     </div>
 
-    <form method="post" action="/assets/{{ asset.id }}/delete"
-          onsubmit="return confirm('ลบอุปกรณ์นี้ออกจากระบบ?')">
-      <button class="btn btn-outline-danger w-100"><i class="bi bi-trash"></i> ลบอุปกรณ์</button>
-    </form>
+    <button type="button" class="btn btn-outline-danger w-100"
+            data-bs-toggle="modal" data-bs-target="#deleteAssetModal">
+      <i class="bi bi-trash"></i> ลบอุปกรณ์
+    </button>
   </div>
 </div>
 
@@ -521,4 +521,53 @@
   </div>
 </div>
 {% endif %}
+
+{# === Delete confirm modal — replaces the bare confirm() so a stray click
+     can't destroy an asset outright. #}
+<div class="modal fade" id="deleteAssetModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title text-danger"><i class="bi bi-exclamation-triangle"></i> ลบอุปกรณ์ออกถาวร?</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+      </div>
+      <form method="post" action="/assets/{{ asset.id }}/delete">
+        <div class="modal-body">
+          <p>กำลังจะลบ <strong>{{ asset.device_code or asset.pc_name or asset.serial_number or ('#%d' % asset.id) }}</strong></p>
+          <p class="text-muted small">
+            การลบเป็นการ <strong>ดำเนินการถาวร</strong> ไม่สามารถกู้คืนข้อมูลได้
+            กรุณาตรวจสอบให้แน่ใจก่อนยืนยัน
+          </p>
+          <div class="mt-3">
+            <label for="delete-asset-confirm" class="form-label small">
+              พิมพ์ <code>DELETE</code> เพื่อยืนยัน
+            </label>
+            <input type="text" class="form-control" id="delete-asset-confirm" autocomplete="off">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-danger" id="delete-asset-btn" disabled>
+            <i class="bi bi-trash"></i> ลบถาวร
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  const modalEl = document.getElementById('deleteAssetModal');
+  const input = document.getElementById('delete-asset-confirm');
+  const btn = document.getElementById('delete-asset-btn');
+  if (!modalEl || !input || !btn) return;
+  modalEl.addEventListener('show.bs.modal', function () {
+    input.value = '';
+    btn.disabled = true;
+  });
+  input.addEventListener('input', function () {
+    btn.disabled = (input.value !== 'DELETE');
+  });
+})();
+</script>
 {% endblock %}

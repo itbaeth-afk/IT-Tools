@@ -94,12 +94,11 @@
                      aria-label="ดูประวัติ {{ it.name }}" title="ประวัติ">
                     <i class="bi bi-clock-history" aria-hidden="true"></i>
                   </a>
-                  <form method="post" action="/consumables/{{ it.id }}/delete" class="d-inline"
-                        onsubmit="return confirm('ลบ {{ it.name }}?')">
-                    <button class="btn btn-outline-danger" aria-label="ลบ {{ it.name }}">
-                      <i class="bi bi-trash" aria-hidden="true"></i>
-                    </button>
-                  </form>
+                  <button class="btn btn-outline-danger" aria-label="ลบ {{ it.name }}" type="button"
+                          data-bs-toggle="modal" data-bs-target="#deleteConsumableModal"
+                          data-cons-action="/consumables/{{ it.id }}/delete" data-cons-name="{{ it.name }}">
+                    <i class="bi bi-trash" aria-hidden="true"></i>
+                  </button>
                 </div>
               </td>
             </tr>
@@ -321,4 +320,60 @@
     </div>
   </div>
 </div>
+
+{# === Delete confirm modal — shared across rows. Deleting a catalog item
+     also deletes its issue ("เบิก") history (see Consumable.issues cascade
+     in models.py), so a stray click here is real data loss, not just a
+     re-addable catalog row. #}
+<div class="modal fade" id="deleteConsumableModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title text-danger"><i class="bi bi-exclamation-triangle"></i> ลบรายการออกถาวร?</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+      </div>
+      <form method="post" id="deleteConsumableForm">
+        <div class="modal-body">
+          <p>กำลังจะลบ <strong id="delete-cons-name"></strong></p>
+          <p class="text-muted small">
+            การลบเป็นการ <strong>ดำเนินการถาวร</strong> รวมถึงประวัติการเบิกของรายการนี้ทั้งหมด
+            ไม่สามารถกู้คืนข้อมูลได้ กรุณาตรวจสอบให้แน่ใจก่อนยืนยัน
+          </p>
+          <div class="mt-3">
+            <label for="delete-cons-confirm" class="form-label small">
+              พิมพ์ <code>DELETE</code> เพื่อยืนยัน
+            </label>
+            <input type="text" class="form-control" id="delete-cons-confirm" autocomplete="off">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-danger" id="delete-cons-btn" disabled>
+            <i class="bi bi-trash"></i> ลบถาวร
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  var modalEl = document.getElementById('deleteConsumableModal');
+  var form = document.getElementById('deleteConsumableForm');
+  var nameEl = document.getElementById('delete-cons-name');
+  var input = document.getElementById('delete-cons-confirm');
+  var btn = document.getElementById('delete-cons-btn');
+  if (!modalEl || !form || !nameEl || !input || !btn) return;
+  modalEl.addEventListener('show.bs.modal', function (e) {
+    var trigger = e.relatedTarget;
+    form.action = trigger.dataset.consAction;
+    nameEl.textContent = trigger.dataset.consName;
+    input.value = '';
+    btn.disabled = true;
+  });
+  input.addEventListener('input', function () {
+    btn.disabled = (input.value !== 'DELETE');
+  });
+})();
+</script>
 {% endblock %}

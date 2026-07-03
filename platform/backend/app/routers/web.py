@@ -3083,23 +3083,25 @@ def employees_delete(eid: int, db: Session = Depends(get_db)):
     emp = db.get(Employee, eid)
     if not emp:
         return flash(_EMP_FLASH_URL, "ไม่พบพนักงาน", "danger")
-    # Soft delete when the employee still owns devices or has ticket history --
-    # a hard delete would otherwise 500 on the tickets.employee_id FK, since
-    # Ticket rows (the "who reported it" field) aren't cascaded.
-    has_tickets = db.query(Ticket.id).filter(Ticket.employee_id == eid).first() is not None
-    if emp.assets or has_tickets:
+    # Still holding company equipment -- this isn't a real offboarding yet,
+    # so don't touch personal data until the asset is transferred/released.
+    if emp.assets:
         emp.is_active = False
-        reasons = []
-        if emp.assets:
-            reasons.append(f"ยังครอบครอง {len(emp.assets)} เครื่อง")
-        if has_tickets:
-            reasons.append("มีประวัติใบแจ้งซ่อม")
-        msg = f"ปิดบัญชี '{emp.name}' ({' และ '.join(reasons)} — ลบไม่ได้เพื่อรักษาประวัติ)"
-    else:
-        db.delete(emp)
-        msg = f"ลบ '{emp.name}' แล้ว"
+        db.commit()
+        return flash(_EMP_FLASH_URL,
+                     f"ปิดบัญชี '{emp.name}' (ยังครอบครอง {len(emp.assets)} เครื่อง — โอนออกก่อนถึงจะลบข้อมูลได้)")
+    # No assets left: fully erase this person's data (PDPA -- no legitimate
+    # reason to keep a former employee's contact info / Telegram ID once
+    # there's no active asset link). Ticket.employee_id FKs to this row, so
+    # null it out first; the IATF audit trail is unaffected because
+    # reporter_name/reporter_contact/department/branch are snapshotted onto
+    # the Ticket itself at creation time, independent of the Employee row.
+    db.query(Ticket).filter(Ticket.employee_id == eid).update(
+        {"employee_id": None}, synchronize_session=False)
+    name = emp.name
+    db.delete(emp)
     db.commit()
-    return flash(_EMP_FLASH_URL, msg)
+    return flash(_EMP_FLASH_URL, f"ลบข้อมูล '{name}' แล้ว (ประวัติใบแจ้งซ่อมยังเก็บไว้)")
 
 
 # === Employee bulk import (Settings → ทีมงาน) =============================
