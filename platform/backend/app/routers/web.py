@@ -2659,7 +2659,7 @@ def asset_transfer(asset_id: int, request: Request, db: Session = Depends(get_db
                           open_modal="transferModal",
                           errors={"employee_id": "กรุณาเลือกพนักงานปลายทาง"}, values=values)
     target = db.get(Employee, int(employee_id))
-    if not target:
+    if not target or not target.is_active:
         return flash("/assets", "ไม่พบอุปกรณ์หรือพนักงาน", "danger")
     if asset.employee_id == target.id:
         return form_error(request, db, "asset_detail.html", _asset_detail_ctx(db, asset),
@@ -2739,9 +2739,19 @@ async def asset_issue_consumable(asset_id: int, request: Request, db: Session = 
 @router.post("/assets/{asset_id}/delete")
 def asset_delete(asset_id: int, db: Session = Depends(get_db)):
     asset = db.get(Asset, asset_id)
-    if asset:
-        db.delete(asset)
-        db.commit()
+    if not asset:
+        return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
+    # Ticket.asset_id / ConsumableIssue.asset_id FK to assets.id with no
+    # cascade -- hard-deleting an asset with either would 500 on the
+    # constraint. Block instead, same pattern as employees_delete.
+    has_tickets = db.query(Ticket.id).filter(Ticket.asset_id == asset_id).first() is not None
+    has_issues = db.query(ConsumableIssue.id).filter(ConsumableIssue.asset_id == asset_id).first() is not None
+    if has_tickets or has_issues:
+        return flash(f"/assets/{asset_id}",
+                     "ลบไม่ได้ — เครื่องนี้มีประวัติใบแจ้งซ่อมหรือการเบิกวัสดุผูกอยู่ (เก็บไว้เพื่อรักษาประวัติ)",
+                     "danger")
+    db.delete(asset)
+    db.commit()
     return RedirectResponse("/assets?msg=ลบเรียบร้อย&kind=success", status_code=303)
 
 
