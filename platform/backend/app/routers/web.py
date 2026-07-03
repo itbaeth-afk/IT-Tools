@@ -2787,22 +2787,35 @@ def reporters_redirect():
     return RedirectResponse("/employees", status_code=303)
 
 
-def _employees_page_ctx(db: Session) -> dict:
-    employees = (
-        db.query(Employee)
-        .order_by(Employee.is_active.desc(), Employee.name)
-        .all()
-    )
+def _employees_page_ctx(db: Session, q: str | None = None,
+                        department: str | None = None,
+                        branch: str | None = None) -> dict:
+    query = db.query(Employee)
+    if q:
+        query = query.filter(Employee.name.ilike(f"%{q}%"))
+    if department:
+        query = query.filter(Employee.department == department)
+    if branch:
+        query = query.filter(Employee.branch == branch)
+    employees = query.order_by(Employee.is_active.desc(), Employee.name).all()
     departments = db.query(Department).order_by(Department.name).all()
     branches = db.query(Branch).order_by(Branch.name).all()
     active_branches = [b for b in branches if b.enabled]
-    return dict(employees=employees, departments=departments, active_branches=active_branches)
+    # Filter dropdown shows every branch (not just active) so employees on a
+    # since-disabled branch are still findable -- same reasoning as the
+    # ticket report's branch filter.
+    filters = {"q": q, "department": department, "branch": branch}
+    return dict(employees=employees, departments=departments,
+                active_branches=active_branches, branches=branches, filters=filters)
 
 
 @router.get("/employees", response_class=HTMLResponse)
-def employees_page(request: Request, db: Session = Depends(get_db)):
+def employees_page(request: Request, db: Session = Depends(get_db),
+                   q: str | None = None, department: str | None = None,
+                   branch: str | None = None):
     return templates.TemplateResponse(
-        "employees.html", ctx(request, db, **_employees_page_ctx(db)),
+        "employees.html",
+        ctx(request, db, **_employees_page_ctx(db, q=q, department=department, branch=branch)),
     )
 
 
