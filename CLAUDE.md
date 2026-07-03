@@ -656,6 +656,22 @@ duplicate records. Any new "this button's value matters" submit control
 of `name`/`value`, or add `data-no-submit-guard` on the `<form>` if the
 guard's disable-and-spinner behavior is actively wrong for that form.
 
+**Same bug, multi-value case:** `assets_inbox.html`'s bulk action bar
+(`อนุมัติที่เลือก` / `เก็บเข้าสต็อกที่เลือก` / `ลบถาวร`) hit this in production —
+confirmed via added logging that `action` arrived as `''` (empty) even
+though the correct `ids[]` came through fine, so every row got silently
+skipped as "unrecognized action" no matter how many were selected.
+`data-confirm-flag` alone doesn't fit here since these buttons need
+*different* values (`approve_as_collected` / `stock` / `reject`), not a
+single boolean flag. Fix: one shared `<input type="hidden" name="action"
+id="inbox-action-input">` inside the form, each button carries
+`data-action-value="..."` instead of `name`/`value`, and a `click`
+listener on `[data-action-value]` sets the hidden input's value before
+the browser's default submit proceeds. Same principle as
+`data-confirm-flag` — never let a value that matters live on the submit
+button itself in a form the double-submit guard touches — generalized
+to N possible values instead of one flag.
+
 ## Filter-preserving redirects (`/employees`)
 
 Saving from the add/edit employee modal used to always bounce back to the
@@ -810,7 +826,13 @@ all dropdowns will be empty.
   named submit button's value can get silently dropped from the request
   by the double-submit guard disabling that button mid-submit, which is
   exactly what happened in production: clicking "ยืนยันเพิ่ม" looked like
-  it did nothing and re-showed the same warning forever.
+  it did nothing and re-showed the same warning forever. Same root cause
+  hit `assets_inbox.html`'s bulk approve/stock/reject buttons too (they
+  need N different values, not one flag — see the `data-action-value` +
+  shared hidden `#inbox-action-input` fix in "Modal validation UX") —
+  any new submit button whose value matters, anywhere in a form the
+  double-submit guard touches, needs one of these two patterns, never a
+  bare `name`/`value` on the button itself.
 - Don't turn the full-name duplicate check back into a soft "confirm
   anyway" warning, and don't add `department` back into `_resolve_employee()`'s
   name-match tier — see "Employee linkage". Two real duplicates ("มนตรี

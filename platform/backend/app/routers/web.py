@@ -2402,8 +2402,6 @@ async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
     ids_raw = form.getlist("ids")
     ids = [int(x) for x in ids_raw if str(x).strip().isdigit()]
     log = logging.getLogger("uvicorn.error")
-    log.warning("assets_inbox_action: raw form=%r parsed action=%r ids=%s",
-               dict(form), action, ids)
     if not ids:
         return flash("/assets/inbox", "ไม่ได้เลือกอุปกรณ์", "warning")
 

@@ -30,6 +30,15 @@
 {% else %}
 
 <form method="post" action="/assets/inbox/action" id="inbox-form">
+  {# `action` travels via this single hidden input, set by a click listener
+     on [data-action-value] buttons -- NOT via each submit button's own
+     name/value pair. A submit button's name/value can get silently dropped
+     from the submitted form data if anything disables that button while
+     the submit event is still being handled, which is exactly what the
+     site-wide double-submit guard in base.html does; every bulk button
+     here is a prime target for a double-click. Same fix family as the
+     data-confirm-flag pattern used for "ยืนยันเพิ่ม" elsewhere. #}
+  <input type="hidden" name="action" id="inbox-action-input">
   {# === Bulk action bar — simplified ====================================
      The bulk "ผูกผู้ใช้ที่เลือก" + 100-entry dropdown was removed because
      the dropdown breaks at scale and the use case (override the user the
@@ -53,13 +62,13 @@
         <span class="selected-count text-muted small me-auto"
               id="selected-count" aria-live="polite">ยังไม่ได้เลือกอุปกรณ์ — เลือกอย่างน้อย 1 เครื่องก่อน</span>
 
-        <button type="submit" name="action" value="approve_as_collected"
+        <button type="submit" data-action-value="approve_as_collected"
                 class="btn btn-success" id="btn-approve-collected" disabled>
           <i class="bi bi-check2-square"></i>
           <span class="btn-label">อนุมัติที่เลือก (0)</span>
         </button>
 
-        <button type="submit" name="action" value="stock" class="btn btn-outline-primary"
+        <button type="submit" data-action-value="stock" class="btn btn-outline-primary"
                 id="btn-stock" disabled>
           <i class="bi bi-box-seam"></i>
           <span class="btn-label">เก็บเข้าสต็อกที่เลือก (0)</span>
@@ -201,7 +210,7 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
-          <button type="submit" name="action" value="reject"
+          <button type="submit" data-action-value="reject"
                   class="btn btn-danger" id="reject-confirm-btn" disabled>
             <i class="bi bi-trash"></i> ลบถาวร
           </button>
@@ -303,6 +312,16 @@
 
 <script>
 (function () {
+  // Set the shared hidden #action input from whichever [data-action-value]
+  // button was clicked -- see the comment on that hidden input for why this
+  // can't just be the submit button's own name/value pair.
+  const inboxActionInput = document.getElementById('inbox-action-input');
+  document.querySelectorAll('#inbox-form [data-action-value]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      inboxActionInput.value = btn.dataset.actionValue;
+    });
+  });
+
   const all = document.getElementById('select-all');
   const checks = document.querySelectorAll('.row-check');
   const counter = document.getElementById('selected-count');
