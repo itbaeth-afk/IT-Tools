@@ -1119,15 +1119,26 @@ function Show-MainWindow {
         }
         $script:SelectedEmp = $emp
         if ($emp) {
+            # Always overwrite (clearing when the matched employee has no value on
+            # file) -- otherwise a stale value left over from this machine's
+            # previous owner (pre-filled from $script:Existing) or from switching
+            # the dropdown mid-session survives into the payload. That stray
+            # TelegramChatId/Email then matches a DIFFERENT employee row server-side
+            # (_resolve_employee matches telegram/email before name+department) and
+            # silently renames it, which looks like a duplicate employee appearing.
             if ($emp.department -and $cbDept.Items.Contains([string]$emp.department)) {
                 $cbDept.SelectedItem = [string]$emp.department
+            } else {
+                $cbDept.SelectedIndex = -1
             }
             if ($emp.branch -and $cbBranch.Items.Contains([string]$emp.branch)) {
                 $cbBranch.SelectedItem = [string]$emp.branch
+            } else {
+                $cbBranch.SelectedIndex = -1
             }
-            if ($emp.email)            { $tbEmail.Text    = [string]$emp.email }
-            if ($emp.phone)            { $tbPhone.Text    = [string]$emp.phone }
-            if ($emp.telegram_chat_id) { $tbTelegram.Text = [string]$emp.telegram_chat_id }
+            $tbEmail.Text    = if ($emp.email)            { [string]$emp.email }            else { '' }
+            $tbPhone.Text    = if ($emp.phone)            { [string]$emp.phone }            else { '' }
+            $tbTelegram.Text = if ($emp.telegram_chat_id) { [string]$emp.telegram_chat_id } else { '' }
         }
         Apply-EmployeeLock $emp
         Update-Preview

@@ -231,6 +231,25 @@ the 4 category labels).
   - Employee selected → enabled (if config valid)
   - Stock mode (cbStock checked) → enabled regardless of employee
   - Machine already has owner in backend (`$script:Existing.User` non-empty) → disabled + all fields locked, message shown
+- **Employee dropdown selection must always overwrite Email/Phone/Telegram
+  ID/Dept/Branch — clearing them when the newly-picked employee has no value
+  on file, not just skipping the assignment.** The `cbUser.Add_SelectedIndexChanged`
+  handler used to do `if ($emp.telegram_chat_id) { $tbTelegram.Text = ... }`
+  with no `else`, so switching from an employee/machine-owner that *had* a
+  Telegram ID to one that doesn't left the stale ID sitting in the textbox
+  (it can arrive from `$script:Existing` pre-filling the field with this
+  machine's *previous* owner's Telegram ID before the technician reselects).
+  On submit, that stray ID reaches `_resolve_employee()` in `legacy.py`,
+  which matches on `telegram_chat_id` **before** name — it finds the
+  unrelated old employee row and `backfill()` renames it to the newly typed
+  name, producing what looks like a duplicate employee (two rows, same
+  name, one with the phantom Telegram ID and asset count, one untouched).
+  Fixed by always setting `$tbEmail.Text` / `$tbPhone.Text` /
+  `$tbTelegram.Text` to the matched employee's value **or `''`** — never
+  leave the previous selection's text in place. Duplicate rows already
+  created by this bug must be cleaned up manually (transfer assets off the
+  bad row via the asset detail page's Transfer, then delete the row from
+  `/employees`) — the fix only prevents new ones.
 - `build.ps1` embeds `settings.ico` (repo root) as the exe icon if the
   file exists; uses hashtable splatting for `Invoke-PS2EXE` parameters.
 - `AppsScript.gs` is **not** embedded in the `.exe` — the here-string
@@ -580,6 +599,13 @@ all dropdowns will be empty.
   here-string parse failures at runtime (the code is unused anyway).
 - Don't replace `Invoke-HttpUtf8` with `Invoke-RestMethod` — PS 5.1
   `Invoke-RestMethod` decodes Thai UTF-8 as Latin-1, garbling all text.
+- Don't skip the `else { '' }` branch when auto-filling Email/Phone/Telegram
+  ID from the selected employee in `cbUser.Add_SelectedIndexChanged` — a
+  bare `if ($emp.field) { ... }` with no clearing branch leaves a stale
+  value in the textbox from the previous employee or from `$script:Existing`
+  (this machine's prior owner), which then gets submitted under the newly
+  selected employee's name and cross-matches the wrong Employee row
+  server-side (see "PowerShell quirks" above).
 - Don't run `docker compose restart app` after Python code changes on
   TrueNAS — the image is baked, use `up -d --build app` instead.
 - Don't shrink `assets.storage` or `assets.storage_capacity` below
