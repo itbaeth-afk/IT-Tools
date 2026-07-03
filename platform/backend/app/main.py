@@ -50,7 +50,7 @@ def _warranty_checker_loop() -> None:
     DONE tickets older than 3 years when auto_purge_enabled == "1".
     """
     from datetime import date
-    from .models import Asset, Notification, Ticket, TicketEvent, TicketStatus, User, WebNotificationKind
+    from .models import Asset, Notification, NotificationOutbox, Ticket, TicketEvent, TicketStatus, User, WebNotificationKind
     from .assignment import get_setting, web_notify
 
     log = logging.getLogger("uvicorn.error")
@@ -68,20 +68,31 @@ def _warranty_checker_loop() -> None:
                 ).delete(synchronize_session=False)
                 db.commit()
 
-                # Auto-purge DONE tickets older than 3 years (IATF 16949)
+                # Auto-purge DONE tickets older than 3 years (IATF 16949).
+                # Isolated in its own try/except -- a failure here must not
+                # poison the shared `db` session (an uncaught IntegrityError
+                # leaves the transaction aborted) and skip the warranty/AV
+                # expiry checks that run later in this same loop iteration.
                 if get_setting(db, "auto_purge_enabled", "0") == "1":
-                    cutoff = datetime(today.year - 3, today.month, today.day)
-                    old_ids = [
-                        row[0] for row in db.query(Ticket.id).filter(
-                            Ticket.created_at < cutoff,
-                            Ticket.status == TicketStatus.DONE,
-                        ).all()
-                    ]
-                    if old_ids:
-                        db.query(TicketEvent).filter(TicketEvent.ticket_id.in_(old_ids)).delete(synchronize_session=False)
-                        purged = db.query(Ticket).filter(Ticket.id.in_(old_ids)).delete(synchronize_session=False)
-                        db.commit()
-                        log.info("Auto-purge: deleted %d DONE tickets older than 3 years", purged)
+                    try:
+                        cutoff = datetime(today.year - 3, today.month, today.day)
+                        old_ids = [
+                            row[0] for row in db.query(Ticket.id).filter(
+                                Ticket.created_at < cutoff,
+                                Ticket.status == TicketStatus.DONE,
+                            ).all()
+                        ]
+                        if old_ids:
+                            # NotificationOutbox.ticket_id also FKs to tickets.id
+                            # with no cascade -- see /settings/data-purge fix.
+                            db.query(NotificationOutbox).filter(NotificationOutbox.ticket_id.in_(old_ids)).delete(synchronize_session=False)
+                            db.query(TicketEvent).filter(TicketEvent.ticket_id.in_(old_ids)).delete(synchronize_session=False)
+                            purged = db.query(Ticket).filter(Ticket.id.in_(old_ids)).delete(synchronize_session=False)
+                            db.commit()
+                            log.info("Auto-purge: deleted %d DONE tickets older than 3 years", purged)
+                    except Exception:
+                        db.rollback()
+                        log.exception("Auto-purge error")
 
                 admin_ids = [
                     row[0] for row in

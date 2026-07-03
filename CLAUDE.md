@@ -525,6 +525,18 @@ Lives as a tab inside `/settings?tab=purge`, not a standalone page.
   it would load every object into memory.
 - Only `status == DONE` tickets are eligible; open tickets are never deleted.
 - Auto-purge toggle stored in `assignment.get_setting(db, "auto_purge_enabled")`.
+- **The daily auto-purge is a second, independent implementation** —
+  `_warranty_checker_loop()` in `main.py` re-implements the same
+  `NotificationOutbox` → `TicketEvent` → `Ticket` delete sequence rather
+  than calling `data_purge_execute()`. Keep both in sync; a fix to one
+  (e.g. a missing child-table delete) must be mirrored in the other.
+  It's wrapped in its own `try/except` + `db.rollback()` on failure,
+  separate from the warranty/AV-expiry notification checks later in the
+  same loop iteration — those two run against the *same* `db` session
+  within one `with SessionLocal() as db:` block, and an uncaught
+  exception from the purge would leave that session's transaction
+  aborted, silently skipping the notification checks too. Don't merge
+  them back into one shared `try` block.
 
 ## Dashboard chart carousel
 
