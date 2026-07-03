@@ -2401,6 +2401,9 @@ async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
     action = (form.get("action") or "").strip()
     ids_raw = form.getlist("ids")
     ids = [int(x) for x in ids_raw if str(x).strip().isdigit()]
+    log = logging.getLogger("uvicorn.error")
+    log.warning("assets_inbox_action: raw form=%r parsed action=%r ids=%s",
+               dict(form), action, ids)
     if not ids:
         return flash("/assets/inbox", "ไม่ได้เลือกอุปกรณ์", "warning")
 
@@ -2412,7 +2415,6 @@ async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
                      "ต้องเลือกผู้ใช้ก่อนกด ‘อนุมัติ + ผูกกับผู้ใช้’", "warning")
 
     actor = request.session.get("user", "web")
-    log = logging.getLogger("uvicorn.error")
     n_done = 0
     n_skipped = 0
     for aid in ids:
@@ -2449,6 +2451,7 @@ async def assets_inbox_action(request: Request, db: Session = Depends(get_db)):
             a.employee_id = None
             a.status = AssetStatus.AVAILABLE
         else:
+            log.warning("assets_inbox_action: id %s unrecognized action=%r (ids=%s)", aid, action, ids)
             n_skipped += 1
             continue
         log_asset_changes(db, a, before, actor=actor)
