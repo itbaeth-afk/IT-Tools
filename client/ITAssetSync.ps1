@@ -827,7 +827,13 @@ function Show-MainWindow {
     $l.Size = New-Object System.Drawing.Size(140, 20)
     $form.Controls.Add($l)
     $cbUser = New-Object System.Windows.Forms.ComboBox
-    $cbUser.DropDownStyle = 'DropDownList'
+    # 'DropDown' (not 'DropDownList') so the tech can type to filter -- the
+    # employee list can run long. AutoComplete narrows Items as they type;
+    # ListItems source means it always matches whatever Update-FormState
+    # just populated, no separate custom-source list to keep in sync.
+    $cbUser.DropDownStyle = 'DropDown'
+    $cbUser.AutoCompleteMode = [System.Windows.Forms.AutoCompleteMode]::SuggestAppend
+    $cbUser.AutoCompleteSource = [System.Windows.Forms.AutoCompleteSource]::ListItems
     $cbUser.Location = New-Object System.Drawing.Point($inputX, $script:y)
     $cbUser.Size = New-Object System.Drawing.Size($inputW, 22)
     $form.Controls.Add($cbUser)
@@ -1105,8 +1111,15 @@ function Show-MainWindow {
         $tbPreview.Lines = $lines.ToArray()
     }
 
-    # When user picks an employee from the dropdown, auto-fill all their fields.
-    $cbUser.Add_SelectedIndexChanged({
+    # Match $cbUser's current text against the known employee list and
+    # auto-fill/lock fields accordingly. Called from both SelectedIndexChanged
+    # (dropdown click/keyboard pick) and Leave (tech typed the full name via
+    # the AutoComplete filter and tabbed/clicked away without formally
+    # invoking the dropdown) -- DropDown-style combos only fire
+    # SelectedIndexChanged for the former, so relying on it alone would leave
+    # $script:SelectedEmp (and therefore Apply-EmployeeLock / the submit-button
+    # gate) stale for the very common "type the name, hit Tab" flow.
+    function Sync-SelectedEmployee {
         $selectedName = $cbUser.Text
         if (-not $selectedName -or -not $script:Options) {
             $script:SelectedEmp = $null
@@ -1142,7 +1155,9 @@ function Show-MainWindow {
         }
         Apply-EmployeeLock $emp
         Update-Preview
-    })
+    }
+    $cbUser.Add_SelectedIndexChanged({ Sync-SelectedEmployee })
+    $cbUser.Add_Leave({ Sync-SelectedEmployee })
 
     # Wire preview updates to every input that contributes to the payload.
     $cbUser.Add_TextChanged({ Update-Preview })
@@ -1311,7 +1326,11 @@ function Show-MainWindow {
         }
         $stockMode = $cbStock.Checked
         if (-not $stockMode) {
-            if (-not $cbUser.SelectedItem) {
+            # $script:SelectedEmp (not $cbUser.SelectedItem) -- with the combo now
+            # a typable 'DropDown', SelectedItem only reflects an explicit
+            # dropdown pick, not "typed the exact name and tabbed away", which
+            # Sync-SelectedEmployee already resolves into $script:SelectedEmp.
+            if (-not $script:SelectedEmp) {
                 [System.Windows.Forms.MessageBox]::Show('กรุณาเลือกชื่อเจ้าของเครื่องจากรายการ (หรือติ๊ก "เก็บเป็นสต็อก")', 'ตรวจสอบข้อมูล', 'OK', 'Warning') | Out-Null; return
             }
             if (-not $cbDept.SelectedItem) {

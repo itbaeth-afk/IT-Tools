@@ -56,7 +56,7 @@ docker compose up -d --build app          # rebuild image + restart (required af
 | `platform/backend/app/telegram_bot.py` | Long-polling worker, `/start /new /status …`, outbox dispatcher |
 | `platform/backend/app/runtime_config.py` | DB-backed runtime settings (bot token, SMTP, app URL) |
 | `platform/backend/app/templates/` | Jinja templates — one `base.html` + per-feature pages |
-| `client/ITAssetSync.ps1` | Collector — Windows Forms WMI/CIM, posts to `/exec`. Employee dropdown (`DropDownList`) backed by `getOptions.employees`; selecting a name auto-fills and locks dept/branch/email/phone/Telegram for non-empty fields; empty fields remain editable. Submit button disabled until employee is selected (or stock mode). If `getAsset` returns an asset that already has an owner, the **entire form is locked** and submit is disabled — user must ask admin to free the machine via web dashboard. No add/remove buttons for dept/branch — managed via web dashboard only. |
+| `client/ITAssetSync.ps1` | Collector — Windows Forms WMI/CIM, posts to `/exec`. Employee dropdown (`DropDown` style + `AutoCompleteMode=SuggestAppend`/`AutoCompleteSource=ListItems`, so typing filters the list) backed by `getOptions.employees`; selecting/typing a name auto-fills and locks dept/branch/email/phone/Telegram for non-empty fields; empty fields remain editable. Submit button disabled until employee is selected (or stock mode) — gated on `$script:SelectedEmp`, not `$cbUser.SelectedItem` (the latter only reflects an explicit dropdown pick, not "typed the exact name and tabbed away"). If `getAsset` returns an asset that already has an owner, the **entire form is locked** and submit is disabled — user must ask admin to free the machine via web dashboard. No add/remove buttons for dept/branch — managed via web dashboard only. |
 | `client/build.ps1` | ps2exe wrapper. Bakes `config.json` + `settings.ico` into the binary as base64 |
 | `client/output/ITAssetSync.exe` | Built collector binary (gitignored) |
 | `server/AppsScript.gs` | Legacy Apps Script source (reference only, NOT embedded in .exe) |
@@ -297,6 +297,20 @@ the 4 category labels).
   created by this bug must be cleaned up manually (transfer assets off the
   bad row via the asset detail page's Transfer, then delete the row from
   `/employees`) — the fix only prevents new ones.
+- **The employee combo (`cbUser`) is `DropDownStyle = 'DropDown'`, not
+  `'DropDownList'`** — lets the tech type to filter a long employee list
+  (`AutoCompleteMode = SuggestAppend` / `AutoCompleteSource = ListItems`).
+  Because of that, the match-and-autofill logic (`Sync-SelectedEmployee`)
+  is wired to **both** `Add_SelectedIndexChanged` *and* `Add_Leave`, not
+  just the former — a `DropDown`-style combo only fires
+  `SelectedIndexChanged` when an item is picked via the open dropdown
+  (click or keyboard); typing the exact name from the AutoComplete
+  suggestion and tabbing away never sets `SelectedIndex`, so relying on
+  `SelectedIndexChanged` alone would leave `$script:SelectedEmp` (and the
+  submit-button gate) stale for that flow. For the same reason, the
+  submit-button validation checks `$script:SelectedEmp`, **not**
+  `$cbUser.SelectedItem` — the latter is `$null` after a typed-then-tabbed
+  selection even though a valid employee is in fact selected.
 - `build.ps1` embeds `settings.ico` (repo root) as the exe icon if the
   file exists; uses hashtable splatting for `Invoke-PS2EXE` parameters.
 - `AppsScript.gs` is **not** embedded in the `.exe` — the here-string

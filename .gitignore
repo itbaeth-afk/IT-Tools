@@ -36,6 +36,9 @@ desktop.ini
 client/ITAssetSync.exe
 client/build/
 client/output/
+# Scratch copy build.ps1 writes with config.json's token baked in as base64;
+# normally self-deletes, but a locked-file cleanup failure can leave it behind.
+client/_ITAssetSync.build.ps1
 
 # --- Temp diagnostic dumps ---------------------------------------------------
 docs/_*.txt
