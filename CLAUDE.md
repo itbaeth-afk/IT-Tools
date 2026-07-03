@@ -311,6 +311,19 @@ the 4 category labels).
   `try/catch [System.Net.WebException]` and read `$_.Exception.Response`
   stream to extract the actual error body before re-throwing. Without this,
   callers only see "500 Internal Server Error" with no context.
+- **`cbNoExpiry` ("ไม่มีวันหมดอายุ") checkbox next to `$dtExpire`** — for AV
+  that ships free/unlimited with Windows (Defender), which has no real
+  expiry date. Checking it disables `$dtExpire` and sends `AVExpireDate=''`
+  instead of a formatted date; `legacy._submit()` already treated an empty
+  string as "clear the field" (`if val == "": val = None`) before this was
+  added, so no backend change was needed. Pre-checks itself on load when
+  `$script:Existing.AVExpireDate` is present but empty (server's `_fmt()`
+  renders a NULL `antivirus_expiry` as `""`, not a missing key) — without
+  this, re-running the collector on a machine whose web-edited record was
+  deliberately set to "no expiry" would silently reintroduce a fake
+  +1-year default and overwrite that. Mirrors `$dtExpire.Enabled` in every
+  lock/unlock branch (existing-owner lock, stock-mode toggle) so the
+  checkbox can't be toggled somewhere the date picker itself is locked.
 - **Submit button enable/disable rules** (managed by `Apply-EmployeeLock` +
   the existing-owner check in `Update-FormState`):
   - No employee selected → disabled

@@ -982,6 +982,27 @@ function Show-MainWindow {
         $dtExpire.Value = (Get-Date).AddYears(1)
     }
     $form.Controls.Add($dtExpire)
+    # "No expiry" checkbox -- for AV that ships free/unlimited with Windows
+    # (Defender). Unticked by default for a fresh entry (most paid AV really
+    # does expire); pre-ticked + date picker disabled when reloading a
+    # machine whose record was explicitly saved with no AVExpireDate (an
+    # empty string, not a missing field -- server's _fmt() renders a NULL
+    # antivirus_expiry as "" rather than omitting the key) so a re-run of
+    # the collector doesn't silently reintroduce a fake +1-year expiry and
+    # blow away that "no expiry" state.
+    $cbNoExpiry = New-Object System.Windows.Forms.CheckBox
+    $cbNoExpiry.Text = 'ไม่มีวันหมดอายุ (เช่น Windows Defender)'
+    $cbNoExpiry.Location = New-Object System.Drawing.Point(($inputX + 180), ($script:y + 3))
+    $cbNoExpiry.Size = New-Object System.Drawing.Size(260, 20)
+    $cbNoExpiry.Checked = [bool]($script:Existing -and
+        $script:Existing.PSObject.Properties['AVExpireDate'] -and
+        -not $script:Existing.AVExpireDate)
+    $dtExpire.Enabled = -not $cbNoExpiry.Checked
+    $cbNoExpiry.Add_CheckedChanged({
+        $dtExpire.Enabled = -not $cbNoExpiry.Checked
+        Update-Preview
+    })
+    $form.Controls.Add($cbNoExpiry)
     $script:y += $rowH + 12
 
     # Status label (shown when not configured)
@@ -1103,9 +1124,10 @@ function Show-MainWindow {
             $em = $tbEmail.Text.Trim(); if (-not $em) { $em = '—' }
             $tg = $tbTelegram.Text.Trim(); if (-not $tg) { $tg = '—' }
             $av = if ($cbAV.SelectedItem) { [string]$cbAV.SelectedItem } else { '—' }
+            $avExpiryText = if ($cbNoExpiry.Checked) { 'ไม่มีวันหมดอายุ' } else { $dtExpire.Value.ToString('dd/MM/yyyy') }
             $lines.Add("User: $u   |   Dept: $d   |   Branch: $br")
             $lines.Add("Email: $em   |   Telegram: $tg")
-            $lines.Add("AV: $av  หมดอายุ $($dtExpire.Value.ToString('dd/MM/yyyy'))")
+            $lines.Add("AV: $av  หมดอายุ $avExpiryText")
         }
         $lines.Add("PC: $($SysInfo.PCName)   |   S/N: $($SysInfo.SerialNumber)")
         $tbPreview.Lines = $lines.ToArray()
@@ -1244,6 +1266,7 @@ function Show-MainWindow {
             $btnAddAV.Enabled    = $false
             $btnRemAV.Enabled    = $false
             $dtExpire.Enabled    = $false
+            $cbNoExpiry.Enabled  = $false
             $cbStock.Enabled     = $false
             $btnSubmit.Enabled   = $false
             $lblStatus.Text      = "เครื่องนี้ลงทะเบียนไว้กับ: $($script:Existing.User) — ติดต่อแอดมินเพื่อแก้ไข"
@@ -1316,7 +1339,8 @@ function Show-MainWindow {
         $cbAV.Enabled     = $userMode
         $btnAddAV.Enabled = $serverReady
         $btnRemAV.Enabled = $serverReady
-        $dtExpire.Enabled = $userMode
+        $cbNoExpiry.Enabled = $userMode
+        $dtExpire.Enabled = $userMode -and (-not $cbNoExpiry.Checked)
     })
 
     $btnSubmit.Add_Click({
@@ -1375,7 +1399,7 @@ function Show-MainWindow {
                 # known employee; both empty = create new row.
                 $payload['TelegramChatId'] = $tbTelegram.Text.Trim()
                 $payload['Antivirus']      = [string]$cbAV.SelectedItem
-                $payload['AVExpireDate']   = $dtExpire.Value.ToString('yyyy-MM-dd')
+                $payload['AVExpireDate']   = if ($cbNoExpiry.Checked) { '' } else { $dtExpire.Value.ToString('yyyy-MM-dd') }
             }
             $r = Invoke-WebApp -Method POST -Action 'submit' -Body @{ data = $payload }
             if ($r.ok) {
