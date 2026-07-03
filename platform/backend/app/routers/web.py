@@ -3073,10 +3073,18 @@ def employees_delete(eid: int, db: Session = Depends(get_db)):
     emp = db.get(Employee, eid)
     if not emp:
         return flash(_EMP_FLASH_URL, "ไม่พบพนักงาน", "danger")
-    # Soft delete when the employee still owns devices -- keep history intact.
-    if emp.assets:
+    # Soft delete when the employee still owns devices or has ticket history --
+    # a hard delete would otherwise 500 on the tickets.employee_id FK, since
+    # Ticket rows (the "who reported it" field) aren't cascaded.
+    has_tickets = db.query(Ticket.id).filter(Ticket.employee_id == eid).first() is not None
+    if emp.assets or has_tickets:
         emp.is_active = False
-        msg = f"ปิดบัญชี '{emp.name}' (ยังครอบครอง {len(emp.assets)} เครื่อง — ปลดออกก่อนถึงจะลบจริง)"
+        reasons = []
+        if emp.assets:
+            reasons.append(f"ยังครอบครอง {len(emp.assets)} เครื่อง")
+        if has_tickets:
+            reasons.append("มีประวัติใบแจ้งซ่อม")
+        msg = f"ปิดบัญชี '{emp.name}' ({' และ '.join(reasons)} — ลบไม่ได้เพื่อรักษาประวัติ)"
     else:
         db.delete(emp)
         msg = f"ลบ '{emp.name}' แล้ว"
