@@ -2127,6 +2127,41 @@ function Show-RestartPrompt {
 }
 
 # === Entry point ============================================================
+# Diagnostic mode: set ITASSET_DIAG_MODE=1 before launching (works on the
+# compiled .exe too, unlike ITASSET_LIBRARY_MODE which only helps for a raw
+# .ps1) to see exactly what Get-ExeDirectory/Get-SessionPath resolve to on
+# THIS machine, without going through the normal login flow. The exe is
+# built with -NoConsole so Write-Host never shows -- a MessageBox is the
+# only way to surface this from the compiled binary. Never prints the
+# actual token value.
+if ($env:ITASSET_DIAG_MODE -eq '1') {
+    $exeDir = Get-ExeDirectory
+    $sessionPath = Get-SessionPath
+    $onUsb = $sessionPath.StartsWith($exeDir, [StringComparison]::OrdinalIgnoreCase)
+    $lines = @(
+        "PSCommandPath        : $PSCommandPath"
+        "MainModule.FileName  : $([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)"
+        "Get-ExeDirectory ->  : $exeDir"
+        "Get-SessionPath  ->  : $sessionPath"
+        "Path is next to exe (not %LOCALAPPDATA% fallback) : $onUsb"
+        ""
+    )
+    if (Test-Path $sessionPath) {
+        try {
+            $raw = Get-Content $sessionPath -Raw | ConvertFrom-Json
+            $lines += "session.json exists. has token: $([bool]$raw.token), expires_at: $($raw.expires_at), user: $($raw.user.username)"
+        } catch {
+            $lines += "session.json exists but failed to parse: $($_.Exception.Message)"
+        }
+    } else {
+        $lines += "session.json does NOT exist at that path."
+    }
+    $readResult = Read-Session
+    $lines += "Read-Session -> $(if ($readResult) { 'valid session (would skip login)' } else { 'null (would force login prompt)' })"
+    [System.Windows.Forms.MessageBox]::Show(($lines -join "`r`n"), 'Session cache diagnostic', 'OK', 'Information') | Out-Null
+    exit 0
+}
+
 # When $env:ITASSET_LIBRARY_MODE is set, skip the GUI launch so other scripts
 # can dot-source this file and call functions like Get-SystemInfo headlessly.
 if (-not $env:ITASSET_LIBRARY_MODE) {
