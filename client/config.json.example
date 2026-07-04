@@ -1,0 +1,7 @@
+{
+  "webAppUrl": "https://PASTE_YOUR_DEPLOYMENT_ID.example.com/exec",
+  "token": "CHANGE_ME_TO_A_LONG_RANDOM_STRING_AT_LEAST_32_CHARS",
+  "defaultEmailDomain": "yourcompany.com",
+  "serverPublicKeyModulus": "",
+  "serverPublicKeyExponent": ""
+}

@@ -17,6 +17,11 @@ platform/data/
 .env
 .env.local
 *.local.env
+# Real API_TOKEN + webAppUrl for the collector build -- was tracked in git
+# history before this line was added (rotate API_TOKEN if that's a concern;
+# this only stops FUTURE commits, it doesn't purge old history). Copy
+# client/config.json.example to client/config.json and fill in real values.
+client/config.json
 
 # --- Editor / IDE ------------------------------------------------------------
 .vscode/

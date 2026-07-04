@@ -129,6 +129,14 @@ itself.
   network failure — someone probing a fake server against a real `.exe`
   gets no signal telling them which check actually failed. Don't add a
   distinct "signature invalid" message anywhere in this path.
+- **Skipped entirely for `127.0.0.1`/`localhost` URLs.**
+  `Test-ServerAuthentic` checks the URL before calling
+  `Test-ServerSignature` — same dev-build exception `build.ps1` already
+  uses for the placeholder-token check. Without this, ordinary local
+  backend development (a bare `uvicorn` run with no signing key
+  configured) would refuse to let the collector past the connection check
+  at all, since a local dev server has no `SERVER_SIGNING_PRIVATE_KEY_B64`
+  by default.
 - **Deliberately unauthenticated endpoint.** Signing an attacker-chosen
   nonce with a private key leaks nothing about that key — that's the
   security property RSA signatures are built on — so `/api/auth/verify-server`
@@ -1065,8 +1073,9 @@ chat_id, text)`. State across messages goes in `_chat_state[chat_id]`.
 **Add a web notification**: `web_notify(db, user_id, kind, title=…,
 body=…, link=…)`. Kinds live in `WebNotificationKind.ALL`.
 
-**Build collector .exe**: edit `client/config.json` with the correct
-`webAppUrl` and `token`, then run from the repo root:
+**Build collector .exe**: copy `client/config.json.example` to
+`client/config.json` (gitignored — holds the real token, never commit it)
+and fill in the real `webAppUrl` and `token`, then run from the repo root:
 ```powershell
 powershell -ExecutionPolicy Bypass -File client\build.ps1
 # output: client\output\ITAssetSync.exe
@@ -1075,6 +1084,16 @@ powershell -ExecutionPolicy Bypass -File client\build.ps1
 icon. The `API_TOKEN` in `.env` must match `config.json → token` or
 `getOptions` will return `{"ok": false, "error": "Unauthorized"}` and
 all dropdowns will be empty.
+
+**Also fill in `serverPublicKeyModulus`/`serverPublicKeyExponent`** (see
+"Server-authenticity signing") **before building for real use** — left
+empty (as in the `.example` template), `Test-ServerSignature` always
+returns false, so the built `.exe` will refuse to connect to any
+non-local server, including your own legitimate one.
+`Test-ServerAuthentic` skips the signature check entirely for
+`127.0.0.1`/`localhost` URLs (same dev-build exception `build.ps1` already
+uses for the placeholder-token check), so day-to-day local backend
+development is unaffected either way.
 
 ## Things to NOT do
 

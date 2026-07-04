@@ -192,10 +192,17 @@ function Test-ServerSignature {
 # same generic reason as a network failure -- never a distinct "signature
 # invalid" message -- so someone probing a fake server against this gets no
 # signal telling them which check actually failed.
+#
+# Skips the signature check entirely for localhost/127.0.0.1 -- same
+# dev-build exception build.ps1 already uses for the placeholder-token
+# check. Without this, everyday local backend development (a bare
+# `uvicorn` run with no signing key configured) would refuse to let the
+# collector past the connection check at all.
 function Test-ServerAuthentic {
     param([string]$Url)
     $reach = Test-ServerReachable -Url $Url
     if (-not $reach.ok) { return $reach }
+    if ($Url -match '(127\.0\.0\.1|localhost)') { return $reach }
     if (-not (Test-ServerSignature -Url $Url)) {
         return @{ ok = $false; status = 0; reason = 'ไม่สามารถเชื่อมต่อได้ กรุณาตรวจสอบ URL' }
     }
