@@ -329,10 +329,32 @@ function Get-SystemInfo {
 
 # === Phase B: Bearer token cache + login ====================================
 function Get-ExeDirectory {
-    # The running exe's own folder. $PSCommandPath is only set when running
-    # as a .ps1 (dev) -- a ps2exe-compiled .exe has no script path, so fall
-    # back to the current process's actual file location (same technique
-    # Restart-Elevated uses to find itself for the UAC re-launch).
+    # Prefer actively scanning removable drives for this exe's own filename
+    # over trusting what the OS reports about the running process.
+    # MainModule.FileName / $PSCommandPath can be wrong on some machines --
+    # certain endpoint security agents sandbox/observe unsigned exes on
+    # first run and report a redirected path for the process, not the real
+    # USB location. That silently broke "follow the USB across machines":
+    # each such machine ended up caching its own local session instead of
+    # sharing the one on the stick. Scanning drives directly is a plain
+    # filesystem enumeration, not process introspection, so it isn't
+    # affected by that redirection.
+    $exeName = if ($PSCommandPath -and (Test-Path $PSCommandPath)) {
+        Split-Path -Leaf $PSCommandPath
+    } else {
+        Split-Path -Leaf ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)
+    }
+    try {
+        foreach ($drive in [System.IO.DriveInfo]::GetDrives()) {
+            if ($drive.DriveType -ne [System.IO.DriveType]::Removable -or -not $drive.IsReady) { continue }
+            $candidate = Join-Path $drive.RootDirectory.FullName $exeName
+            if (Test-Path $candidate) { return $drive.RootDirectory.FullName.TrimEnd('\') }
+        }
+    } catch {}
+    # Not found on removable media (e.g. dev testing from a local folder, or
+    # the exe was copied off the USB onto the machine's own disk) -- fall
+    # back to wherever the OS says the process is running from, same
+    # technique Restart-Elevated uses to find itself for the UAC re-launch.
     if ($PSCommandPath -and (Test-Path $PSCommandPath)) {
         return (Split-Path -Parent $PSCommandPath)
     }
