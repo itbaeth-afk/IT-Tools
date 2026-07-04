@@ -1,5 +1,7 @@
 {
   "webAppUrl": "http://192.168.0.177:47821/exec",
   "token": "BD6rjqhdVqlXRVtHExaDWWgLcoS30bd81_5rPmyXVzoad-OUVE8aKH9uB59HeMT_OjrsXxv6zUG6xCKiprqk3A",
-  "defaultEmailDomain": "bitsoft.app"
+  "defaultEmailDomain": "bitsoft.app",
+  "serverPublicKeyModulus": "61uliSzPl9voFDRKbPKfVC1RsN1dOmS6JIClb+hmxlp/JEcOK14Mt2ITUlRpv1eYAwdxdknRQ5h+Kde62NyqjpvFi9K601oXHAb0eNVhVRm5Uve1lVldafxj+UzJLgZeo39JIxIp78cZ0sZwaAmn+6ld/d8hFpQiGBTMANc7Y//LvXc6otdpYvExhoMf/vx+jHoXAxW/X+TQWDEbEZWAOBZhotk/BcTK68Fm/JTUpNB4n8BRV+qKz8v6sdKR58xYl3xa4NrggSTNbjgRshAVFiovgmtGIvtG5Uhi6Arjm1telFa8493hw4KlmVz9ImvO6MIaf53Rj0AecyHxKrr+qw==",
+  "serverPublicKeyExponent": "AQAB"
 }
