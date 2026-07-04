@@ -3021,8 +3021,16 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         "app_name_value": runtime_config.app_name(db),
     }
 
-    # Purge tab data (supervisor only)
+    # Purge tab data (supervisor only). Bootstrap renders every tab-pane's
+    # markup into the DOM regardless of which tab is active (just hidden via
+    # CSS), so anything the purge-tab template references unguarded --
+    # `full_reset_preview.employee_count` has no `if`/`or` fallback around
+    # it -- must be in context on *every* tab, not just when active_tab ==
+    # "purge", or it 500s on Jinja's UndefinedError the moment a supervisor
+    # opens /settings on any other tab (the default landing tab included).
     purge_ctx: dict = {}
+    if session_role == "supervisor":
+        purge_ctx["full_reset_preview"] = _full_reset_preview(db)
     if active_tab == "purge" and session_role == "supervisor":
         today_d = date.today()
         purge_iatf_cutoff = date(today_d.year - 3, today_d.month, today_d.day)
@@ -3038,15 +3046,14 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
             preview_data = _purge_preview(db, cutoff)
         else:
             preview_data = None
-        purge_ctx = {
+        purge_ctx.update({
             "purge_mode": purge_mode,
             "purge_before": purge_before,
             "purge_cats": purge_cats,
             "purge_iatf_cutoff": purge_iatf_cutoff,
             "purge_preview": preview_data,
             "auto_purge_enabled": auto_purge_enabled,
-            "full_reset_preview": _full_reset_preview(db),
-        }
+        })
 
     return dict(
         assignment_mode=mode,
