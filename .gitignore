@@ -42,3 +42,8 @@ client/_ITAssetSync.build.ps1
 
 # --- Temp diagnostic dumps ---------------------------------------------------
 docs/_*.txt
+
+# --- Collector session cache (real Bearer token when run from source) -------
+# Get-SessionPath writes this next to whatever exe/script is running, so
+# dev runs of client/ITAssetSync.ps1 create it right here in the repo.
+client/ITAssetSync-data/

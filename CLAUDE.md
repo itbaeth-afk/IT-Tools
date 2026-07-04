@@ -59,6 +59,8 @@ docker compose up -d --build app          # rebuild image + restart (required af
 | `client/ITAssetSync.ps1` | Collector — Windows Forms WMI/CIM, posts to `/exec`. Employee dropdown (`DropDown` style + `AutoCompleteMode=SuggestAppend`/`AutoCompleteSource=ListItems`, so typing filters the list) backed by `getOptions.employees`; selecting/typing a name auto-fills and locks dept/branch/email/phone/Telegram for non-empty fields; empty fields remain editable. Submit button disabled until employee is selected (or stock mode) — gated on `$script:SelectedEmp`, not `$cbUser.SelectedItem` (the latter only reflects an explicit dropdown pick, not "typed the exact name and tabbed away"). If `getAsset` returns an asset that already has an owner, the **entire form is locked** and submit is disabled — user must ask admin to free the machine via web dashboard. No add/remove buttons for dept/branch — managed via web dashboard only. |
 | `client/build.ps1` | ps2exe wrapper. Bakes `config.json` + `settings.ico` into the binary as base64 |
 | `client/output/ITAssetSync.exe` | Built collector binary (gitignored) |
+| `client/test-syssettings.ps1` | Read-only headless smoke test for the "Windows Config" dialog's `Get-*` helpers (see "Windows Config dialog") — never calls a `Set-*` |
+| `client/launch-admin.cmd` | Double-click launcher that relaunches `ITAssetSync.ps1` elevated (UAC prompt) for testing admin-only Windows Config items without building the `.exe` |
 | `server/AppsScript.gs` | Legacy Apps Script source (reference only, NOT embedded in .exe) |
 
 ## Authentication model
@@ -70,8 +72,17 @@ Two paths, both supported:
    Bearer cache exists. Plan to retire once every `.exe` in the field
    has been rebuilt with login support.
 2. **Phase B (current):** `Authorization: Bearer <jwt>`. User logs in
-   via `/api/auth/login` (username + password → token + expiry).
-   Token cached at `%LOCALAPPDATA%\ITAssetSync\session.json`.
+   via `/api/auth/login` (username + password → token + expiry, 90-day
+   `TOKEN_LIFETIME` in `auth_api.py`). Token cached in a folder next to
+   the running exe/script (`Get-SessionPath` in `ITAssetSync.ps1` —
+   `ITAssetSync-data\session.json`), **not** `%LOCALAPPDATA%`, so a
+   logged-in session follows the USB stick the collector ships on from
+   machine to machine instead of asking to log in again on every new PC.
+   Falls back to `%LOCALAPPDATA%\ITAssetSync\session.json` only if the
+   exe's own folder isn't writable (e.g. a write-protected USB). Accepted
+   tradeoff, confirmed with the client: a lost/borrowed USB carries a live
+   session for up to 90 days until someone explicitly logs out or the
+   token is revoked — this was a deliberate choice, not an oversight.
 
 The `/exec` endpoint checks Bearer first, then falls back to `?token=`.
 
@@ -278,6 +289,14 @@ the 4 category labels).
 
 - Source file is **UTF-8 with BOM** — required for PS 5.1 to read the
   Thai strings correctly (cp874 mojibake otherwise).
+- **`$PSCommandPath` is empty for a ps2exe-compiled `.exe`** — it's only
+  set when running the raw `.ps1`. Anything that needs "where am I running
+  from" (`Restart-Elevated`'s UAC re-launch, `Get-ExeDirectory`'s
+  session-cache folder) must check `$PSCommandPath` first for the dev/.ps1
+  case, then fall back to
+  `[System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName`
+  for the compiled-exe case. Don't rely on `$PSCommandPath` alone or it'll
+  work in dev testing and silently break in the shipped `.exe`.
 - `pwsh` is not always present. Use `powershell.exe` for build scripts.
 - `Get-PackageProvider -Name NuGet` needs `Install-PackageProvider
   -Scope CurrentUser` first on fresh machines (admin not required).
@@ -389,6 +408,62 @@ the 4 category labels).
   login dialog — including the "เปลี่ยน URL" link for URL changes) then
   reopens the main window. Closing via "ปิด" leaves `LogoutRequested =
   $false` and exits the loop normally.
+
+## Windows Config dialog (`Show-SystemSettingsDialog`, collector)
+
+The "ตั้งค่า Windows" button on the main collector window opens a secondary
+admin-tools form — unrelated to asset submission, just a curated set of
+Windows settings IT commonly wants to push from one tool while already on
+site at a machine. Lives entirely in `ITAssetSync.ps1` alongside the
+asset-sync form; `client/test-syssettings.ps1` is a **read-only** headless
+harness (never calls any `Set-*`) for sanity-checking the `Get-*` side
+without opening the GUI — reuse that pattern for any new item's `Get-*`
+helper rather than adding a new ad-hoc test script.
+
+- Every item follows the same shape: a `Get-*` (no admin needed) that reads
+  the current value into a master `CheckBox`'s label, paired child controls
+  (radio/combo/textbox) that stay `Enabled = $false` until the checkbox is
+  ticked, and a `Set-*` applied only from the single shared "ตกลง (Apply)"
+  button — **not** one Apply button per item. Ticking several items and
+  clicking Apply once already applies all of them in one pass and shows one
+  combined "ทำสำเร็จ:" / "ผิดพลาด:" summary — don't add a "do this one now"
+  per-section button, the whole point of this design is one batch.
+- Items needing `HKLM`/system policy access (1 Rename, 2 Delivery
+  Optimization, 3 System Locale, 6 Time Zone, 7 account password) get
+  `if (-not $elevated) { $cbN.Enabled = $false; $cbN.Text += '  [ต้อง Admin]' }`.
+  Item 5 (input hotkey) writes `HKCU` only and is deliberately **not**
+  gated — no admin needed for a per-user setting. Item 4 (display language)
+  is split: the "Add + install language pack" radio needs admin
+  (`$rbDispAdd.Enabled = ($en -and $elevated)`), but "set already-installed
+  language as display" doesn't.
+- **The top warning banner's item list must be kept in sync with every
+  `if (-not $elevated)` gate below it** — found via audit that item 6 (Time
+  Zone) was already being disabled when not elevated but the banner text
+  never mentioned it, silently telling non-admin users only 1/2/3/4 were
+  locked. Fixed alongside adding item 7 (both are elevation-gated, both are
+  now listed). Any new admin-only item needs the same banner update, or a
+  non-admin user will tick a checkbox that's actually still disabled and
+  get no explanation why.
+- If any *applied* item needs a restart (currently: Rename, System Locale —
+  tracked via the shared `$needsRestart` flag inside the Apply handler),
+  `Show-RestartPrompt` pops up afterward with an explicit choice: "ตกลง
+  (รีสตาร์ทใน 10 วิ)" (`shutdown.exe /r /t 10`) or "ยกเลิก" (close, restart
+  manually later) — auto-closes with **no** restart after a 10-second
+  countdown if the user doesn't pick either. Don't restart unprompted just
+  because a change needs one.
+- **Item 7 (`ตั้งรหัสผ่านบัญชี Windows`)** sets a **local** Windows account's
+  password via `Set-LocalUser` (the built-in `LocalAccounts` module — same
+  "native cmdlet over shelling out" style as every other `Set-*` here).
+  Deliberately targets a **picker of every local account on the machine**
+  (`Get-LocalAccountsList`, disabled ones shown with a "(ปิดใช้งาน)" suffix
+  in the combo, not filtered out) rather than always defaulting to
+  `$env:USERNAME` — an IT tech visiting a machine with multiple local
+  accounts (or the one they need is currently disabled) must be able to
+  target the right one, not just whoever happens to be logged in. The
+  optional "บังคับให้เปลี่ยนรหัสผ่านตอน login ครั้งถัดไป" checkbox is a separate
+  ADSI `PasswordExpired` flag set in `Set-LocalAccountPassword` — there is
+  no such parameter on `Set-LocalUser` itself, so don't try to fold it into
+  that one call.
 
 ## IATF 16949 repair-ticket fields
 
@@ -565,6 +640,18 @@ rather than re-guessing the character ranges. `consumables_export()` in
 `web.py` uses the same helper for the same reason; any new xlsx-writing
 route must too.
 
+**`/employees/export.xlsx`** (`employees_export()`) fills in the gap that
+used to exist here — `/employees` had an import + template download but no
+export. Columns: `No. | Name | Department | Branch | Email | Phone |
+Telegram ID | Active | Asset Count | Asset Device Codes`. The last two
+columns are built from one grouped query (`Asset.employee_id,
+Asset.device_code` where `employee_id IS NOT NULL`) rather than N+1
+per-employee lookups, so opening the file answers "who owns what" (or "who
+owns nothing") without cross-referencing the assets export separately —
+same intent as `/assets/export.xlsx`'s blank "Assigned User" column
+already showing which assets are unassigned. Uses `_xlsx_safe()` same as
+the other two exports.
+
 ## Telegram bot (`/new` flow)
 
 Key state machine in `telegram_bot.py`:
@@ -684,6 +771,76 @@ Lives as a tab inside `/settings?tab=purge`, not a standalone page.
   exception from the purge would leave that session's transaction
   aborted, silently skipping the notification checks too. Don't merge
   them back into one shared `try` block.
+
+## Database backup (`/settings/backup-database`)
+
+Supervisor-only, same tab as data purge (`/settings?tab=purge`) but at the
+top of the page as the "do this first" action — it's read-only, not
+destructive.
+
+- Streams a real `pg_dump` (plain SQL, `--no-owner --no-privileges`, gzip'd)
+  of the whole database — every table, relationship, and runtime setting —
+  as `itasset-backup-<timestamp>.sql.gz`. This is the safe/complete option
+  for disaster recovery or moving to a new machine; the per-page Excel
+  exports (assets/employees/consumables) only ever cover their own table
+  and are for quick day-to-day record-keeping, not a real backup.
+- Restores via `gunzip -c file.sql.gz | docker compose exec -T db psql -U itasset -d itasset`
+  on the new machine.
+- **Requires `postgresql-client-16` in the app image** (added to
+  `platform/backend/Dockerfile` via the official PGDG apt repo, since
+  Debian bookworm's own repo only ships client v15). `pg_dump` refuses to
+  dump a server *newer* than itself, and the compose `db` service runs
+  `postgres:16-alpine` — if that image tag is ever bumped to a new major
+  version, bump `postgresql-client-16` in the Dockerfile to match, or
+  backups will start failing outright on the next rebuild.
+- Only works when `DATABASE_URL` is a `postgresql` URL — local dev's
+  SQLite default flashes "รองรับเฉพาะฐานข้อมูล PostgreSQL เท่านั้น" instead of
+  attempting a dump. There is nothing to fix here; SQLite dev DBs are
+  disposable by design.
+- `subprocess.CalledProcessError` / `FileNotFoundError` (pg_dump missing or
+  the DB unreachable) are caught and logged via `logging.getLogger("uvicorn.error")`
+  — the user sees a generic Thai failure message, never the raw stderr,
+  per "UI text conventions" (no operational details in user-facing text).
+
+## Full system reset (`/settings/full-reset`)
+
+Same tab as data purge, but a separate action with much larger blast
+radius — it wipes essentially all business data, not just old closed
+tickets. Meant for clearing out test data before going live, or starting
+over on a botched pilot rollout.
+
+- Access guard + password re-entry, same as data purge. On top of that, the
+  confirmation modal (`fullResetConfirmModal`) also requires typing
+  `RESET` before the submit button enables (same disabled-until-typed
+  pattern as the typed-`DELETE` modals — see "Delete confirmation modals" —
+  escalated to a different word specifically so admins don't autopilot
+  through it via `DELETE` muscle memory from the smaller per-row deletes).
+- **Always wipes, unconditionally**: `NotificationOutbox`, `Notification`,
+  `TicketEvent`, `Ticket`, `ConsumableIssue`, `Consumable`, `AssetHistory`,
+  `Asset`, `Employee` — in that exact order, which is the only order that
+  satisfies every FK with no cascade (`Ticket.asset_id`/`employee_id`,
+  `ConsumableIssue.consumable_id`/`asset_id`, `AssetHistory.asset_id`,
+  `Asset.employee_id` all point at rows deleted later in the sequence).
+  Don't reorder this without re-checking every FK in `models.py`.
+- **Never touches** `User` (login accounts), `Setting` (runtime config —
+  bot token, SMTP, app URL, assignment mode), `ApiToken`, `AuthAttempt`,
+  `PasswordResetToken` — a reset must leave the system logged-in and
+  configured, only the business data goes.
+- **Optional, checkbox-gated**: `Department`, `Branch`, `Antivirus`,
+  `TicketTopic` (the dropdown-option lists managed under Settings →
+  ตัวเลือก) are only deleted when the admin explicitly checks "ล้างรายการ
+  ตัวเลือก...ด้วย" in the confirm modal — left alone by default so the
+  system stays immediately usable for entering new employees/assets right
+  after a reset, without re-typing department/branch/AV/topic lists from
+  scratch first. No FK ordering concern for these regardless of the
+  checkbox: `Employee.department`/`.branch` and `Asset.antivirus` are
+  plain strings, not real FKs to these lookup tables, and `Ticket.topic_id`
+  *is* a real FK but `Ticket` rows are already gone earlier in the same
+  unconditional sequence above.
+- Helper `_full_reset_preview(db)` feeds both the always-visible counts on
+  the page and the counts repeated inside the confirm modal — no query
+  params to round-trip since (unlike data purge) there's no date/category
+  filter, the preview is just "how much is in these tables right now."
 
 ## Dashboard chart carousel
 
@@ -969,6 +1126,35 @@ all dropdowns will be empty.
   on every reassignment would both create needless churn and break the
   "roughly how many seats does this department have" reading admins get
   from the sequence.
+- Don't let `/settings/full-reset` touch `User`, `Setting`, `ApiToken`,
+  `AuthAttempt`, or `PasswordResetToken` — see "Full system reset". A reset
+  clears business data (employees/assets/tickets/consumables/notifications)
+  so the system can be reused for a fresh rollout; it must never log the
+  admin out or wipe runtime config (bot token, SMTP, assignment mode).
+- Don't reorder the delete sequence in `settings_full_reset()` without
+  re-checking every FK in `models.py` first — the current order
+  (`NotificationOutbox → Notification → TicketEvent → Ticket →
+  ConsumableIssue → Consumable → AssetHistory → Asset → Employee`) is the
+  only one where every row is deleted before anything still points at it.
+- Don't downgrade `postgresql-client-16` in `platform/backend/Dockerfile`
+  back to the Debian-default `postgresql-client` package — `pg_dump`
+  refuses to dump a server newer than itself, and the compose `db` service
+  runs `postgres:16-alpine`. See "Database backup".
+- Don't add an "Apply" button per item inside `Show-SystemSettingsDialog`
+  (the Windows Config dialog) — see "Windows Config dialog". Every item
+  ticked applies together from the one shared "ตกลง (Apply)" button; that's
+  the point of the checkbox-per-section design, not a limitation to fix.
+- Don't add a new admin-only item to `Show-SystemSettingsDialog` without
+  also adding it to the top warning banner's item list — see "Windows
+  Config dialog" for the item-6 bug this already caused (disabled but not
+  mentioned, so non-admin users got no explanation).
+- Don't default item 7's account picker to `$env:USERNAME` — it must list
+  every local account (`Get-LocalAccountsList`) so IT can target a
+  disabled or non-current account on a shared/multi-account machine.
+- Don't move the Bearer session cache back to `%LOCALAPPDATA%` as the
+  primary location — see "Authentication model". It's deliberately next to
+  the exe now so login follows the USB stick across machines;
+  `%LOCALAPPDATA%` is only the fallback for a non-writable exe folder.
 
 ## Useful one-liners
 

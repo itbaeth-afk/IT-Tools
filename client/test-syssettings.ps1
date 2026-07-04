@@ -47,3 +47,14 @@ $tzObj = Get-AllTimeZones | Where-Object { $_.Id -eq $tzId } | Select-Object -Fi
 $tzLabel = if ($tzObj) { $tzObj.Display } else { $tzId }
 Write-Host ('   {0}  (Id = {1})' -f $tzLabel, $tzId)
 Write-Host ('   Available zones: {0}' -f (Get-AllTimeZones).Count)
+
+Write-Host ''
+Write-Host '7) Local Windows accounts (password target picker)'
+$localAccounts = Get-LocalAccountsList
+if ($localAccounts.Count -eq 0) {
+    Write-Host '   (none found -- LocalAccounts module unavailable on this machine?)'
+} else {
+    $localAccounts | ForEach-Object {
+        Write-Host ('   {0}  ({1})' -f $_.Name, (@{$true='Enabled';$false='Disabled'}[[bool]$_.Enabled]))
+    }
+}

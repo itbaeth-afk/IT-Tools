@@ -328,12 +328,34 @@ function Get-SystemInfo {
 }
 
 # === Phase B: Bearer token cache + login ====================================
-# Cache the per-user Bearer token at %LOCALAPPDATA%\ITAssetSync\session.json
-# so IT doesn't re-type credentials every time the USB stick is plugged in.
+function Get-ExeDirectory {
+    # The running exe's own folder. $PSCommandPath is only set when running
+    # as a .ps1 (dev) -- a ps2exe-compiled .exe has no script path, so fall
+    # back to the current process's actual file location (same technique
+    # Restart-Elevated uses to find itself for the UAC re-launch).
+    if ($PSCommandPath -and (Test-Path $PSCommandPath)) {
+        return (Split-Path -Parent $PSCommandPath)
+    }
+    return (Split-Path -Parent ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName))
+}
+
+# Cache the Bearer token in a folder next to the exe itself -- not
+# %LOCALAPPDATA% -- so a logged-in session follows the USB stick from
+# machine to machine. IT carries one USB between many end-user PCs and
+# expects to log in once, not once per machine; %LOCALAPPDATA% is scoped to
+# whichever PC last ran it, which is exactly the "asks to login every time
+# on a new machine" complaint this fixes. Falls back to %LOCALAPPDATA% if
+# the exe's own folder can't be written to (e.g. a write-protected USB).
 function Get-SessionPath {
-    $dir = Join-Path $env:LOCALAPPDATA 'ITAssetSync'
-    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    return (Join-Path $dir 'session.json')
+    $dir = Join-Path (Get-ExeDirectory) 'ITAssetSync-data'
+    try {
+        if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null }
+        return (Join-Path $dir 'session.json')
+    } catch {
+        $fallback = Join-Path $env:LOCALAPPDATA 'ITAssetSync'
+        if (-not (Test-Path $fallback)) { New-Item -ItemType Directory -Path $fallback -Force | Out-Null }
+        return (Join-Path $fallback 'session.json')
+    }
 }
 
 function Read-Session {
@@ -1586,6 +1608,33 @@ function Sync-NtpTime {
     return ($out | Out-String).Trim()
 }
 
+# --- Local Windows account password (admin) ---------------------------------
+# Uses the built-in LocalAccounts module (Get-LocalUser/Set-LocalUser), same
+# as every other Set-* here uses a native cmdlet over shelling out to net.exe.
+# Operates on the local SAM database, so it works on a domain-joined machine
+# too -- only a real Domain Controller would lack this module, and this tool
+# only ever runs on end-user workstations.
+function Get-LocalAccountsList {
+    try {
+        return @(Get-LocalUser -ErrorAction Stop | Sort-Object Name | ForEach-Object {
+            [pscustomobject]@{ Name = $_.Name; Enabled = $_.Enabled }
+        })
+    } catch { return @() }
+}
+
+function Set-LocalAccountPassword {
+    param([string]$UserName, [securestring]$Password, [switch]$ForceChangeAtLogon)
+    Set-LocalUser -Name $UserName -Password $Password -ErrorAction Stop
+    if ($ForceChangeAtLogon) {
+        # Set-LocalUser has no "must change at next logon" parameter -- the
+        # ADSI PasswordExpired flag is the standard way to force it for a
+        # local account without shelling out to net.exe.
+        $adsiUser = [ADSI]("WinNT://$env:COMPUTERNAME/$UserName,user")
+        $adsiUser.Put('PasswordExpired', 1)
+        $adsiUser.SetInfo()
+    }
+}
+
 # --- The dialog ------------------------------------------------------------
 function Show-SystemSettingsDialog {
     # Replacement design: each section has a master CheckBox ("ทำข้อนี้").
@@ -1614,7 +1663,12 @@ function Show-SystemSettingsDialog {
         $lblWarn.Text = '✔ Administrator — แก้ได้ทุกข้อ'
         $lblWarn.ForeColor = [System.Drawing.Color]::FromArgb(0, 120, 0)
     } else {
-        $lblWarn.Text = '⚠ ไม่ได้รันแบบ Administrator — ข้อ 1, 2, 3, "เพิ่ม Thai" ของข้อ 4 จะถูกล็อก'
+        # Item 6 (Time Zone) and item 7 (account password) are both gated by
+        # $elevated below same as 1/2/3 -- this banner used to only list
+        # 1, 2, 3, and the "เพิ่ม Thai" sub-option of 4, silently leaving 6 out
+        # even though cb6 was already being disabled. Keep this list in sync
+        # with every `if (-not $elevated) { $cbN.Enabled = $false }` below.
+        $lblWarn.Text = '⚠ ไม่ได้รันแบบ Administrator — ข้อ 1, 2, 3, 6, 7, "เพิ่ม Thai" ของข้อ 4 จะถูกล็อก'
         $lblWarn.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
     }
     $form.Controls.Add($lblWarn)
@@ -1813,7 +1867,69 @@ function Show-SystemSettingsDialog {
         $cbSyncNtp.Enabled = $en
     })
 
-    $y += 105 + 14
+    $y += 105 + 6
+
+    # ----- 7. Local Account Password -----
+    $localUsers7 = Get-LocalAccountsList
+    $gb7 = New-Object System.Windows.Forms.GroupBox
+    $gb7.Location = New-Object System.Drawing.Point(15, $y); $gb7.Size = New-Object System.Drawing.Size($bw, 130)
+    $gb7.Text = ''
+    $form.Controls.Add($gb7)
+    $cb7 = New-Object System.Windows.Forms.CheckBox
+    $cb7.Text = '7. ตั้งรหัสผ่านบัญชี Windows'
+    $cb7.Location = New-Object System.Drawing.Point(10, 0); $cb7.Size = New-Object System.Drawing.Size(640, 22)
+    $cb7.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    if (-not $elevated) { $cb7.Enabled = $false; $cb7.Text += '  [ต้อง Admin]' }
+    $gb7.Controls.Add($cb7)
+
+    $lblUser7 = New-Object System.Windows.Forms.Label
+    $lblUser7.Text = 'บัญชี:'
+    $lblUser7.Location = New-Object System.Drawing.Point(30, 33); $lblUser7.Size = New-Object System.Drawing.Size(60, 22)
+    $gb7.Controls.Add($lblUser7)
+    $cbUser7 = New-Object System.Windows.Forms.ComboBox
+    $cbUser7.DropDownStyle = 'DropDownList'
+    $cbUser7.Location = New-Object System.Drawing.Point(90, 30); $cbUser7.Size = New-Object System.Drawing.Size(280, 22); $cbUser7.Enabled = $false
+    foreach ($u7 in $localUsers7) {
+        [void]$cbUser7.Items.Add($(if ($u7.Enabled) { $u7.Name } else { "$($u7.Name) (ปิดใช้งาน)" }))
+    }
+    if ($cbUser7.Items.Count -gt 0) { $cbUser7.SelectedIndex = 0 }
+    $gb7.Controls.Add($cbUser7)
+    if ($localUsers7.Count -eq 0) {
+        $lblNoUsers7 = New-Object System.Windows.Forms.Label
+        $lblNoUsers7.Text = '(หาบัญชี local user ไม่พบ)'
+        $lblNoUsers7.Location = New-Object System.Drawing.Point(380, 33); $lblNoUsers7.Size = New-Object System.Drawing.Size(260, 22)
+        $lblNoUsers7.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
+        $gb7.Controls.Add($lblNoUsers7)
+    }
+
+    $lblPw1 = New-Object System.Windows.Forms.Label
+    $lblPw1.Text = 'รหัสผ่านใหม่:'
+    $lblPw1.Location = New-Object System.Drawing.Point(30, 63); $lblPw1.Size = New-Object System.Drawing.Size(85, 22)
+    $gb7.Controls.Add($lblPw1)
+    $tbPw1 = New-Object System.Windows.Forms.TextBox
+    $tbPw1.Location = New-Object System.Drawing.Point(115, 60); $tbPw1.Size = New-Object System.Drawing.Size(160, 22); $tbPw1.Enabled = $false
+    $tbPw1.UseSystemPasswordChar = $true
+    $gb7.Controls.Add($tbPw1)
+
+    $lblPw2 = New-Object System.Windows.Forms.Label
+    $lblPw2.Text = 'ยืนยันรหัสผ่าน:'
+    $lblPw2.Location = New-Object System.Drawing.Point(300, 63); $lblPw2.Size = New-Object System.Drawing.Size(95, 22)
+    $gb7.Controls.Add($lblPw2)
+    $tbPw2 = New-Object System.Windows.Forms.TextBox
+    $tbPw2.Location = New-Object System.Drawing.Point(400, 60); $tbPw2.Size = New-Object System.Drawing.Size(160, 22); $tbPw2.Enabled = $false
+    $tbPw2.UseSystemPasswordChar = $true
+    $gb7.Controls.Add($tbPw2)
+
+    $cbForceChange7 = New-Object System.Windows.Forms.CheckBox
+    $cbForceChange7.Text = 'บังคับให้เปลี่ยนรหัสผ่านตอน login ครั้งถัดไป'
+    $cbForceChange7.Location = New-Object System.Drawing.Point(30, 93); $cbForceChange7.Size = New-Object System.Drawing.Size(420, 22); $cbForceChange7.Enabled = $false
+    $gb7.Controls.Add($cbForceChange7)
+
+    $cb7.Add_CheckedChanged({
+        $en = $cb7.Checked
+        $cbUser7.Enabled = $en; $tbPw1.Enabled = $en; $tbPw2.Enabled = $en; $cbForceChange7.Enabled = $en
+    })
+    $y += 130 + 14
 
     # ----- Bottom row -----
     $btnElev = New-Object System.Windows.Forms.Button
@@ -1898,6 +2014,25 @@ function Show-SystemSettingsDialog {
                     }
                 } catch {
                     $errors += "6) Time Zone ล้มเหลว: $($_.Exception.Message)"
+                }
+            }
+        }
+        if ($cb7.Checked) {
+            $selUser = [string]$cbUser7.SelectedItem
+            $uName = if ($selUser) { $selUser -replace ' \(ปิดใช้งาน\)$', '' } else { $null }
+            if (-not $uName) {
+                $errors += '7) ยังไม่ได้เลือกบัญชี'
+            } elseif ([string]::IsNullOrEmpty($tbPw1.Text)) {
+                $errors += '7) กรุณากรอกรหัสผ่านใหม่'
+            } elseif ($tbPw1.Text -ne $tbPw2.Text) {
+                $errors += '7) รหัสผ่านทั้งสองช่องไม่ตรงกัน'
+            } else {
+                try {
+                    $securePw7 = ConvertTo-SecureString $tbPw1.Text -AsPlainText -Force
+                    Set-LocalAccountPassword -UserName $uName -Password $securePw7 -ForceChangeAtLogon:$cbForceChange7.Checked
+                    $applied += "7) ตั้งรหัสผ่านใหม่ให้ $uName" + $(if ($cbForceChange7.Checked) { ' (บังคับเปลี่ยนตอน login ครั้งถัดไป)' } else { '' })
+                } catch {
+                    $errors += "7) ตั้งรหัสผ่านล้มเหลว: $($_.Exception.Message)"
                 }
             }
         }
@@ -2015,11 +2150,11 @@ if (-not $env:ITASSET_LIBRARY_MODE) {
                 $script:Config = Read-Config
             }
         }
-        # Step 2: Bearer login. Reuses any cached session at
-        # %LOCALAPPDATA%\ITAssetSync\session.json. If user cancels, fall
-        # through to the main window with no Bearer -- Invoke-WebApp will
-        # use legacy ?token= auth (deprecated; production deployments
-        # should always use Bearer).
+        # Step 2: Bearer login. Reuses any cached session next to the exe
+        # (see Get-SessionPath) so it follows the USB stick across machines.
+        # If user cancels, fall through to the main window with no Bearer --
+        # Invoke-WebApp will use legacy ?token= auth (deprecated; production
+        # deployments should always use Bearer).
         Ensure-LoggedIn | Out-Null
         $script:LogoutRequested = $false
         while ($true) {

@@ -1,9 +1,12 @@
 """Web dashboard (Jinja2 + Bootstrap). Session-protected by AuthGuard."""
 from __future__ import annotations
 
+import gzip
 import io
 import logging
+import os
 import re
+import subprocess
 from collections import OrderedDict
 import urllib.parse
 from datetime import date, datetime, timedelta
@@ -2232,6 +2235,89 @@ def auto_purge_toggle(
     return flash("/settings?tab=purge", "บันทึกการตั้งค่าแล้ว")
 
 
+@router.get("/settings/backup-database")
+def backup_database(request: Request, db: Session = Depends(get_db)):
+    """Stream a full `pg_dump` of the live database as a downloadable
+    .sql.gz — the safe/complete option for disaster recovery or moving to a
+    new machine (restores every table, relationship, and setting, unlike
+    the per-page Excel exports which only cover their own table).
+    """
+    require_supervisor(request, db)
+    url = urllib.parse.urlparse(get_settings().database_url)
+    if not url.scheme.startswith("postgresql"):
+        return flash("/settings?tab=purge",
+                     "รองรับเฉพาะฐานข้อมูล PostgreSQL เท่านั้น (ไม่ใช่บนเครื่อง dev ที่ใช้ SQLite)",
+                     "danger")
+    log = logging.getLogger("uvicorn.error")
+    env = {**os.environ, "PGPASSWORD": url.password or ""}
+    try:
+        result = subprocess.run(
+            ["pg_dump", "-h", url.hostname, "-p", str(url.port or 5432),
+             "-U", url.username, "--no-owner", "--no-privileges",
+             url.path.lstrip("/")],
+            env=env, capture_output=True, check=True,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        detail = exc.stderr.decode(errors="replace") if isinstance(exc, subprocess.CalledProcessError) else str(exc)
+        log.error("backup_database failed: %s", detail)
+        return flash("/settings?tab=purge", "สำรองข้อมูลล้มเหลว กรุณาลองใหม่หรือติดต่อผู้ดูแลระบบ", "danger")
+
+    filename = f"itasset-backup-{datetime.now():%Y%m%d-%H%M%S}.sql.gz"
+    return Response(
+        content=gzip.compress(result.stdout),
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _full_reset_preview(db: Session) -> dict:
+    return {
+        "employee_count": db.query(func.count(Employee.id)).scalar() or 0,
+        "asset_count": db.query(func.count(Asset.id)).scalar() or 0,
+        "ticket_count": db.query(func.count(Ticket.id)).scalar() or 0,
+        "consumable_count": db.query(func.count(Consumable.id)).scalar() or 0,
+    }
+
+
+@router.post("/settings/full-reset")
+def settings_full_reset(
+    request: Request, db: Session = Depends(get_db),
+    password: str = Form(""),
+    include_options: str = Form(default=""),
+):
+    """Wipe every business-data table clean (employees, assets, tickets,
+    consumables, notifications) so the system can start fresh after
+    testing — tables/schema stay intact, only rows are removed. Login
+    accounts and runtime settings are never touched. Deletion order
+    respects every FK (Ticket/AssetHistory/ConsumableIssue before the
+    Asset/Employee/Consumable rows they point at) — see CLAUDE.md.
+    """
+    me = require_supervisor(request, db)
+    if not verify_password(password, me.password_hash):
+        page_ctx = _settings_page_ctx(request, db, "purge")
+        return form_error(request, db, "settings.html", page_ctx,
+                          open_modal="fullResetConfirmModal",
+                          errors={"password": "รหัสผ่านไม่ถูกต้อง"})
+
+    db.query(NotificationOutbox).delete(synchronize_session=False)
+    db.query(Notification).delete(synchronize_session=False)
+    db.query(TicketEvent).delete(synchronize_session=False)
+    db.query(Ticket).delete(synchronize_session=False)
+    db.query(ConsumableIssue).delete(synchronize_session=False)
+    db.query(Consumable).delete(synchronize_session=False)
+    db.query(AssetHistory).delete(synchronize_session=False)
+    db.query(Asset).delete(synchronize_session=False)
+    db.query(Employee).delete(synchronize_session=False)
+    if include_options == "1":
+        db.query(Department).delete(synchronize_session=False)
+        db.query(Branch).delete(synchronize_session=False)
+        db.query(Antivirus).delete(synchronize_session=False)
+        db.query(TicketTopic).delete(synchronize_session=False)
+    db.commit()
+    return flash("/settings?tab=purge",
+                 "ล้างข้อมูลทั้งหมดเรียบร้อยแล้ว พร้อมเริ่มใส่ข้อมูลใหม่", "success")
+
+
 # --- assets ----------------------------------------------------------------
 @router.get("/assets", response_class=HTMLResponse)
 def assets_list(
@@ -2959,6 +3045,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
             "purge_iatf_cutoff": purge_iatf_cutoff,
             "purge_preview": preview_data,
             "auto_purge_enabled": auto_purge_enabled,
+            "full_reset_preview": _full_reset_preview(db),
         }
 
     return dict(
@@ -3279,6 +3366,55 @@ def _resolve_header(cell_value: str, headers_map: dict = _EMP_IMPORT_HEADERS) ->
         if norm in aliases:
             return canonical
     return None
+
+
+_EMPLOYEE_EXPORT_HEADERS = [
+    "No.", "Name", "Department", "Branch", "Email", "Phone", "Telegram ID",
+    "Active", "Asset Count", "Asset Device Codes",
+]
+
+
+@router.get("/employees/export.xlsx")
+def employees_export(db: Session = Depends(get_db)):
+    """Employee roster as xlsx, including which assets (if any) each person
+    currently holds -- so the file alone shows who's assigned equipment and
+    who isn't, without cross-referencing the assets export separately.
+    """
+    asset_map: dict[int, list[str]] = {}
+    for employee_id, device_code in (
+        db.query(Asset.employee_id, Asset.device_code)
+        .filter(Asset.employee_id.isnot(None))
+        .order_by(Asset.device_code)
+        .all()
+    ):
+        asset_map.setdefault(employee_id, []).append(device_code or "-")
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Employees"
+    ws.append(_EMPLOYEE_EXPORT_HEADERS)
+    employees = db.query(Employee).order_by(Employee.department, Employee.name).all()
+    for i, emp in enumerate(employees, start=1):
+        codes = asset_map.get(emp.id, [])
+        ws.append([_xlsx_safe(v) for v in [
+            i, emp.name, emp.department or "", emp.branch or "",
+            emp.email or "", emp.phone or "", emp.telegram_chat_id or "",
+            "Active" if emp.is_active else "Inactive",
+            len(codes), ", ".join(codes),
+        ]])
+    widths = [6, 26, 16, 12, 26, 16, 16, 10, 10, 40]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+    ws.freeze_panes = "A2"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="employees_export.xlsx"'},
+    )
 
 
 @router.get("/employees/import/template.xlsx")

@@ -684,6 +684,21 @@
     <div class="row g-3">
       <div class="col-12 col-lg-7">
 
+        {# ── สำรองข้อมูล ── #}
+        <div class="card mb-3 border-success-subtle">
+          <div class="card-body">
+            <h2 class="card-title h5"><i class="bi bi-cloud-arrow-down"></i> สำรองข้อมูล (Backup Database)</h2>
+            <p class="text-muted small mb-3">
+              ดาวน์โหลดไฟล์สำรองข้อมูลของฐานข้อมูลทั้งระบบ (ทุกตาราง ทุกความสัมพันธ์
+              ทุกการตั้งค่า) ไว้ใช้กู้คืนกรณีเครื่องเก่าพังหรือย้ายไปเครื่องใหม่<br>
+              <span class="text-muted">แนะนำให้สำรองข้อมูลไว้ก่อนดำเนินการลบใด ๆ ในหน้านี้ทุกครั้ง</span>
+            </p>
+            <a href="/settings/backup-database" class="btn btn-success">
+              <i class="bi bi-download"></i> ดาวน์โหลดไฟล์สำรองข้อมูล
+            </a>
+          </div>
+        </div>
+
         {# ── การลบอัตโนมัติ ── #}
         <div class="card mb-3">
           <div class="card-body">
@@ -797,6 +812,28 @@
             {% endif %}
           </div>
         </div>
+
+        {# ── รีเซ็ตระบบ (ลบข้อมูลทั้งหมด) ── #}
+        <div class="card border-danger">
+          <div class="card-body">
+            <h2 class="card-title h5 text-danger"><i class="bi bi-radioactive"></i> รีเซ็ตระบบ (ลบข้อมูลทั้งหมด)</h2>
+            <p class="text-muted small mb-3">
+              ล้าง <strong>พนักงาน อุปกรณ์ ใบแจ้งซ่อม วัสดุสิ้นเปลือง และการแจ้งเตือน</strong>
+              ทั้งหมดออกจากระบบ เพื่อเริ่มใส่ข้อมูลใหม่ตั้งแต่ต้น — บัญชีผู้ใช้เข้าระบบ
+              และการตั้งค่าระบบยังคงอยู่เหมือนเดิม
+            </p>
+            <div class="alert alert-secondary small mb-3">
+              จะลบ:
+              <strong>{{ full_reset_preview.employee_count }} พนักงาน</strong>,
+              <strong>{{ full_reset_preview.asset_count }} อุปกรณ์</strong>,
+              <strong>{{ full_reset_preview.ticket_count }} ใบแจ้งซ่อม</strong>,
+              <strong>{{ full_reset_preview.consumable_count }} รายการวัสดุสิ้นเปลือง</strong>
+            </div>
+            <button type="button" class="btn btn-danger" data-bs-toggle="modal" data-bs-target="#fullResetConfirmModal">
+              <i class="bi bi-radioactive"></i> รีเซ็ตระบบ…
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="col-12 col-lg-5">
@@ -808,7 +845,8 @@
               <li class="mb-2">ลบได้เฉพาะ <strong>ใบที่ปิดงานแล้ว</strong> — ใบที่ค้างอยู่จะไม่ถูกกระทบ</li>
               <li class="mb-2">ใบงานและประวัติ (Events) จะถูกลบพร้อมกันเสมอ เพื่อรักษาความถูกต้องของข้อมูล</li>
               <li class="mb-2">แนะนำ <strong>Export PDF รายงาน</strong> สรุปก่อนลบทุกครั้ง</li>
-              <li>การกรองตามหมวดหมู่ใช้ได้เฉพาะโหมดกำหนดวันเอง</li>
+              <li class="mb-2">การกรองตามหมวดหมู่ใช้ได้เฉพาะโหมดกำหนดวันเอง</li>
+              <li>แนะนำ <strong>ดาวน์โหลดไฟล์สำรองข้อมูล</strong> ก่อนกด "รีเซ็ตระบบ" ทุกครั้ง — กู้คืนไม่ได้หลังยืนยัน</li>
             </ul>
           </div>
         </div>
@@ -999,6 +1037,57 @@
     </div>
   </div>
 </div>
+
+{% set full_reset_open = (open_modal == 'fullResetConfirmModal') %}
+<div class="modal fade" id="fullResetConfirmModal" tabindex="-1" aria-hidden="true"
+     data-reopen="{% if full_reset_open %}true{% endif %}">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form method="post" action="/settings/full-reset">
+        <div class="modal-header border-danger">
+          <h5 class="modal-title text-danger">
+            <i class="bi bi-radioactive"></i> ยืนยันการรีเซ็ตระบบ
+          </h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <p class="mb-3">
+            จะลบ <strong class="text-danger">พนักงาน {{ full_reset_preview.employee_count }} คน,
+            อุปกรณ์ {{ full_reset_preview.asset_count }} เครื่อง,
+            ใบแจ้งซ่อม {{ full_reset_preview.ticket_count }} ใบ,
+            วัสดุสิ้นเปลือง {{ full_reset_preview.consumable_count }} รายการ</strong>
+            และประวัติที่เกี่ยวข้องทั้งหมด — <strong>ไม่สามารถย้อนกลับได้</strong>
+          </p>
+          <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" name="include_options" value="1" id="fullResetIncludeOptions">
+            <label class="form-check-label" for="fullResetIncludeOptions">
+              ล้างรายการตัวเลือก (แผนก / สาขา / โปรแกรมแอนตี้ไวรัส / หัวข้อแจ้งซ่อม) ด้วย
+            </label>
+          </div>
+          <div class="mb-3">
+            <label for="fullResetConfirm" class="form-label small">
+              พิมพ์ <code>RESET</code> เพื่อยืนยัน
+            </label>
+            <input type="text" class="form-control" id="fullResetConfirm" autocomplete="off">
+          </div>
+          <div class="mb-1">
+            <label class="form-label fw-semibold"><i class="bi bi-lock"></i> ยืนยันด้วยรหัสผ่านของคุณ</label>
+            <input type="password" class="form-control {% if full_reset_open and 'password' in form_errors %}is-invalid{% endif %}"
+                   name="password" id="fullResetPassword"
+                   required autocomplete="current-password" placeholder="รหัสผ่านปัจจุบัน">
+            {% if full_reset_open and 'password' in form_errors %}<div class="invalid-feedback">{{ form_errors.password }}</div>{% endif %}
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-danger" id="fullResetBtn" disabled>
+            <i class="bi bi-radioactive"></i> ยืนยันรีเซ็ตระบบ
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
 {% endif %}
 {% endblock %}
 
@@ -1035,6 +1124,29 @@ if (purgeModal) {
     const pw = document.getElementById('purgePassword');
     if (pw) pw.focus();
   });
+}
+
+// Full-reset modal: typed RESET gate + clear fields on close
+const fullResetModal = document.getElementById('fullResetConfirmModal');
+if (fullResetModal) {
+  const confirmInput = document.getElementById('fullResetConfirm');
+  const pw = document.getElementById('fullResetPassword');
+  const btn = document.getElementById('fullResetBtn');
+  fullResetModal.addEventListener('show.bs.modal', function () {
+    if (confirmInput) confirmInput.value = '';
+    if (btn) btn.disabled = true;
+  });
+  fullResetModal.addEventListener('shown.bs.modal', function () {
+    if (confirmInput) confirmInput.focus();
+  });
+  fullResetModal.addEventListener('hidden.bs.modal', function () {
+    if (pw) pw.value = '';
+  });
+  if (confirmInput && btn) {
+    confirmInput.addEventListener('input', function () {
+      btn.disabled = (confirmInput.value !== 'RESET');
+    });
+  }
 }
 </script>
 {% endblock %}
