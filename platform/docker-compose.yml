@@ -31,6 +31,7 @@ services:
       TICKET_PREFIX: ${TICKET_PREFIX:-RT}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       APP_NAME: "IT Asset & Repair Platform"
+      SERVER_SIGNING_PRIVATE_KEY_B64: ${SERVER_SIGNING_PRIVATE_KEY_B64:-}
     ports:
       - "${APP_PORT:-8000}:8000"
     volumes:

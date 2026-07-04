@@ -65,6 +65,24 @@ class Settings(BaseSettings):
     # Password-reset token lifetime
     reset_token_minutes: int = 60
 
+    # === Collector server-authenticity signing (anti-piracy) ===
+    # Base64-encoded PEM RSA private key (base64'd so a multi-line PEM block
+    # -- literal newlines and all -- survives being pasted as a single .env
+    # / docker-compose environment value without corruption). Decoded on use
+    # in auth_api.verify_server(). /api/auth/verify-server signs a
+    # client-supplied nonce with this key; the collector .exe verifies the
+    # signature against a public key baked in at build time (see
+    # client/config.json's serverPublicKeyModulus/Exponent). This lets the
+    # .exe refuse to talk to any server that isn't yours -- a look-alike
+    # backend someone stands up to dodge licensing has no way to produce a
+    # valid signature without this private key, unlike a shared API token
+    # (which is just a string embedded in the .exe and trivially copied
+    # into a fake server that doesn't even bother checking it). Empty by
+    # default so local dev doesn't require generating a key pair; the
+    # endpoint 500s if a request arrives with this unset. Generate one with
+    # the one-liner in CLAUDE.md under "Server-authenticity signing".
+    server_signing_private_key_b64: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:

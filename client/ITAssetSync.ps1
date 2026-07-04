@@ -140,6 +140,68 @@ function Test-ServerReachable {
     }
 }
 
+# --- Server-authenticity signature check (anti-piracy) ----------------------
+# Proves the configured URL is actually *our* server, not a look-alike
+# backend someone stands up to dodge the licensing check. A shared static
+# token can't do this -- it's just a string baked into the .exe, and a fake
+# server the attacker controls has no obligation to check it at all. This
+# uses a real challenge/response instead: send a fresh random nonce, ask the
+# server to sign it with a private key that only the real server holds, and
+# verify that signature against a public key baked into config.json at
+# build time. A fake server has no way to produce a signature the embedded
+# public key will accept, no matter how much of the .exe was reverse
+# engineered -- RSA private keys can't be extracted from the .exe (they
+# never leave the real server) or forged from valid signatures.
+#
+# RSAParameters (raw Modulus/Exponent) is used instead of PEM import because
+# RSA.ImportFromPem() is .NET 5+/Core only -- PowerShell 5.1 (Windows
+# PowerShell, what ps2exe compiles for) runs on .NET Framework, which lacks
+# it. ImportParameters(RSAParameters) is the classic API and works on both.
+function Test-ServerSignature {
+    param([string]$Url)
+    if (-not $script:Config.serverPublicKeyModulus -or -not $script:Config.serverPublicKeyExponent) {
+        return $false
+    }
+    $base = $Url -replace '/exec/?$', ''
+    if (-not $base.EndsWith('/')) { $base += '/' }
+    try {
+        $nonceBytes = New-Object byte[] 32
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($nonceBytes)
+        $body = @{ nonce = [Convert]::ToBase64String($nonceBytes) } | ConvertTo-Json -Compress
+        $resp = Invoke-RestMethod -Uri ($base + 'api/auth/verify-server') -Method Post `
+            -Body $body -ContentType 'application/json' -TimeoutSec 8 -ErrorAction Stop -UseBasicParsing
+        if (-not $resp.signature) { return $false }
+
+        $rsaParams = New-Object System.Security.Cryptography.RSAParameters
+        $rsaParams.Modulus = [Convert]::FromBase64String($script:Config.serverPublicKeyModulus)
+        $rsaParams.Exponent = [Convert]::FromBase64String($script:Config.serverPublicKeyExponent)
+        $rsa = [System.Security.Cryptography.RSA]::Create()
+        $rsa.ImportParameters($rsaParams)
+        return $rsa.VerifyData(
+            $nonceBytes, [Convert]::FromBase64String($resp.signature),
+            [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+            [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    } catch {
+        return $false
+    }
+}
+
+# Combines the plain reachability check with the signature check into one
+# result shaped exactly like Test-ServerReachable's, so callers don't need
+# to change. A signature failure is deliberately reported with the exact
+# same generic reason as a network failure -- never a distinct "signature
+# invalid" message -- so someone probing a fake server against this gets no
+# signal telling them which check actually failed.
+function Test-ServerAuthentic {
+    param([string]$Url)
+    $reach = Test-ServerReachable -Url $Url
+    if (-not $reach.ok) { return $reach }
+    if (-not (Test-ServerSignature -Url $Url)) {
+        return @{ ok = $false; status = 0; reason = 'ไม่สามารถเชื่อมต่อได้ กรุณาตรวจสอบ URL' }
+    }
+    return $reach
+}
+
 # === System info ============================================================
 function Get-SystemInfo {
     $os   = Get-CimInstance Win32_OperatingSystem
@@ -508,7 +570,7 @@ function Show-ServerSetupDialog {
         $lblStatus.Text = 'กำลังทดสอบเชื่อมต่อ...'
         $btnTest.Enabled = $false
         $form.Refresh()
-        $r = Test-ServerReachable -Url $url
+        $r = Test-ServerAuthentic -Url $url
         $btnTest.Enabled = $true
         if ($r.ok) {
             Write-ServerOverride -WebAppUrl $url
@@ -2200,7 +2262,7 @@ if (-not $env:ITASSET_LIBRARY_MODE) {
             if (-not $ok) { exit 0 }
             $script:Config = Read-Config
         } else {
-            $reach = Test-ServerReachable -Url $script:Config.webAppUrl
+            $reach = Test-ServerAuthentic -Url $script:Config.webAppUrl
             if (-not $reach.ok) {
                 $ok = Show-ServerSetupDialog -InitialError "เชื่อมต่อไม่ได้: $($reach.reason)`r`nกรุณาตรวจสอบ URL หรือติดต่อผู้ดูแลระบบ"
                 if (-not $ok) { exit 0 }

@@ -14,14 +14,18 @@ stays web-only. The /exec attack surface is mitigated by IP allowlist +
 short-lived tokens + admin disable.
 """
 from datetime import datetime, timedelta
+import base64
 import hashlib
 import secrets
 
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from ..auth import authenticate
+from ..config import get_settings
 from ..database import get_db
 from ..models import ApiToken, User
 
@@ -73,6 +77,49 @@ def resolve_bearer(db: Session, raw_token: str | None) -> User | None:
     row.last_used_at = datetime.utcnow()
     db.commit()
     return user
+
+
+@router.post("/verify-server")
+async def verify_server(request: Request):
+    """Proves this server's identity to the collector via an RSA signature
+    (PKCS1v15 + SHA256) over a client-chosen nonce.
+
+    Deliberately unauthenticated -- signing an attacker-chosen nonce with
+    a private key leaks nothing about that key (that's the whole point of
+    RSA), so there's no auth gate to add before this handshake. The
+    collector treats a failed/missing signature identically to a plain
+    unreachable-server error (see ITAssetSync.ps1's Test-ServerAuthentic)
+    so a fake backend someone stands up to dodge the licensing check gets
+    no signal telling them *why* the connection was refused.
+
+    A shared static token (like `?token=API_TOKEN` on /exec) can't serve
+    this purpose -- it's just a string embedded in the .exe, and a
+    look-alike server the attacker controls has no obligation to check it
+    at all. This private key never leaves the server, so a fake server has
+    no way to produce a signature the collector's embedded public key will
+    accept, no matter how much of the .exe they've reverse-engineered.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    try:
+        nonce = base64.b64decode(body.get("nonce") or "", validate=True)
+    except Exception:
+        return JSONResponse({"error": "Invalid nonce"}, status_code=400)
+
+    settings = get_settings()
+    if not settings.server_signing_private_key_b64:
+        raise RuntimeError(
+            "SERVER_SIGNING_PRIVATE_KEY_B64 is not configured -- generate a "
+            "key pair (see CLAUDE.md 'Server-authenticity signing') before "
+            "shipping a collector build that checks it."
+        )
+    private_key = serialization.load_pem_private_key(
+        base64.b64decode(settings.server_signing_private_key_b64), password=None,
+    )
+    signature = private_key.sign(nonce, padding.PKCS1v15(), hashes.SHA256())
+    return {"signature": base64.b64encode(signature).decode("ascii")}
 
 
 @router.post("/login")

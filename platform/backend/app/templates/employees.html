@@ -105,7 +105,13 @@
         {% for emp in employees %}
         <tr>
           <td>
-            <div class="fw-semibold">{{ emp.name }}</div>
+            {% if emp.assets %}
+              <button type="button" class="btn btn-link p-0 fw-semibold text-decoration-none align-baseline"
+                      data-bs-toggle="modal" data-bs-target="#empAssets-{{ emp.id }}"
+                      title="ดูอุปกรณ์ที่ครอบครอง">{{ emp.name }}</button>
+            {% else %}
+              <div class="fw-semibold">{{ emp.name }}</div>
+            {% endif %}
             {% if not emp.is_active %}<span class="badge bg-secondary">ปิดอยู่</span>{% endif %}
           </td>
           <td class="d-none d-md-table-cell">
@@ -146,6 +152,39 @@
             </div>
           </td>
         </tr>
+
+        {# Owned-assets modal -- only rendered when the employee actually has
+           assets, since the name is only clickable in that case. #}
+        {% if emp.assets %}
+        <div class="modal fade" id="empAssets-{{ emp.id }}" tabindex="-1" aria-hidden="true">
+          <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+              <div class="modal-header">
+                <h2 class="modal-title h5"><i class="bi bi-laptop"></i> อุปกรณ์ของ {{ emp.name }}</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+              </div>
+              <div class="modal-body p-0">
+                <ul class="list-group list-group-flush">
+                  {% for a in emp.assets %}
+                  <li class="list-group-item">
+                    <a href="/assets/{{ a.id }}" class="d-flex justify-content-between align-items-center text-decoration-none">
+                      <span>
+                        <span class="badge bg-type-{{ a.asset_type or 'Other' }} me-2">{{ a.asset_type or '-' }}</span>
+                        {{ a.device_code or a.pc_name or a.serial_number or ('#%d' % a.id) }}
+                      </span>
+                      <i class="bi bi-chevron-right text-muted"></i>
+                    </a>
+                  </li>
+                  {% endfor %}
+                </ul>
+              </div>
+              <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ปิด</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        {% endif %}
 
         {# Edit employee modal #}
         {% set this_open = (open_modal == 'editEmp-' ~ emp.id) %}

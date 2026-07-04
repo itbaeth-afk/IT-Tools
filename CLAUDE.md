@@ -86,6 +86,93 @@ Two paths, both supported:
 
 The `/exec` endpoint checks Bearer first, then falls back to `?token=`.
 
+## Server-authenticity signing (anti-piracy)
+
+Lets the collector `.exe` refuse to talk to any backend that isn't yours —
+e.g. a look-alike server someone stands up to dodge paying for a real
+deployment. A shared static secret (like `API_TOKEN`) can't do this: it's
+just a string embedded in the `.exe`, and a fake server the attacker
+controls has no obligation to check it. This uses a real RSA
+challenge/response instead — `POST /api/auth/verify-server` signs a
+client-chosen nonce with a private key that only the real server holds;
+the collector verifies the signature against a public key baked into
+`client/config.json` at build time. A fake server can't produce a
+signature the embedded public key will accept, no matter how much of the
+`.exe` was reverse-engineered, because the private key never leaves the
+real server and can't be derived from valid signatures or from the `.exe`
+itself.
+
+- **Algorithm**: RSA-2048, PKCS1v15 padding, SHA256 — chosen because both
+  Python's `cryptography` (server) and .NET's `RSA.VerifyData` (client)
+  implement it identically with zero configuration knobs to get wrong,
+  unlike PSS (which has salt-length parameters that must match exactly).
+- **Client verifies via raw `RSAParameters` (Modulus + Exponent), not
+  PEM.** `RSA.ImportFromPem()` is .NET 5+/Core-only — PowerShell 5.1
+  (Windows PowerShell, what ps2exe compiles for) runs on .NET Framework,
+  which never got that method. `RSA.Create()` +
+  `.ImportParameters(RSAParameters)` is the classic API and works on both,
+  so `client/config.json` stores `serverPublicKeyModulus` /
+  `serverPublicKeyExponent` as raw base64 byte arrays instead of a PEM
+  blob. See `Test-ServerSignature` in `ITAssetSync.ps1`.
+- **Private key stored as base64, not raw PEM, in `.env`.** A PEM block's
+  literal newlines don't survive being pasted as a single `.env` /
+  docker-compose environment value reliably — `SERVER_SIGNING_PRIVATE_KEY_B64`
+  is the base64 of the whole PEM file, decoded once in
+  `auth_api.verify_server()`. `docker-compose.yml`'s `app` service must
+  pass this through explicitly (`SERVER_SIGNING_PRIVATE_KEY_B64:
+  ${SERVER_SIGNING_PRIVATE_KEY_B64:-}`) — compose does NOT auto-forward
+  every host `.env` var into the container, only ones explicitly listed
+  under `environment:`.
+- **Never reveal *why* a connection was refused.** `Test-ServerAuthentic`
+  in `ITAssetSync.ps1` reports a signature failure with the exact same
+  generic reason (`ไม่สามารถเชื่อมต่อได้ กรุณาตรวจสอบ URL`) as a plain
+  network failure — someone probing a fake server against a real `.exe`
+  gets no signal telling them which check actually failed. Don't add a
+  distinct "signature invalid" message anywhere in this path.
+- **Deliberately unauthenticated endpoint.** Signing an attacker-chosen
+  nonce with a private key leaks nothing about that key — that's the
+  security property RSA signatures are built on — so `/api/auth/verify-server`
+  needs no auth gate before the handshake.
+- **500s if the key isn't configured.** This is intentional (not a bug to
+  wrap in try/except) — it's a deployment misconfiguration, not a
+  request-time failure, and should be loud in the server logs rather than
+  silently returning a fake signature.
+
+**Generating a key pair** (run inside the app container so the
+`cryptography` version matches `requirements.txt` exactly):
+```bash
+docker compose exec app python -c "
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives import serialization
+import base64
+key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+print('SERVER_SIGNING_PRIVATE_KEY_B64=' + base64.b64encode(pem).decode())
+n = key.public_key().public_numbers()
+n_bytes = n.n.to_bytes((n.n.bit_length()+7)//8, 'big')
+e_bytes = n.e.to_bytes((n.e.bit_length()+7)//8, 'big')
+print('serverPublicKeyModulus:', base64.b64encode(n_bytes).decode())
+print('serverPublicKeyExponent:', base64.b64encode(e_bytes).decode())
+"
+```
+Copy the `SERVER_SIGNING_PRIVATE_KEY_B64=...` line straight into `.env` —
+**never paste the private key value into a chat/AI session**; only the
+`serverPublicKeyModulus`/`serverPublicKeyExponent` lines are safe to share
+(they're public by design).
+
+**Rollout order matters** — a collector build with the public key baked in
+will refuse to connect to ANY server until that exact key pair is live on
+the real backend. Getting this backwards breaks every deployed `.exe`
+simultaneously:
+1. Generate the key pair (above).
+2. Add `SERVER_SIGNING_PRIVATE_KEY_B64` to the real `.env` on TrueNAS.
+3. `docker compose up -d --build app` and confirm `/api/auth/verify-server`
+   responds (any reachable client, or `curl`, with a nonce).
+4. Only now add `serverPublicKeyModulus`/`serverPublicKeyExponent` to
+   `client/config.json` and rebuild the `.exe`.
+5. Redistribute the new `.exe`. Old already-deployed `.exe` builds are
+   unaffected either way — they don't have this check compiled in at all.
+
 ## Asset lifecycle
 
 ```
@@ -1155,6 +1242,23 @@ all dropdowns will be empty.
   primary location — see "Authentication model". It's deliberately next to
   the exe now so login follows the USB stick across machines;
   `%LOCALAPPDATA%` is only the fallback for a non-writable exe folder.
+- Don't reveal *why* `Test-ServerAuthentic` refused a connection anywhere
+  in the collector UI — see "Server-authenticity signing". A signature
+  failure must look identical to a plain network failure, or a fake
+  server operator gets a signal telling them which check they failed.
+- Don't import the server-authenticity public key via
+  `RSA.ImportFromPem()` on the client — that method is .NET 5+/Core only
+  and doesn't exist on the .NET Framework PowerShell 5.1 runs on. Use
+  `RSA.Create()` + `.ImportParameters(RSAParameters)` with raw
+  Modulus/Exponent bytes instead (see "Server-authenticity signing").
+- Don't store the signing private key as raw PEM in `.env` — base64 it
+  first (`SERVER_SIGNING_PRIVATE_KEY_B64`). A literal multi-line PEM block
+  doesn't survive being pasted as a single env value reliably.
+- Don't generate a new server-signing key pair and rebuild the `.exe`
+  without deploying the matching private key to the real backend FIRST —
+  see the rollout order in "Server-authenticity signing". Doing it
+  backwards breaks every already-deployed `.exe`'s ability to connect at
+  all, not just new ones.
 
 ## Useful one-liners
 
