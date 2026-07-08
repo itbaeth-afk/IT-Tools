@@ -110,6 +110,9 @@
               <div class="modal-dialog">
                 <div class="modal-content">
                   <form method="post" action="/consumables/{{ it.id }}/issue">
+                    <input type="hidden" name="filter_category" value="{{ filters.category or '' }}">
+                    <input type="hidden" name="filter_q" value="{{ filters.q or '' }}">
+                    <input type="hidden" name="filter_low" value="{{ filters.low or '' }}">
                     <div class="modal-header">
                       <h2 class="modal-title">เบิก: {{ it.name }}</h2>
                       <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
@@ -160,6 +163,9 @@
               <div class="modal-dialog">
                 <div class="modal-content">
                   <form method="post" action="/consumables/{{ it.id }}/restock">
+                    <input type="hidden" name="filter_category" value="{{ filters.category or '' }}">
+                    <input type="hidden" name="filter_q" value="{{ filters.q or '' }}">
+                    <input type="hidden" name="filter_low" value="{{ filters.low or '' }}">
                     <div class="modal-header">
                       <h2 class="modal-title">เพิ่มสต็อก: {{ it.name }}</h2>
                       <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
@@ -219,6 +225,9 @@
   <div class="modal-dialog modal-lg">
     <div class="modal-content">
       <form method="post" action="/consumables/new">
+        <input type="hidden" name="filter_category" value="{{ filters.category or '' }}">
+        <input type="hidden" name="filter_q" value="{{ filters.q or '' }}">
+        <input type="hidden" name="filter_low" value="{{ filters.low or '' }}">
         <div class="modal-header">
           <h2 class="modal-title">เพิ่มรายการวัสดุสิ้นเปลือง</h2>
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
@@ -333,6 +342,9 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
       </div>
       <form method="post" id="deleteConsumableForm">
+        <input type="hidden" name="filter_category" value="{{ filters.category or '' }}">
+        <input type="hidden" name="filter_q" value="{{ filters.q or '' }}">
+        <input type="hidden" name="filter_low" value="{{ filters.low or '' }}">
         <div class="modal-body">
           <p>กำลังจะลบ <strong id="delete-cons-name"></strong></p>
           <p class="text-muted small">

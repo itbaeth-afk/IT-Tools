@@ -7,8 +7,8 @@
     <span class="badge bg-asset-{{ asset.status or 'Active' }}">{{ asset.status }}</span>
   </h1>
   <div class="actions">
-    <a href="/assets" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a>
-    <a href="/assets/{{ asset.id }}/edit" class="btn btn-primary"><i class="bi bi-pencil"></i> แก้ไข</a>
+    <a href="/assets{% if back %}?{{ back }}{% endif %}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a>
+    <a href="/assets/{{ asset.id }}/edit{% if back %}?back={{ back | urlencode }}{% endif %}" class="btn btn-primary"><i class="bi bi-pencil"></i> แก้ไข</a>
   </div>
 </div>
 
@@ -284,6 +284,7 @@
   <div class="modal-dialog">
     <div class="modal-content">
       <form method="post" action="/assets/{{ asset.id }}/release">
+        {% if back %}<input type="hidden" name="back" value="{{ back }}">{% endif %}
         <div class="modal-header">
           <h2 class="modal-title">ปลดออกจากผู้ใช้</h2>
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
@@ -311,6 +312,7 @@
   <div class="modal-dialog">
     <div class="modal-content">
       <form method="post" action="/assets/{{ asset.id }}/transfer">
+        {% if back %}<input type="hidden" name="back" value="{{ back }}">{% endif %}
         <div class="modal-header">
           <h2 class="modal-title">
             {% if asset.employee %}ย้ายเครื่อง{% else %}มอบหมายอุปกรณ์{% endif %}
@@ -532,6 +534,7 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
       </div>
       <form method="post" action="/assets/{{ asset.id }}/delete">
+        {% if back %}<input type="hidden" name="back" value="{{ back }}">{% endif %}
         <div class="modal-body">
           <p>กำลังจะลบ <strong>{{ asset.device_code or asset.pc_name or asset.serial_number or ('#%d' % asset.id) }}</strong></p>
           <p class="text-muted small">

@@ -1039,6 +1039,40 @@ list page that gains a filter bar + row-level modals:
   existing `next` param (redirecting back to `/assets/{id}` or `/assets/inbox`
   instead) still takes priority — filters are irrelevant there.
 
+Same convention extended to `/consumables` (hidden-field style, since its
+mutations are same-page modals like employees) and to `/assets` (a
+different mechanism, since assets spans separate pages rather than modals):
+
+- **`/consumables`**: `filter_category` / `filter_q` / `filter_low` hidden
+  inputs inside every mutating form (เบิก, เพิ่มสต็อก, the shared delete
+  modal, เพิ่มรายการ). Routes rebuild the redirect with
+  `_consumables_list_url(filter_category, filter_q, filter_low)` instead of
+  hardcoding `"/consumables"`, and `form_error()` reopens pass
+  `_consumables_page_ctx(db, category=..., q=..., low=...)` so the
+  background table matches. `/consumables/import` was left on the bare
+  redirect — it's a bulk action, not something triggered from a filtered
+  row.
+- **`/assets`**: can't reuse the hidden-field pattern directly because
+  editing/deleting/releasing/transferring an asset spans three separate
+  pages (list → detail → edit, not a modal on the list itself) and the
+  asset list has far more filter params (`type`, `status`, `department`,
+  `branch`, `q`, `av`, `stale`, `page`) than is practical to thread as
+  named fields everywhere. Instead, `assets_list.html` captures the whole
+  active query string as one opaque value (`{% set list_qs =
+  request.url.query %}`) and appends it as `?back=<urlencoded list_qs>` to
+  every row's detail/edit link. From there `back` just rides along:
+  `asset_detail.html`'s "กลับ" link renders it raw (`/assets?{{ back }}`,
+  since it's already a valid query string); every other place that embeds
+  `back` as a value inside a *new* URL (the edit link, the hidden `<input
+  name="back">` in `asset_form.html`, the redirect after save) re-encodes
+  it with `| urlencode` / `urllib.parse.quote` first, since it may itself
+  contain `&`/`=`. `asset_edit_submit`, `asset_release`, `asset_transfer`,
+  and `asset_delete` all read `back` from the posted form and fold it back
+  into their redirect target so the chain survives edit → save → release →
+  transfer → delete without dropping back to the unfiltered list at any
+  step. `asset_new_submit` doesn't participate — there's no list filter to
+  return to when creating a brand new row.
+
 ## Common tasks
 
 **Add a route**: drop a function in `routers/web.py` (or `legacy.py` /

@@ -2631,23 +2631,25 @@ def _asset_detail_ctx(db: Session, asset: Asset) -> dict:
 
 
 @router.get("/assets/{asset_id}", response_class=HTMLResponse)
-def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db)):
+def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db),
+                 back: str | None = None):
     asset = db.get(Asset, asset_id)
     if not asset:
         return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
     return templates.TemplateResponse(
-        "asset_detail.html", ctx(request, db, **_asset_detail_ctx(db, asset)),
+        "asset_detail.html", ctx(request, db, back=back or "", **_asset_detail_ctx(db, asset)),
     )
 
 
 @router.get("/assets/{asset_id}/edit", response_class=HTMLResponse)
-def asset_edit_form(asset_id: int, request: Request, db: Session = Depends(get_db)):
+def asset_edit_form(asset_id: int, request: Request, db: Session = Depends(get_db),
+                    back: str | None = None):
     asset = db.get(Asset, asset_id)
     if not asset:
         return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
     return templates.TemplateResponse(
         "asset_form.html",
-        ctx(request, db, asset=asset, mode="edit",
+        ctx(request, db, asset=asset, mode="edit", back=back or "",
             employees=_employees_for_picker(db),
             antiviruses=db.query(Antivirus).order_by(Antivirus.name).all()),
     )
@@ -2773,22 +2775,24 @@ async def asset_edit_submit(asset_id: int, request: Request,
         return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
     before = asset_snapshot(asset)
     form = dict(await request.form())
+    back = (form.get("back") or "").strip()
+    detail_url = f"/assets/{asset_id}" + (f"?back={urllib.parse.quote(back)}" if back else "")
     violation = _apply_asset_form(asset, form, db)
     if violation:
-        return flash(f"/assets/{asset_id}", violation, "warning")
+        return flash(detail_url, violation, "warning")
     log_asset_changes(db, asset, before,
                       actor=request.session.get("user", "web"))
     _override_renewal_count(asset, form)
     db.commit()
-    return RedirectResponse(f"/assets/{asset_id}?msg=บันทึกแล้ว&kind=success",
-                            status_code=303)
+    return flash(detail_url, "บันทึกแล้ว")
 
 
 @router.post("/assets/{asset_id}/release")
 def asset_release(asset_id: int, request: Request, db: Session = Depends(get_db),
-                  note: str = Form("")):
+                  note: str = Form(""), back: str = Form("")):
     """Hand the device back to stock. Clears the employee link, flips status
     to Available, logs the reason into AssetHistory."""
+    detail_url = f"/assets/{asset_id}" + (f"?back={urllib.parse.quote(back)}" if back else "")
     asset = db.get(Asset, asset_id)
     if not asset:
         return flash("/assets", "ไม่พบอุปกรณ์", "danger")
@@ -2803,13 +2807,14 @@ def asset_release(asset_id: int, request: Request, db: Session = Depends(get_db)
                       actor=request.session.get("user", "web"),
                       extra_note=note.strip() or None)
     db.commit()
-    return flash(f"/assets/{asset_id}", "ปลดอุปกรณ์ออกจากผู้ใช้แล้ว")
+    return flash(detail_url, "ปลดอุปกรณ์ออกจากผู้ใช้แล้ว")
 
 
 @router.post("/assets/{asset_id}/transfer")
 def asset_transfer(asset_id: int, request: Request, db: Session = Depends(get_db),
-                   employee_id: str = Form(""), note: str = Form("")):
+                   employee_id: str = Form(""), note: str = Form(""), back: str = Form("")):
     """Hand the device to a different (existing) employee."""
+    detail_url = f"/assets/{asset_id}" + (f"?back={urllib.parse.quote(back)}" if back else "")
     asset = db.get(Asset, asset_id)
     if not asset:
         return flash("/assets", "ไม่พบอุปกรณ์", "danger")
@@ -2838,7 +2843,7 @@ def asset_transfer(asset_id: int, request: Request, db: Session = Depends(get_db
                       actor=request.session.get("user", "web"),
                       extra_note=note.strip() or None)
     db.commit()
-    return flash(f"/assets/{asset_id}", f"ย้ายอุปกรณ์ให้ {target.name} แล้ว")
+    return flash(detail_url, f"ย้ายอุปกรณ์ให้ {target.name} แล้ว")
 
 
 @router.post("/assets/{asset_id}/issue-consumable")
@@ -2902,22 +2907,24 @@ async def asset_issue_consumable(asset_id: int, request: Request, db: Session = 
 
 
 @router.post("/assets/{asset_id}/delete")
-def asset_delete(asset_id: int, db: Session = Depends(get_db)):
+def asset_delete(asset_id: int, db: Session = Depends(get_db), back: str = Form("")):
+    list_url = "/assets" + (f"?{back}" if back else "")
+    detail_url = f"/assets/{asset_id}" + (f"?back={urllib.parse.quote(back)}" if back else "")
     asset = db.get(Asset, asset_id)
     if not asset:
-        return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
+        return flash(list_url, "ไม่พบอุปกรณ์", "danger")
     # Ticket.asset_id / ConsumableIssue.asset_id FK to assets.id with no
     # cascade -- hard-deleting an asset with either would 500 on the
     # constraint. Block instead, same pattern as employees_delete.
     has_tickets = db.query(Ticket.id).filter(Ticket.asset_id == asset_id).first() is not None
     has_issues = db.query(ConsumableIssue.id).filter(ConsumableIssue.asset_id == asset_id).first() is not None
     if has_tickets or has_issues:
-        return flash(f"/assets/{asset_id}",
+        return flash(detail_url,
                      "ลบไม่ได้ — เครื่องนี้มีประวัติใบแจ้งซ่อมหรือการเบิกวัสดุผูกอยู่ (เก็บไว้เพื่อรักษาประวัติ)",
                      "danger")
     db.delete(asset)
     db.commit()
-    return RedirectResponse("/assets?msg=ลบเรียบร้อย&kind=success", status_code=303)
+    return flash(list_url, "ลบเรียบร้อย")
 
 
 # --- Excel export ----------------------------------------------------------
@@ -3872,6 +3879,19 @@ def _consumables_page_ctx(db: Session, category: str | None = None,
                 unit_options=_distinct(Consumable.unit))
 
 
+def _consumables_list_url(filter_category: str, filter_q: str, filter_low: str) -> str:
+    """Rebuild the /consumables list URL with whatever filter was active when
+    an action (เบิก/เพิ่มสต็อก/ลบ/เพิ่มรายการ) was triggered, so saving doesn't
+    dump the admin back to the unfiltered list -- same convention as
+    _employees_list_url."""
+    params = {k: v for k, v in {
+        "category": filter_category.strip(), "q": filter_q.strip(), "low": filter_low.strip(),
+    }.items() if v}
+    if not params:
+        return "/consumables"
+    return f"/consumables?{urllib.parse.urlencode(params)}"
+
+
 @router.get("/consumables", response_class=HTMLResponse)
 def consumables_list(request: Request, db: Session = Depends(get_db),
                      category: str | None = None, q: str | None = None,
@@ -3943,11 +3963,17 @@ def consumables_new(
     unit: str = Form("ชิ้น"),
     stock_qty: int = Form(0),
     low_stock_threshold: int = Form(5),
+    filter_category: str = Form(""),
+    filter_q: str = Form(""),
+    filter_low: str = Form(""),
 ):
     values = dict(name=name, category=category, brand=brand, model=model, unit=unit,
                   stock_qty=stock_qty, low_stock_threshold=low_stock_threshold)
+    list_url = _consumables_list_url(filter_category, filter_q, filter_low)
+    page_ctx = _consumables_page_ctx(db, category=filter_category or None,
+                                     q=filter_q or None, low=filter_low or None)
     if not name.strip():
-        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
+        return form_error(request, db, "consumables.html", page_ctx,
                           open_modal="newItemModal",
                           errors={"name": "ต้องมีชื่อรายการ"}, values=values)
     if category not in ConsumableCategory.ALL:
@@ -3962,7 +3988,7 @@ def consumables_new(
         low_stock_threshold=max(0, low_stock_threshold),
     ))
     db.commit()
-    return flash("/consumables", f"เพิ่ม '{name}' แล้ว")
+    return flash(list_url, f"เพิ่ม '{name}' แล้ว")
 
 
 @router.post("/consumables/{cid}/issue")
@@ -3972,19 +3998,25 @@ def consumables_issue(
     department: str = Form(""),
     qty: int = Form(1),
     note: str = Form(""),
+    filter_category: str = Form(""),
+    filter_q: str = Form(""),
+    filter_low: str = Form(""),
 ):
+    list_url = _consumables_list_url(filter_category, filter_q, filter_low)
     item = db.get(Consumable, cid)
     if not item:
-        return flash("/consumables", "ไม่พบรายการ", "danger")
+        return flash(list_url, "ไม่พบรายการ", "danger")
     values = dict(issued_to=issued_to, department=department, qty=qty, note=note)
+    page_ctx = _consumables_page_ctx(db, category=filter_category or None,
+                                     q=filter_q or None, low=filter_low or None)
     to = issued_to.strip()
     if not to:
-        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
+        return form_error(request, db, "consumables.html", page_ctx,
                           open_modal=f"issueModal-{cid}",
                           errors={"issued_to": "ต้องระบุผู้รับ"}, values=values)
     q = max(1, qty)
     if item.stock_qty < q:
-        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
+        return form_error(request, db, "consumables.html", page_ctx,
                           open_modal=f"issueModal-{cid}",
                           errors={"qty": f"สต็อกไม่พอ (เหลือ {item.stock_qty} {item.unit})"},
                           values=values)
@@ -3998,30 +4030,40 @@ def consumables_issue(
         issued_by=request.session.get("user", "web"),
     ))
     db.commit()
-    return flash("/consumables", f"เบิก '{item.name}' × {q} ให้ {to} แล้ว")
+    return flash(list_url, f"เบิก '{item.name}' × {q} ให้ {to} แล้ว")
 
 
 @router.post("/consumables/{cid}/restock")
 def consumables_restock(
     cid: int, db: Session = Depends(get_db),
     qty: int = Form(...),
+    filter_category: str = Form(""),
+    filter_q: str = Form(""),
+    filter_low: str = Form(""),
 ):
+    list_url = _consumables_list_url(filter_category, filter_q, filter_low)
     item = db.get(Consumable, cid)
     if not item:
-        return flash("/consumables", "ไม่พบรายการ", "danger")
+        return flash(list_url, "ไม่พบรายการ", "danger")
     q = max(1, qty)
     item.stock_qty += q
     db.commit()
-    return flash("/consumables", f"เพิ่มสต็อก '{item.name}' อีก {q} {item.unit}")
+    return flash(list_url, f"เพิ่มสต็อก '{item.name}' อีก {q} {item.unit}")
 
 
 @router.post("/consumables/{cid}/delete")
-def consumables_delete(cid: int, db: Session = Depends(get_db)):
+def consumables_delete(
+    cid: int, db: Session = Depends(get_db),
+    filter_category: str = Form(""),
+    filter_q: str = Form(""),
+    filter_low: str = Form(""),
+):
+    list_url = _consumables_list_url(filter_category, filter_q, filter_low)
     item = db.get(Consumable, cid)
     if item:
         db.delete(item)
         db.commit()
-    return flash("/consumables", "ลบรายการแล้ว")
+    return flash(list_url, "ลบรายการแล้ว")
 
 
 # === Consumables bulk import / export ======================================
