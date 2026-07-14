@@ -45,6 +45,24 @@ def web_notify(
     ))
 
 
+def mark_notifications_read_by_link(db: Session, user_id: int | None, link: str) -> None:
+    """Auto-clear a user's unread bell notifications pointing at `link`.
+
+    Handling the underlying case somewhere other than the bell dropdown
+    itself (e.g. approving an asset from /assets/inbox instead of clicking
+    the notification) used to leave the notification unread forever. Call
+    this from the page the notification's `link` points at, so opening
+    that page counts as having seen it regardless of how the user got there.
+    """
+    if not user_id:
+        return
+    (db.query(Notification)
+       .filter(Notification.user_id == user_id,
+               Notification.link == link,
+               Notification.read_at.is_(None))
+       .update({"read_at": datetime.utcnow()}, synchronize_session=False))
+
+
 # --- settings helpers -------------------------------------------------------
 def get_setting(db: Session, key: str, default: str | None = None) -> str | None:
     row = db.get(Setting, key)

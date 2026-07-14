@@ -46,18 +46,32 @@
       {% endfor %}
     </select>
   </div>
+  <div class="col-6 col-md-2">
+    <select class="form-select" name="av">
+      <option value="">-- Antivirus --</option>
+      <option value="all" {% if filters.av=='all' %}selected{% endif %}>ทั้งหมด (เรียงตามวันหมดอายุ)</option>
+      {% for a in antiviruses %}
+      <option value="{{ a }}" {% if filters.av==a %}selected{% endif %}>{{ a }}</option>
+      {% endfor %}
+    </select>
+  </div>
   <div class="col-6 col-md-2 d-grid">
     <button class="btn btn-primary"><i class="bi bi-funnel" aria-hidden="true"></i> กรอง</button>
   </div>
 </form>
 
 {# Active-filter chips for the dashboard alert links #}
-{% if filters.av or filters.stale %}
+{% if filters.av or filters.warranty or filters.stale %}
 <div class="mb-2">
-  {% if filters.av == 'warn' %}
-    <span class="badge bg-warning text-dark">Antivirus ใกล้หมดอายุ (30 วัน)</span>
-  {% elif filters.av == 'expired' %}
-    <span class="badge bg-danger">Antivirus หมดอายุแล้ว</span>
+  {% if filters.av == 'all' %}
+    <span class="badge bg-warning text-dark">Antivirus ทั้งหมด — เรียงตามวันหมดอายุใกล้สุดก่อน</span>
+  {% elif filters.av %}
+    <span class="badge bg-warning text-dark">Antivirus: {{ filters.av }} — เรียงตามวันหมดอายุใกล้สุดก่อน</span>
+  {% endif %}
+  {% if filters.warranty == 'warn' %}
+    <span class="badge bg-warning text-dark">ประกันใกล้หมดอายุ (30 วัน)</span>
+  {% elif filters.warranty == 'expired' %}
+    <span class="badge bg-danger">ประกันหมดอายุแล้ว</span>
   {% endif %}
   {% if filters.stale == '1' %}
     <span class="badge bg-info text-dark">ไม่ sync เกิน 60 วัน</span>
@@ -124,6 +138,15 @@
           <td class="d-none d-md-table-cell">
             <div class="small">{{ asset.antivirus or '—' }}</div>
             {% if asset.antivirus_expiry %}
+              {% if filters.av %}
+                {% set days = (asset.antivirus_expiry - today).days %}
+                <span class="days-badge {% if days <= 7 %}expired{% elif days <= 15 %}soon{% else %}ok{% endif %}" style="font-size:.7rem;padding:1px 6px">
+                  {% if days < 0 %}หมด {{ -days }} วัน
+                  {% elif days == 0 %}วันนี้
+                  {% else %}เหลือ {{ days }} วัน
+                  {% endif %}
+                </span>
+              {% endif %}
               <small class="text-muted">{{ asset.antivirus_expiry }}</small>
             {% endif %}
           </td>

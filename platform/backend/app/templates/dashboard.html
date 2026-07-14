@@ -29,7 +29,7 @@
   </a>
   {% endif %}
   {% if av_expired_count %}
-  <a class="chip warn" href="/assets?av=expired">
+  <a class="chip warn" href="/assets?av=all">
     <span>Antivirus หมดอายุ <strong>{{ av_expired_count }}</strong></span>
   </a>
   {% endif %}
@@ -45,16 +45,10 @@
   {% endif %}
 </div>
 {% endif %}
-{% if av_warn_count or stale_sync_count %}
+{% if stale_sync_count %}
 <div class="alert-fyi mb-2 small text-muted">
   <i class="bi bi-info-circle"></i>
-  {% if av_warn_count %}
-    Antivirus ใกล้หมดอายุ: <a href="/assets?av=warn">{{ av_warn_count }} เครื่อง</a>
-  {% endif %}
-  {% if av_warn_count and stale_sync_count %} · {% endif %}
-  {% if stale_sync_count %}
-    ไม่อัปเดตข้อมูลเกิน 60 วัน: <a href="/assets?stale=1">{{ stale_sync_count }} เครื่อง</a>
-  {% endif %}
+  ไม่อัปเดตข้อมูลเกิน 60 วัน: <a href="/assets?stale=1">{{ stale_sync_count }} เครื่อง</a>
 </div>
 {% endif %}
 
@@ -156,18 +150,18 @@
 {% if warranty_expiring or antivirus_expiring %}
 <div class="card mb-3">
   <div class="card-body">
-    <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+    <div class="mb-2">
       <h2 class="card-title mb-0"><i class="bi bi-shield-check"></i> ประกันและ Antivirus ใกล้หมดอายุ</h2>
-      <small class="text-muted">
-        <span class="days-badge ok" style="font-size:.75rem;padding:1px 6px">≤30 วัน</span>
-        <span class="days-badge soon" style="font-size:.75rem;padding:1px 6px">≤15 วัน</span>
-        <span class="days-badge expired" style="font-size:.75rem;padding:1px 6px">≤7 วัน</span>
-        &nbsp;คลิกรายการเพื่อดูข้อมูลเครื่อง
-      </small>
     </div>
     <div class="row g-3">
       <div class="col-md-6">
         <div class="expiring-col-head">ประกัน</div>
+        {% if warranty_warn_count %}
+        <div class="small text-muted mb-2">
+          <i class="bi bi-info-circle"></i>
+          ประกันใกล้หมดอายุ: <a href="/assets?warranty=warn">{{ warranty_warn_count }} เครื่อง</a>
+        </div>
+        {% endif %}
         {% if warranty_expiring %}
         <ul class="expiring-list">
           {% for a in warranty_expiring %}
@@ -200,6 +194,12 @@
       </div>
       <div class="col-md-6">
         <div class="expiring-col-head">Antivirus</div>
+        {% if av_warn_count %}
+        <div class="small text-muted mb-2">
+          <i class="bi bi-info-circle"></i>
+          Antivirus ใกล้หมดอายุ: <a href="/assets?av=all">{{ av_warn_count }} เครื่อง</a>
+        </div>
+        {% endif %}
         {% if antivirus_expiring %}
         <ul class="expiring-list">
           {% for a in antivirus_expiring %}

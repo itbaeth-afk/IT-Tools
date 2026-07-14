@@ -18,7 +18,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, or_
+from sqlalchemy import func, nullslast, or_
 from sqlalchemy.orm import Session
 
 from .. import assignment, runtime_config, telegram_bot
@@ -1096,6 +1096,12 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
         Asset.antivirus_expiry < today,
     ).scalar() or 0
 
+    warranty_warn_count = db.query(func.count(Asset.id)).filter(
+        Asset.warranty_expiry.isnot(None),
+        Asset.warranty_expiry <= av_warn_cutoff,
+        Asset.warranty_expiry >= today,
+    ).scalar() or 0
+
     stale_sync_count = db.query(func.count(Asset.id)).filter(
         Asset.last_sync.isnot(None),
         Asset.last_sync < stale_cutoff,
@@ -1280,6 +1286,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             resolved_this_week=resolved_this_week,
             av_warn_count=av_warn_count,
             av_expired_count=av_expired_count,
+            warranty_warn_count=warranty_warn_count,
             stale_sync_count=stale_sync_count,
             workload=workload,
             workload_max=workload_max,
@@ -1745,6 +1752,10 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
     ticket = db.get(Ticket, ticket_id)
     if not ticket:
         return RedirectResponse("/tickets?msg=ไม่พบใบงาน&kind=danger", status_code=303)
+    assignment.mark_notifications_read_by_link(
+        db, request.session.get("user_id"), f"/tickets/{ticket_id}",
+    )
+    db.commit()
     staff = (
         db.query(User)
         .filter(User.is_active.is_(True), User.role.in_(UserRole.ALL))
@@ -2325,13 +2336,17 @@ def assets_list(
     type: str | None = None, status: str | None = None,
     department: str | None = None, branch: str | None = None,
     q: str | None = None,
-    av: str | None = None,         # 'warn' = expires <=30 days, 'expired' = past
+    # 'all' = every asset, sorted by AV expiry ascending; a specific brand
+    # name (from the Antivirus options table) additionally filters to that
+    # brand. Either value switches the sort order (see below).
+    av: str | None = None,
+    warranty: str | None = None,   # 'warn' = expires <=30 days (not yet), 'expired' = past
     stale: str | None = None,      # '1' = last_sync > 60 days ago
     page: int = 1,
 ):
     today = date.today()
     stale_cutoff = datetime.utcnow() - timedelta(days=60)
-    av_warn_cutoff = today + timedelta(days=30)
+    warn_cutoff = today + timedelta(days=30)
 
     # Pull each asset with its open-ticket count in one query so the row
     # can show a "ซ่อมอยู่" badge without N+1 lookups.
@@ -2363,16 +2378,18 @@ def assets_list(
             query = query.filter(Employee.department == department)
         if branch:
             query = query.filter(Employee.branch == branch)
-    if av == "warn":
+    if av and av != "all":
+        query = query.filter(Asset.antivirus == av)
+    if warranty == "warn":
         query = query.filter(
-            Asset.antivirus_expiry.isnot(None),
-            Asset.antivirus_expiry >= today,
-            Asset.antivirus_expiry <= av_warn_cutoff,
+            Asset.warranty_expiry.isnot(None),
+            Asset.warranty_expiry >= today,
+            Asset.warranty_expiry <= warn_cutoff,
         )
-    elif av == "expired":
+    elif warranty == "expired":
         query = query.filter(
-            Asset.antivirus_expiry.isnot(None),
-            Asset.antivirus_expiry < today,
+            Asset.warranty_expiry.isnot(None),
+            Asset.warranty_expiry < today,
         )
     if stale == "1":
         query = query.filter(
@@ -2393,20 +2410,35 @@ def assets_list(
             )
         )
 
+    # Picking an Antivirus filter (brand or "all") swaps the default sort
+    # (type -> device code) for nearest-AV-expiry-first -- ascending date
+    # order surfaces already-expired rows (older dates) before soon-to-expire
+    # ones, so one sort covers both "already died" and "about to die".
+    # Same idea for the warranty filter, on its own field.
+    if av:
+        order = (nullslast(Asset.antivirus_expiry.asc()), Asset.id)
+    elif warranty:
+        order = (nullslast(Asset.warranty_expiry.asc()), Asset.id)
+    else:
+        order = (Asset.asset_type, Asset.device_code, Asset.id)
     rows, pagination = paginate(
-        query.order_by(Asset.asset_type, Asset.device_code, Asset.id),
+        query.order_by(*order),
         page=page, per_page=50,
     )
     departments = [d.name for d in db.query(Department).order_by(Department.name).all()]
     branches = [b.name for b in db.query(Branch).order_by(Branch.name).all()]
+    antiviruses = [a.name for a in db.query(Antivirus).order_by(Antivirus.name).all()]
     filters = {"type": type, "status": status, "department": department,
-               "branch": branch, "q": q, "av": av, "stale": stale}
+               "branch": branch, "q": q, "av": av, "warranty": warranty,
+               "stale": stale}
     return templates.TemplateResponse(
         "assets_list.html",
         ctx(request, db, rows=rows, departments=departments, branches=branches,
+            antiviruses=antiviruses,
             filters=filters,
             pagination=pagination,
-            page_query=build_query_string(filters)),
+            page_query=build_query_string(filters),
+            today=today),
     )
 
 
@@ -2460,6 +2492,10 @@ def _assets_inbox_ctx(db: Session) -> dict:
 
 @router.get("/assets/inbox", response_class=HTMLResponse)
 def assets_inbox(request: Request, db: Session = Depends(get_db)):
+    assignment.mark_notifications_read_by_link(
+        db, request.session.get("user_id"), "/assets/inbox",
+    )
+    db.commit()
     return templates.TemplateResponse(
         "assets_inbox.html", ctx(request, db, **_assets_inbox_ctx(db)),
     )
@@ -2636,6 +2672,10 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db),
     asset = db.get(Asset, asset_id)
     if not asset:
         return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
+    assignment.mark_notifications_read_by_link(
+        db, request.session.get("user_id"), f"/assets/{asset_id}",
+    )
+    db.commit()
     return templates.TemplateResponse(
         "asset_detail.html", ctx(request, db, back=back or "", **_asset_detail_ctx(db, asset)),
     )

@@ -33,10 +33,17 @@ Running on TrueNAS Scale at **192.168.0.177:47821** via Docker Compose.
 
 TrueNAS shell commands:
 ```bash
+# Update to latest code — run from the REPO ROOT (not platform/), since
+# git pull needs the repo root but docker compose needs the compose file
+# path, hence the -f flag instead of cd-ing into platform/ first.
+cd /mnt/BAE_Network/it-tools
+git pull
+docker compose -f platform/docker-compose.yml up -d --build app   # rebuild image + restart (required after code changes)
+
+# Day-to-day checks — these run from platform/ instead, so no -f needed
 cd /mnt/BAE_Network/it-tools/platform
 docker compose ps                         # check status
 docker compose logs app --tail=50         # view app logs
-docker compose up -d --build app          # rebuild image + restart (required after code changes)
 ```
 
 > **Important**: the `app` service uses `build: ./backend` — code is baked into the Docker
