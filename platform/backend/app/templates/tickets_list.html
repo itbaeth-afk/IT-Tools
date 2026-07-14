@@ -177,14 +177,4 @@
   </div>
 </div>
 {% include "_pagination.html" %}
-
-<script>
-// Auto-submit on select change — Notion/Linear pattern. Filter button
-// stays as fallback for the text input (Enter / click).
-document.querySelectorAll('[data-auto-submit]').forEach(el => {
-  el.addEventListener('change', () => {
-    document.getElementById('filter-form').submit();
-  });
-});
-</script>
 {% endblock %}

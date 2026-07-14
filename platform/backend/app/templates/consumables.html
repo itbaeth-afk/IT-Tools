@@ -28,7 +28,7 @@
            placeholder="ค้นหา ชื่อ / ยี่ห้อ / รุ่น">
   </div>
   <div class="col-6 col-md-3">
-    <select class="form-select" name="category">
+    <select class="form-select" name="category" data-auto-submit>
       <option value="">-- หมวด --</option>
       {% for c in CATEGORIES %}
       <option value="{{ c }}" {% if filters.category==c %}selected{% endif %}>{{ c }}</option>
@@ -36,13 +36,16 @@
     </select>
   </div>
   <div class="col-6 col-md-2">
-    <select class="form-select" name="low">
+    <select class="form-select" name="low" data-auto-submit>
       <option value="">-- ทั้งหมด --</option>
       <option value="1" {% if filters.low=='1' %}selected{% endif %}>เฉพาะที่ใกล้หมด</option>
     </select>
   </div>
-  <div class="col-12 col-md-2 d-grid">
-    <button class="btn btn-primary"><i class="bi bi-funnel"></i> กรอง</button>
+  <div class="col-6 col-md-1 d-grid">
+    <button class="btn btn-primary" type="submit" title="กดเพื่อกรอง">
+      <i class="bi bi-funnel" aria-hidden="true"></i>
+      <span class="visually-hidden">กรอง</span>
+    </button>
   </div>
 </form>
 

@@ -132,6 +132,19 @@
   });
 })();
 
+// Auto-submit on select change — Notion/Linear pattern, used by every
+// list-page filter bar (assets/consumables/employees/tickets). A small
+// icon-only button stays in each filter form as a fallback for the text
+// search input (Enter / click) — text inputs don't get this treatment
+// themselves since 'change' fires on blur, and submitting mid-typing
+// would reload the page on every stray tab/click.
+document.querySelectorAll('[data-auto-submit]').forEach((el) => {
+  el.addEventListener('change', () => {
+    const form = el.closest('form');
+    if (form) form.submit();
+  });
+});
+
 // "Confirm anyway" buttons (e.g. the duplicate-employee warning banner)
 // carry their flag via a hidden input toggled on click, NOT via the
 // button's own name/value pair -- some browsers drop a submit button's

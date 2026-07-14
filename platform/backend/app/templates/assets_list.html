@@ -23,7 +23,7 @@
     <input class="form-control" name="q" value="{{ filters.q or '' }}" placeholder="ค้น PC name / Serial / ผู้ใช้ / Brand">
   </div>
   <div class="col-6 col-md-2">
-    <select class="form-select" name="type">
+    <select class="form-select" name="type" data-auto-submit>
       <option value="">-- ประเภท --</option>
       {% for t in ASSET_TYPES %}
       <option value="{{ t }}" {% if filters.type==t %}selected{% endif %}>{{ t }}</option>
@@ -31,7 +31,7 @@
     </select>
   </div>
   <div class="col-6 col-md-2">
-    <select class="form-select" name="department">
+    <select class="form-select" name="department" data-auto-submit>
       <option value="">-- แผนก --</option>
       {% for d in departments %}
       <option value="{{ d }}" {% if filters.department==d %}selected{% endif %}>{{ d }}</option>
@@ -39,7 +39,7 @@
     </select>
   </div>
   <div class="col-6 col-md-2">
-    <select class="form-select" name="status">
+    <select class="form-select" name="status" data-auto-submit>
       <option value="">-- สถานะ --</option>
       {% for s in ASSET_STATUSES %}
       <option value="{{ s }}" {% if filters.status==s %}selected{% endif %}>{{ s }}</option>
@@ -47,7 +47,7 @@
     </select>
   </div>
   <div class="col-6 col-md-2">
-    <select class="form-select" name="av">
+    <select class="form-select" name="av" data-auto-submit>
       <option value="">-- Antivirus --</option>
       <option value="all" {% if filters.av=='all' %}selected{% endif %}>ทั้งหมด (เรียงตามวันหมดอายุ)</option>
       {% for a in antiviruses %}
@@ -55,8 +55,11 @@
       {% endfor %}
     </select>
   </div>
-  <div class="col-6 col-md-2 d-grid">
-    <button class="btn btn-primary"><i class="bi bi-funnel" aria-hidden="true"></i> กรอง</button>
+  <div class="col-6 col-md-1 d-grid">
+    <button class="btn btn-primary" type="submit" title="กดเพื่อกรอง">
+      <i class="bi bi-funnel" aria-hidden="true"></i>
+      <span class="visually-hidden">กรอง</span>
+    </button>
   </div>
 </form>
 

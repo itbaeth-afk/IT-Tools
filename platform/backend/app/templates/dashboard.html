@@ -155,13 +155,15 @@
     </div>
     <div class="row g-3">
       <div class="col-md-6">
-        <div class="expiring-col-head">ประกัน</div>
-        {% if warranty_warn_count %}
-        <div class="small text-muted mb-2">
-          <i class="bi bi-info-circle"></i>
-          ประกันใกล้หมดอายุ: <a href="/assets?warranty=warn">{{ warranty_warn_count }} เครื่อง</a>
+        <div class="expiring-col-head d-flex justify-content-between align-items-center flex-wrap gap-1">
+          <span>ประกัน</span>
+          {% if warranty_warn_count %}
+          <small class="text-muted fw-normal">
+            <i class="bi bi-info-circle"></i>
+            ใกล้หมดอายุ: <a href="/assets?warranty=warn">{{ warranty_warn_count }} เครื่อง</a>
+          </small>
+          {% endif %}
         </div>
-        {% endif %}
         {% if warranty_expiring %}
         <ul class="expiring-list">
           {% for a in warranty_expiring %}
@@ -193,13 +195,15 @@
         {% endif %}
       </div>
       <div class="col-md-6">
-        <div class="expiring-col-head">Antivirus</div>
-        {% if av_warn_count %}
-        <div class="small text-muted mb-2">
-          <i class="bi bi-info-circle"></i>
-          Antivirus ใกล้หมดอายุ: <a href="/assets?av=all">{{ av_warn_count }} เครื่อง</a>
+        <div class="expiring-col-head d-flex justify-content-between align-items-center flex-wrap gap-1">
+          <span>Antivirus</span>
+          {% if av_warn_count %}
+          <small class="text-muted fw-normal">
+            <i class="bi bi-info-circle"></i>
+            ใกล้หมดอายุ: <a href="/assets?av=all">{{ av_warn_count }} เครื่อง</a>
+          </small>
+          {% endif %}
         </div>
-        {% endif %}
         {% if antivirus_expiring %}
         <ul class="expiring-list">
           {% for a in antivirus_expiring %}
