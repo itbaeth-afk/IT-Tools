@@ -24,8 +24,11 @@
 
 <form class="filter-row row g-2" method="get">
   <div class="col-12 col-md-5">
-    <input class="form-control" name="q" value="{{ filters.q or '' }}"
-           placeholder="ค้นหา ชื่อ / ยี่ห้อ / รุ่น">
+    <div class="input-group">
+      <input class="form-control" name="q" value="{{ filters.q or '' }}"
+             placeholder="ค้นหา ชื่อ / ยี่ห้อ / รุ่น">
+      <button class="btn btn-primary" type="submit"><i class="bi bi-search" aria-hidden="true"></i> ค้นหา</button>
+    </div>
   </div>
   <div class="col-6 col-md-3">
     <select class="form-select" name="category" data-auto-submit>
@@ -40,12 +43,6 @@
       <option value="">-- ทั้งหมด --</option>
       <option value="1" {% if filters.low=='1' %}selected{% endif %}>เฉพาะที่ใกล้หมด</option>
     </select>
-  </div>
-  <div class="col-6 col-md-1 d-grid">
-    <button class="btn btn-primary" type="submit" title="กดเพื่อกรอง">
-      <i class="bi bi-funnel" aria-hidden="true"></i>
-      <span class="visually-hidden">กรอง</span>
-    </button>
   </div>
 </form>
 

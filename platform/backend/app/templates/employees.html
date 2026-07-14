@@ -20,7 +20,10 @@
 
 <form class="filter-row row g-2 mb-3" method="get">
   <div class="col-12 col-md-5">
-    <input class="form-control" name="q" value="{{ filters.q or '' }}" placeholder="ค้นชื่อพนักงาน">
+    <div class="input-group">
+      <input class="form-control" name="q" value="{{ filters.q or '' }}" placeholder="ค้นชื่อพนักงาน">
+      <button class="btn btn-primary" type="submit"><i class="bi bi-search" aria-hidden="true"></i> ค้นหา</button>
+    </div>
   </div>
   <div class="col-6 col-md-3">
     <select class="form-select" name="department" data-auto-submit>
@@ -37,12 +40,6 @@
       <option value="{{ b.name }}" {% if filters.branch==b.name %}selected{% endif %}>{{ b.name }}</option>
       {% endfor %}
     </select>
-  </div>
-  <div class="col-6 col-md-1 d-grid">
-    <button class="btn btn-primary" type="submit" title="กดเพื่อกรอง">
-      <i class="bi bi-funnel" aria-hidden="true"></i>
-      <span class="visually-hidden">กรอง</span>
-    </button>
   </div>
   {% if filters.q or filters.department or filters.branch %}
   <div class="col-12">

@@ -25,8 +25,11 @@
 
 <form class="filter-row row g-2" method="get" id="filter-form">
   <div class="col-md-3">
-    <input class="form-control" name="q" value="{{ filters.q or '' }}"
-           placeholder="ค้นหา (รหัส, ชื่อเรื่อง, ผู้แจ้ง)">
+    <div class="input-group">
+      <input class="form-control" name="q" value="{{ filters.q or '' }}"
+             placeholder="ค้นหา (รหัส, ชื่อเรื่อง, ผู้แจ้ง)">
+      <button class="btn btn-primary" type="submit"><i class="bi bi-search" aria-hidden="true"></i> ค้นหา</button>
+    </div>
   </div>
   <div class="col-md-2">
     <select class="form-select" name="status" data-auto-submit>
@@ -61,12 +64,7 @@
       {% endfor %}
     </select>
   </div>
-  <div class="col-md-1 d-grid">
-    <button class="btn btn-primary" type="submit" title="กดเพื่อกรอง">
-      <i class="bi bi-funnel" aria-hidden="true"></i>
-      <span class="visually-hidden">กรอง</span>
-    </button>
-  </div>
+
 </form>
 
 {# === Active-filter chip readout + result count ========================= #}

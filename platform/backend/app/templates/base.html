@@ -133,11 +133,11 @@
 })();
 
 // Auto-submit on select change — Notion/Linear pattern, used by every
-// list-page filter bar (assets/consumables/employees/tickets). A small
-// icon-only button stays in each filter form as a fallback for the text
-// search input (Enter / click) — text inputs don't get this treatment
-// themselves since 'change' fires on blur, and submitting mid-typing
-// would reload the page on every stray tab/click.
+// list-page filter bar (assets/consumables/employees/tickets). The text
+// search field doesn't get this treatment -- it keeps its own attached
+// "ค้นหา" button (input-group) instead, since auto-submitting a text
+// field on 'change' would fire on every stray blur/tab, not just when
+// the admin is actually done typing.
 document.querySelectorAll('[data-auto-submit]').forEach((el) => {
   el.addEventListener('change', () => {
     const form = el.closest('form');
