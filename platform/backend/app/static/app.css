@@ -193,7 +193,6 @@ h3.card-title { font-size: 1rem; }
 .badge.bg-prio-low    { background: #475569 !important; }   /* slate-600, 7.6:1 */
 .badge.bg-prio-normal { background: #1d4ed8 !important; }   /* blue-700, 8.6:1 */
 .badge.bg-prio-high   { background: #b45309 !important; }   /* amber-700, 5.6:1 */
-.badge.bg-prio-urgent { background: #b91c1c !important; }   /* red-700, 7.0:1 */
 
 .badge.bg-type-PC        { background: #1d4ed8 !important; }    /* blue-700 */
 .badge.bg-type-Notebook  { background: #0369a1 !important; }    /* sky-700, 5.2:1 */

@@ -197,7 +197,7 @@
       <div class="chk {% if ticket.priority in ['normal', 'low'] %}checked{% endif %}">
         <span class="box"></span>ปกติ
       </div>
-      <div class="chk {% if ticket.priority in ['high', 'urgent'] %}checked{% endif %}">
+      <div class="chk {% if ticket.priority == 'high' %}checked{% endif %}">
         <span class="box"></span>ด่วน ภายในวันที่
         <span style="border-bottom:1px dotted #555; flex:1; padding:0 4px;">
           {{ ticket.due_date.strftime('%d/%m/%Y') if ticket.due_date else '' }}

@@ -101,28 +101,40 @@ def _warranty_checker_loop() -> None:
                 if admin_ids:
                     for trigger_days in (3, 0):
                         target = today + timedelta(days=trigger_days)
-                        suffix = f"{trigger_days}d"
                         checks = [
                             (Asset.warranty_expiry,  WebNotificationKind.WARRANTY_EXPIRING,  "ประกัน"),
                             (Asset.antivirus_expiry, WebNotificationKind.ANTIVIRUS_EXPIRING, "Antivirus"),
                         ]
                         for field, kind, label in checks:
                             for asset in db.query(Asset).filter(field == target).all():
-                                dedup = f"[dedup:{kind}_{asset.id}_{suffix}]"
+                                if asset.employee:
+                                    who = asset.employee.name
+                                    if asset.employee.department:
+                                        who += f" {asset.employee.department}"
+                                else:
+                                    who = asset.pc_name or asset.device_code or asset.serial_number or f"#{asset.id}"
+                                link = f"/assets/{asset.id}"
+                                if trigger_days == 0:
+                                    title = f"{label}หมดอายุแล้ว: {who}"
+                                    body  = f"{label}ของ {who} หมดอายุวันนี้"
+                                else:
+                                    title = f"{label}ใกล้หมดอายุ: {who}"
+                                    body  = f"{label}ของ {who} จะหมดอายุในอีก {trigger_days} วัน"
+                                # Dedup on (kind, link, title) instead of an embedded
+                                # marker string in body -- title already differs
+                                # deterministically between the T-3 and T-0 trigger,
+                                # so this is exactly as unique without leaking an
+                                # internal tag into what the admin actually reads
+                                # (previously showed literally as
+                                # "... [dedup:antivirus_expiring_34_3d]" in the bell).
                                 if db.query(Notification).filter(
                                     Notification.kind == kind,
-                                    Notification.body.contains(dedup),
+                                    Notification.link == link,
+                                    Notification.title == title,
                                 ).first():
                                     continue
-                                name = asset.pc_name or asset.device_code or asset.serial_number or f"#{asset.id}"
-                                if trigger_days == 0:
-                                    title = f"{label}หมดอายุแล้ว: {name}"
-                                    body  = f"{label}ของ {name} หมดอายุวันนี้ {dedup}"
-                                else:
-                                    title = f"{label}ใกล้หมดอายุ: {name}"
-                                    body  = f"{label}ของ {name} จะหมดอายุในอีก {trigger_days} วัน {dedup}"
                                 for uid in admin_ids:
-                                    web_notify(db, uid, kind, title, body=body, link=f"/assets/{asset.id}")
+                                    web_notify(db, uid, kind, title, body=body, link=link)
                     db.commit()
         except Exception:
             log.exception("Warranty checker error")

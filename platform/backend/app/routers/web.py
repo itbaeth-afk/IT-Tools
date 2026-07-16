@@ -99,6 +99,7 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
         "TICKET_OPEN_STATES": TicketStatus.OPEN_STATES,
         "TICKET_CATEGORIES": TicketCategory.ALL,
         "PRIORITIES": Priority.ALL,
+        "PRIORITY_LABELS": Priority.LABELS,
         "ROLES": Role.ALL,
         # Thai labels for the 3 ticket statuses
         "STATUS_LABELS": {
@@ -933,6 +934,15 @@ def users_toggle_available(user_id: int, db: Session = Depends(get_db)):
     return flash(_USERS_FLASH_URL, "อัปเดตสถานะ ว่าง/ไม่ว่าง แล้ว")
 
 
+@router.post("/users/{user_id}/toggle-notify-telegram")
+def users_toggle_notify_telegram(user_id: int, db: Session = Depends(get_db)):
+    user = db.get(User, user_id)
+    if user:
+        user.notify_telegram = not user.notify_telegram
+        db.commit()
+    return flash(_USERS_FLASH_URL, "อัปเดตการรับแจ้งเตือน Telegram แล้ว")
+
+
 @router.post("/users/{user_id}/role")
 def users_set_role(user_id: int, request: Request, db: Session = Depends(get_db),
                    role: str = Form(...)):
@@ -1064,7 +1074,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
     open_count = sum(by_status[s] for s in TicketStatus.OPEN_STATES)
 
     urgent_count = db.query(func.count(Ticket.id)).filter(
-        Ticket.priority.in_([Priority.URGENT, Priority.HIGH]),
+        Ticket.priority == Priority.HIGH,
         Ticket.status.in_(TicketStatus.OPEN_STATES),
     ).scalar() or 0
 
@@ -1380,11 +1390,7 @@ def tickets_list(
     if category:
         query = query.filter(Ticket.category == category)
     if priority:
-        if priority == "urgent":
-            # treat the chip click as "high or urgent" for usefulness
-            query = query.filter(Ticket.priority.in_([Priority.URGENT, Priority.HIGH]))
-        else:
-            query = query.filter(Ticket.priority == priority)
+        query = query.filter(Ticket.priority == priority)
     if branch:
         query = query.filter(Ticket.branch == branch)
     if assignee_id:
@@ -1437,8 +1443,8 @@ def tickets_list(
             t.age_days = 0
             t.age_label = ""
 
-        # Row stripe — red for urgent open, amber for stalled >= 2 days
-        if (t.priority in (Priority.URGENT, Priority.HIGH)
+        # Row stripe — red for high-priority open, amber for stalled >= 2 days
+        if (t.priority == Priority.HIGH
                 and t.status != TicketStatus.DONE):
             t.row_urgency = "high"
         elif (t.status == TicketStatus.STALLED and t.age_days >= 2):

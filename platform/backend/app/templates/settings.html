@@ -87,6 +87,7 @@
               <th class="d-none d-lg-table-cell">Telegram</th>
               <th class="text-center">สถานะ</th>
               <th class="text-center d-none d-md-table-cell">ใช้งาน</th>
+              <th class="text-center d-none d-lg-table-cell">รับแจ้งเตือน Telegram</th>
               <th class="text-end" style="min-width: 200px">จัดการ</th>
             </tr>
           </thead>
@@ -135,6 +136,15 @@
                   <button class="btn btn-sm {% if u.is_active %}btn-outline-secondary{% else %}btn-outline-success{% endif %}"
                           {% if u.id == current_user_id %}disabled{% endif %}>
                     <i class="bi {{ 'bi-toggle-on' if u.is_active else 'bi-toggle-off' }}"></i>
+                  </button>
+                </form>
+              </td>
+              <td class="text-center d-none d-lg-table-cell">
+                <form method="post" action="/users/{{ u.id }}/toggle-notify-telegram" class="d-inline">
+                  <button class="btn btn-sm {% if u.notify_telegram %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
+                          {% if not u.telegram_chat_id %}disabled{% endif %}
+                          title="{% if not u.telegram_chat_id %}ผูก Telegram ID ก่อนจึงจะรับแจ้งเตือนได้{% else %}{% if u.notify_telegram %}ปิดรับแจ้งเตือน{% else %}เปิดรับแจ้งเตือน{% endif %}{% endif %}">
+                    <i class="bi {{ 'bi-toggle-on' if u.notify_telegram else 'bi-toggle-off' }}"></i>
                   </button>
                 </form>
               </td>
@@ -448,7 +458,7 @@
               <tr class="{% if not t.is_active %}text-muted{% endif %}">
                 <td>{{ t.name }}{% if t.description %}<br><small class="text-muted">{{ t.description }}</small>{% endif %}</td>
                 <td><span class="badge bg-secondary">{{ t.category }}</span></td>
-                <td><span class="badge bg-prio-{{ t.priority }}">{{ t.priority }}</span></td>
+                <td><span class="badge bg-prio-{{ t.priority }}">{{ PRIORITY_LABELS.get(t.priority, t.priority) }}</span></td>
                 <td>
                   {% if t.is_active %}<span class="badge bg-success">ใช้งาน</span>
                   {% else %}<span class="badge bg-secondary">ปิด</span>{% endif %}
@@ -886,7 +896,7 @@
             <label class="form-label">ความสำคัญ</label>
             {% set cur_prio = form_values.priority if (new_topic_open and form_values) else 'normal' %}
             <select class="form-select" name="priority">
-              {% for p in PRIORITIES %}<option value="{{ p }}" {% if p==cur_prio %}selected{% endif %}>{{ p }}</option>{% endfor %}
+              {% for p in PRIORITIES %}<option value="{{ p }}" {% if p==cur_prio %}selected{% endif %}>{{ PRIORITY_LABELS.get(p, p) }}</option>{% endfor %}
             </select>
           </div>
         </div>
@@ -933,7 +943,7 @@
             <label class="form-label">ความสำคัญ</label>
             {% set cur_prio = form_values.priority if (edit_topic_open and form_values) else t.priority %}
             <select class="form-select" name="priority">
-              {% for p in PRIORITIES %}<option value="{{ p }}" {% if cur_prio==p %}selected{% endif %}>{{ p }}</option>{% endfor %}
+              {% for p in PRIORITIES %}<option value="{{ p }}" {% if cur_prio==p %}selected{% endif %}>{{ PRIORITY_LABELS.get(p, p) }}</option>{% endfor %}
             </select>
           </div>
         </div>

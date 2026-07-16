@@ -32,10 +32,19 @@ from .models import (
 def web_notify(
     db: Session, user_id: int | None, kind: str, title: str,
     *, body: str | None = None, link: str | None = None,
+    mirror_telegram: bool = True,
 ) -> None:
     """Drop a row into the in-app notifications table. The user sees it
     in the topbar bell dropdown on their next page load. No-op if
     user_id is None (don't notify when no recipient is set).
+
+    When `mirror_telegram` is True (the default) and the recipient is
+    active, has a linked telegram_chat_id, and has notify_telegram
+    checked, the same title/body is also queued to NotificationOutbox
+    as a NotificationKind.BELL_MIRROR row so the bot pushes it too.
+    Callers that already arrange their own dedicated Telegram push for
+    this exact event (see _enqueue_new_ticket_admin_pings) pass
+    mirror_telegram=False to avoid sending it twice.
     """
     if not user_id:
         return
@@ -43,6 +52,15 @@ def web_notify(
         user_id=user_id, kind=kind,
         title=title, body=body, link=link,
     ))
+    if not mirror_telegram:
+        return
+    user = db.get(User, user_id)
+    if user and user.is_active and user.telegram_chat_id and user.notify_telegram:
+        db.add(NotificationOutbox(
+            kind=NotificationKind.BELL_MIRROR,
+            chat_id=user.telegram_chat_id,
+            payload=json.dumps({"title": title, "body": body}, ensure_ascii=False),
+        ))
 
 
 def mark_notifications_read_by_link(db: Session, user_id: int | None, link: str) -> None:
@@ -163,6 +181,10 @@ def assign_new_ticket(db: Session, ticket: Ticket) -> User | None:
                 title=f"งานใหม่ {ticket.code}",
                 body=ticket.title,
                 link=f"/tickets/{ticket.id}",
+                # _enqueue_new_ticket_admin_pings sends this assignee its own
+                # dedicated (nicely-formatted, action-button) Telegram push
+                # for the same event -- don't also fire the generic mirror.
+                mirror_telegram=False,
             )
             return user
     return None

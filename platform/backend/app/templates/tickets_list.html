@@ -44,7 +44,7 @@
     <select class="form-select" name="priority" data-auto-submit>
       <option value="">-- ความสำคัญ --</option>
       {% for p in PRIORITIES %}
-      <option value="{{ p }}" {% if filters.priority==p %}selected{% endif %}>{{ p }}</option>
+      <option value="{{ p }}" {% if filters.priority==p %}selected{% endif %}>{{ PRIORITY_LABELS.get(p, p) }}</option>
       {% endfor %}
     </select>
   </div>
@@ -112,7 +112,7 @@
           <td><a href="/tickets/{{ t.id }}" class="text-decoration-none fw-semibold">{{ t.code }}</a></td>
           <td class="col-title-truncate">{{ t.title }}</td>
           <td class="d-none d-md-table-cell"><span class="badge bg-secondary">{{ t.category or '-' }}</span></td>
-          <td><span class="badge bg-prio-{{ t.priority }}">{{ t.priority }}</span></td>
+          <td><span class="badge bg-prio-{{ t.priority }}">{{ PRIORITY_LABELS.get(t.priority, t.priority) }}</span></td>
           <td class="d-none d-lg-table-cell">
             {% if t.asset %}
               <a href="/assets/{{ t.asset.id }}" class="text-decoration-none">

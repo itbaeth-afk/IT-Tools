@@ -114,11 +114,11 @@ class TicketResult:
 
 
 class Priority:
-    LOW = "low"
-    NORMAL = "normal"       # ปกติ
-    HIGH = "high"
-    URGENT = "urgent"       # ด่วน
-    ALL = (LOW, NORMAL, HIGH, URGENT)
+    LOW = "low"          # ต่ำ
+    NORMAL = "normal"    # ปกติ
+    HIGH = "high"        # ด่วน
+    ALL = (LOW, NORMAL, HIGH)
+    LABELS = {LOW: "ต่ำ", NORMAL: "ปกติ", HIGH: "ด่วน"}
 
 
 class AssignmentMode:
@@ -448,7 +448,8 @@ class NotificationKind:
     TICKET_STATUS = "ticket_status"      # reporter or admin → status change
     TICKET_CREATED_ADMIN = "ticket_admin_created"  # broadcast to IT admins
     TICKET_ASSIGNED = "ticket_assigned"  # to the new assignee
-    ALL = (TICKET_STATUS, TICKET_CREATED_ADMIN, TICKET_ASSIGNED)
+    BELL_MIRROR = "bell_mirror"          # generic web-bell → Telegram mirror, see web_notify()
+    ALL = (TICKET_STATUS, TICKET_CREATED_ADMIN, TICKET_ASSIGNED, BELL_MIRROR)
 
 
 class WebNotificationKind:
@@ -582,6 +583,14 @@ class User(Base):
     # Staff/assignee fields (folded in from the old Staff table):
     telegram_chat_id = Column(String(50), unique=True)
     is_available = Column(Boolean, default=True, nullable=False)
+    # Opt-in mirror of this user's own web bell notifications (ticket
+    # assigned/status, asset pending, warranty/AV expiring, ...) to
+    # Telegram -- see NotificationKind.BELL_MIRROR. Independent of the
+    # employee-facing ticket-status pushes (enqueue_status_notification)
+    # and the always-on new-ticket admin pings (_enqueue_new_ticket_admin_pings),
+    # neither of which this flag gates. Defaults True so a freshly created
+    # account behaves like every account did before this flag existed.
+    notify_telegram = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 

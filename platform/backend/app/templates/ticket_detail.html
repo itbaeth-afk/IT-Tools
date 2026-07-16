@@ -4,7 +4,7 @@
   <h1>
     <i class="bi bi-ticket-detailed"></i> {{ ticket.code }}
     <span class="badge bg-status-{{ ticket.status }} ms-2">{{ STATUS_LABELS.get(ticket.status, ticket.status) }}</span>
-    <span class="badge bg-prio-{{ ticket.priority }}">{{ ticket.priority }}</span>
+    <span class="badge bg-prio-{{ ticket.priority }}">{{ PRIORITY_LABELS.get(ticket.priority, ticket.priority) }}</span>
   </h1>
   <div class="actions">
     <a href="/tickets/{{ ticket.id }}/print" target="_blank" class="btn btn-outline-primary">

@@ -351,8 +351,61 @@ notifications are never auto-deleted.
 
 **Warranty/AV notifications**: `_warranty_checker_loop()` in `main.py`
 fires one notification at T-3 days and one at T-0 (expired) per asset.
-Deduplication uses a `[dedup:<kind>_<asset_id>_<trigger>]` tag in the
-`body` field — check before inserting to avoid re-sending.
+Deduplication checks `(Notification.kind, .link, .title)` against what's
+already been sent for that asset before inserting — `title` alone
+already differs deterministically between the T-3 and T-0 wording, so
+no extra marker is needed. **Do not go back to embedding a `[dedup:...]`
+tag inside `body`** — that used to leak the literal tag text into what
+the admin actually reads on both the bell and (now) its Telegram mirror,
+e.g. "...จะหมดอายุในอีก 3 วัน [dedup:antivirus_expiring_34_3d]". The person
+identifier shown (`who`) is the asset's **employee name + department**
+(e.g. "ปนัดดา QC") when the asset has an owner, falling back to
+`pc_name`/`device_code`/`serial_number` only for unowned stock assets —
+not the machine's `pc_name`, which used to be shown even for
+owned assets and read as meaningless internal jargon to an admin
+skimming the bell.
+
+**Generic bell → Telegram mirror (`User.notify_telegram`)**:
+`web_notify()` (`assignment.py`) mirrors *every* web bell notification
+it creates to Telegram as a `NotificationKind.BELL_MIRROR` /
+`NotificationOutbox` row — title + body verbatim, no per-kind template —
+gated on three conditions all being true for that specific recipient:
+`User.is_active`, a linked `User.telegram_chat_id`, and
+`User.notify_telegram` checked. `notify_telegram` defaults `True` in the
+DB column, so a freshly created account (or any account before this
+column existed) keeps behaving exactly as before. Toggled per-account
+via the "รับแจ้งเตือน Telegram" column on `/settings?tab=staff`
+(`/users/{id}/toggle-notify-telegram`) — disabled in the UI whenever
+that user has no `telegram_chat_id` linked, since there's nowhere to
+send it.
+- Pass `mirror_telegram=False` to `web_notify()` at any call site that
+  already arranges its own dedicated, differently-formatted Telegram
+  push for the same event — currently `assign_new_ticket()`'s
+  round-robin-assignee call and `_enqueue_new_ticket_admin_pings()`'s
+  pool-broadcast call, both of which already add a nicely-templated
+  `NotificationKind.TICKET_ASSIGNED`/`TICKET_CREATED_ADMIN` outbox row
+  (with `kb_ticket_actions` buttons) for that same recipient a few lines
+  earlier in the same request. Passing the default `True` there too
+  would double-send: one nicely formatted message, one generic
+  bell-mirror echo of the same event.
+- **This flag never affects the employee-facing channels** —
+  `enqueue_status_notification()` (ticket status → reporter) and
+  `_enqueue_new_ticket_admin_pings()`'s own unconditional
+  `NotificationOutbox` add (new ticket → assignee/pool, regardless of
+  `notify_telegram`) are untouched by design. An admin unchecking
+  "รับแจ้งเตือน Telegram" opts out of the generic mirror (asset-pending,
+  warranty/AV, ticket reassigned-to-them, ticket status change on a
+  ticket they're the assignee of) but still gets pinged normally the
+  moment a new ticket actually lands on them — that path was a deliberate
+  prior design decision ("notifications must arrive on both channels")
+  and stays ungated.
+
+DB migration (run once on each environment):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_telegram BOOLEAN DEFAULT TRUE NOT NULL;
+"
+```
 
 ## UI text conventions
 
@@ -761,18 +814,72 @@ Key state machine in `telegram_bot.py`:
 1. User sends `/new` → picks **category** (inline keyboard)
 2. Bot shows **asset list** for that category with "✏️ พิมพ์ชื่ออุปกรณ์เอง" option
 3. If manual → bot asks for device name (state `device_name`), then picks priority
-4. If asset selected → picks **priority** directly
-5. If priority = **ด่วน (high)** → bot asks for **due date** (DD/MM/YYYY) (state `due_date`); includes "ข้าม" button
-6. Bot asks for **description** (state `description`) showing a summary of what was picked
-7. Bot calls `_create_ticket()` which sets `ticket.due_date` and `ticket.branch = emp.branch`
+4. If asset selected → picks **priority** directly — **ต่ำ (low) / ปกติ (normal) / ด่วน (high)**,
+   all three, matching `Priority.ALL`
+5. If priority = **ด่วน (high)** → bot asks for **due date** (DD/MM/YYYY) (state `due_date`) —
+   **mandatory, no skip button**. Re-prompts in place (same message, via `edit()`) with an
+   inline `⚠️` error if the typed text doesn't parse as DD/MM/YYYY or is in the past,
+   instead of silently dropping it or creating the ticket anyway.
+6. Bot asks for **description** (state `description`) showing a summary of what was picked —
+   **mandatory, no skip button**. Re-prompts in place if the trimmed text is under
+   `_MIN_DESCRIPTION_LEN` (10, mirrors `ticket_new_submit()`'s server-side check on the
+   web form so both channels hold reporters to the same bar).
+7. Bot shows a **review screen** (`_confirm_new_ticket()`, state `confirm`) — everything
+   picked so far (category, priority, device, due date, full description) plus two
+   buttons: "✅ ส่งใบงาน" (`confirm_new` — actually calls `_create_ticket()`) and
+   "❌ ยกเลิก" (`end` — ends the conversation outright; per user decision this does
+   **not** loop back to re-collect answers, the user must type `/new` again to restart).
+   No ticket exists until "✅ ส่งใบงาน" is tapped.
+8. Bot calls `_create_ticket()` which sets `ticket.due_date` and `ticket.branch = emp.branch`
 
-**Keyboard expiry**: all inline keyboards expire after 5 minutes (`_KB_TTL = 300`).
+**Keyboard expiry**: all inline keyboards expire after 5 minutes (`_KB_TTL = 300`) —
+kept at 5 minutes deliberately (confirmed with the user, not a bug to "fix" to 10).
 `_kb_expires[f"{chat_id}:{message_id}"]` holds the expiry timestamp.
 `send()` and `edit()` auto-register expiry when `reply_markup` has `inline_keyboard`.
 `handle_callback()` checks expiry at the top and edits the message to "หมดอายุแล้ว" for late taps.
 
+**The `end` callback always clears `_chat_state[chat_id]`.** Found missing
+during the review-screen work: tapping "ยกเลิก" mid-flow (e.g. from the
+due_date or description step, both of which wait for a plain-text reply)
+used to leave the old `flow`/`step` sitting in `_chat_state` since only
+the *expired-keyboard* path popped it. The next unrelated text message
+the user sent then got silently reinterpreted as a reply to the
+abandoned question. Any future early-return branch in `handle_callback`
+that ends a `/new`-flow conversation must also pop `_chat_state`.
+
 **Downtime from bot tickets** (set at close time by `ticket_resolve()`, not at creation):
 same rules as web — high+due_date → `due_date 23:59 − created_at`, else `now − created_at`.
+
+### Priority (`Priority` in `models.py`)
+
+Only 3 levels exist: `LOW` / `NORMAL` / `HIGH` (`Priority.ALL`), Thai labels in
+`Priority.LABELS` (ต่ำ / ปกติ / ด่วน). **`URGENT` was removed** — it was never
+actually reachable from any real UI (the bot only ever offered
+normal/high; the web `ticket_new.html` form only ever offered
+normal/high; the only place a raw "urgent" string could have been typed
+was the free-text `PRIORITIES` `<select>` in Settings → หัวข้อแจ้งซ่อม, and
+no `TicketTopic`'s `priority` is actually wired into any ticket-creation
+path yet) — confirmed zero `Ticket`/`TicketTopic` rows had it before
+removal. Don't re-add it.
+- **Any template showing a priority value to a user must go through
+  `PRIORITY_LABELS.get(p, p)`** (injected in `ctx()`, same pattern as
+  `STATUS_LABELS`) — never render `{{ ticket.priority }}` raw. This was
+  found broken (raw "low"/"normal"/"high"/"urgent" shown in English) in
+  the priority badges on `ticket_detail.html`, `tickets_list.html`,
+  `dashboard.html`, and `settings.html`'s topics table, plus the filter
+  `<select>` on `/tickets` and the priority `<select>` on both topic
+  modals in Settings — all fixed to use `PRIORITY_LABELS`. `TICKET_CATEGORIES`
+  has the same raw-value bug in the same two topic modals (category
+  `<select>`s) and in the topics table — not fixed yet, flagged for a
+  future pass since it wasn't part of the priority cleanup.
+- `telegram_bot.py`'s Telegram-side priority label lookups (`_render_outbox`,
+  `_enqueue_new_ticket_admin_pings`, `_ask_description`) all read from the
+  same `Priority.LABELS` / `_PRIO_EMOJI` — don't reintroduce a separate
+  hardcoded `_PRIORITY_LABEL` dict that can drift out of sync.
+- Printed F-IT-01 (`ticket_print.html`) still only has 2 physical
+  checkboxes ("ปกติ" / "ด่วน ภายในวันที่") — `low` groups under "ปกติ"
+  (`ticket.priority in ['normal', 'low']`), matching the original paper
+  form's layout, which has no 3rd box. Don't add one.
 
 ## Consumables (วัสดุสิ้นเปลือง)
 
@@ -1138,6 +1245,36 @@ development is unaffected either way.
 
 ## Things to NOT do
 
+- Don't call `web_notify()` with the default `mirror_telegram=True` at a
+  call site that already adds its own `NotificationOutbox` row for the
+  same event (currently `assign_new_ticket()`'s round-robin path and
+  `_enqueue_new_ticket_admin_pings()`'s pool-broadcast path) — see
+  "Notification model". It double-sends: the dedicated nicely-formatted
+  push plus a redundant generic `BELL_MIRROR` echo.
+- Don't call `_create_ticket()` directly from the description text step —
+  it must go through `_confirm_new_ticket()` first (see "Telegram bot
+  (`/new` flow)"); the user explicitly wants a review screen with an
+  explicit ✅ ส่งใบงาน tap before a ticket is actually created.
+- Don't remove `_chat_state.pop(chat_id, None)` from the `end` callback
+  branch in `handle_callback()` — without it, cancelling mid-flow leaves
+  stale `/new` state that silently hijacks the user's next unrelated
+  text message.
+- Don't re-add `Priority.URGENT` or an "ข้าม" skip button on the bot's
+  due-date/description steps — see "Priority" under "Telegram bot (`/new`
+  flow)". Both steps are mandatory by design now; a "ด่วน" ticket with no
+  deadline and a ticket with no description both defeat the point of
+  asking.
+- Don't render `{{ ticket.priority }}` (or any `Priority` value) raw in a
+  template — always `PRIORITY_LABELS.get(p, p)`, injected in `ctx()`.
+- Don't embed a `[dedup:...]`-style marker inside a `Notification.body` /
+  `NotificationOutbox` payload that's shown to the user — see "Warranty/AV
+  notifications". Dedup for the warranty/AV checker is keyed on
+  `(kind, link, title)`, not a string tag baked into visible text.
+- Don't gate `enqueue_status_notification()` (ticket status → reporter)
+  or `_enqueue_new_ticket_admin_pings()`'s own new-ticket
+  `NotificationOutbox` add on `User.notify_telegram` — that flag only
+  controls the generic bell mirror; normal ticket-flow Telegram pushes
+  must keep firing unconditionally regardless of it.
 - Don't add backwards-compat shims when refactoring.
 - Don't add `try/except` blocks "just in case" — let exceptions
   propagate to the error handler in `main.py`.

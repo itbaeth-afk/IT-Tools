@@ -348,7 +348,12 @@ def _submit(db: Session, data, actor: str = "collector") -> dict:
         who = (data.get("User") or "").strip() or "Collector"
         device = a.pc_name or a.serial_number or f"#{a.id}"
         title = f"อุปกรณ์ใหม่รออนุมัติ · {device}"
-        body = f"ส่งมาจาก {who} — กดเพื่อตรวจสอบและอนุมัติ"
+        # "กดเพื่อตรวจสอบและอนุมัติ" used to be appended here -- made sense as
+        # a call-to-action on the clickable web bell row, but reads as a dead
+        # instruction on its Telegram mirror where nothing is clickable. The
+        # title already says "รออนุมัติ", so it's dropped in favor of just
+        # who submitted it, which reads fine on both channels.
+        body = f"ส่งมาจาก {who}"
         link = "/assets/inbox"
         for admin in eligible_admins(db):
             web_notify(db, admin.id, WebNotificationKind.ASSET_PENDING,

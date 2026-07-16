@@ -19,7 +19,7 @@
 {% if urgent_count or overdue_count or av_expired_count or missing_root_cause or low_stock_count %}
 <div class="alert-strip">
   {% if urgent_count %}
-  <a class="chip danger" href="/tickets?priority=urgent">
+  <a class="chip danger" href="/tickets?priority=high">
     <span>งานเร่งด่วน <strong>{{ urgent_count }}</strong></span>
   </a>
   {% endif %}
@@ -333,7 +333,7 @@
               <tr>
                 <td><a href="/tickets/{{ t.id }}" class="text-decoration-none fw-semibold">{{ t.code }}</a></td>
                 <td class="col-title-truncate">{{ t.title }}</td>
-                <td class="d-none d-md-table-cell"><span class="badge bg-prio-{{ t.priority }}">{{ t.priority }}</span></td>
+                <td class="d-none d-md-table-cell"><span class="badge bg-prio-{{ t.priority }}">{{ PRIORITY_LABELS.get(t.priority, t.priority) }}</span></td>
                 <td><span class="badge bg-status-{{ t.status }}">{{ STATUS_LABELS.get(t.status, t.status) }}</span></td>
                 <td class="d-none d-md-table-cell">
                   {% if t.assignee %}{{ t.assignee.full_name or t.assignee.username }}
