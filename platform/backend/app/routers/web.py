@@ -2123,51 +2123,103 @@ def report_consumables(
 
 
 # --- data purge (supervisor only) ------------------------------------------
-_PURGE_MONTHS_TH = ["", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม",
-                    "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม",
-                    "พฤศจิกายน", "ธันวาคม"]
-
-
-def _purge_cutoff(mode: str, before_date: str | None) -> datetime | None:
-    today = date.today()
-    if mode == "iatf":
-        return datetime(today.year - 3, today.month, today.day)
-    if mode == "custom" and before_date:
+def _purge_cutoff(scope: str, before_date: str | None) -> tuple[datetime | None, bool]:
+    """Returns (cutoff, valid). scope == 'all' is always valid with cutoff
+    None (no date restriction). scope == 'before' needs a parseable date --
+    an empty/invalid one is (None, False) so the caller can reject it,
+    distinct from the deliberate "no date filter at all" case.
+    """
+    if scope == "before":
+        if not before_date:
+            return None, False
         try:
             d = date.fromisoformat(before_date)
-            return datetime(d.year, d.month, d.day)
+            return datetime(d.year, d.month, d.day), True
         except ValueError:
-            return None
-    return None
+            return None, False
+    return None, True
 
 
-def _purge_preview(db: Session, cutoff: datetime) -> dict:
-    ticket_count = (
-        db.query(func.count(Ticket.id))
-        .filter(Ticket.created_at < cutoff, Ticket.status == TicketStatus.DONE)
-        .scalar() or 0
-    )
-    event_count = (
-        db.query(func.count(TicketEvent.id))
-        .join(Ticket, TicketEvent.ticket_id == Ticket.id)
-        .filter(Ticket.created_at < cutoff, Ticket.status == TicketStatus.DONE)
-        .scalar() or 0
-    )
-    oldest = (
-        db.query(func.min(Ticket.created_at))
-        .filter(Ticket.created_at < cutoff, Ticket.status == TicketStatus.DONE)
-        .scalar()
-    )
-    return {"ticket_count": ticket_count, "event_count": event_count, "oldest": oldest}
+def _selective_purge_plan(db: Session, cutoff: datetime | None, types: list[str], ticket_cats: list[str]) -> dict:
+    """Work out exactly which rows a selective purge would delete, honoring
+    cross-references the same way the single-row delete routes already do:
+    an asset still tied to a ticket/consumable-issue that will survive this
+    same operation is skipped (asset_delete()'s guard, applied in bulk), and
+    an employee who still owns a surviving asset is skipped (employees_delete()'s
+    guard). Because tickets/consumables are resolved first, an asset whose
+    only blocker is itself being purged in this same request becomes
+    deletable -- and likewise for an employee whose only asset is purged
+    alongside them.
+    """
+    plan = {
+        "ticket_ids": [], "consumable_ids": [], "asset_ids": [], "employee_ids": [],
+        "asset_skip": 0, "employee_skip": 0, "ticket_oldest": None,
+    }
+
+    if "tickets" in types:
+        f = [Ticket.status == TicketStatus.DONE]
+        if cutoff is not None:
+            f.append(Ticket.created_at < cutoff)
+        if ticket_cats:
+            f.append(Ticket.category.in_(ticket_cats))
+        plan["ticket_ids"] = [r[0] for r in db.query(Ticket.id).filter(*f).all()]
+        plan["ticket_oldest"] = db.query(func.min(Ticket.created_at)).filter(*f).scalar()
+
+    if "consumables" in types:
+        f = [Consumable.created_at < cutoff] if cutoff is not None else []
+        plan["consumable_ids"] = [r[0] for r in db.query(Consumable.id).filter(*f).all()]
+
+    if "assets" in types:
+        surviving_ticket_asset_ids = {
+            r[0] for r in db.query(Ticket.asset_id)
+            .filter(Ticket.asset_id.isnot(None), ~Ticket.id.in_(plan["ticket_ids"] or [-1]))
+            .all()
+        }
+        surviving_issue_asset_ids = {
+            r[0] for r in db.query(ConsumableIssue.asset_id)
+            .filter(ConsumableIssue.asset_id.isnot(None),
+                    ~ConsumableIssue.consumable_id.in_(plan["consumable_ids"] or [-1]))
+            .all()
+        }
+        blocked_asset_ids = surviving_ticket_asset_ids | surviving_issue_asset_ids
+        f = [Asset.created_at < cutoff] if cutoff is not None else []
+        candidate_ids = [r[0] for r in db.query(Asset.id).filter(*f).all()]
+        plan["asset_ids"] = [i for i in candidate_ids if i not in blocked_asset_ids]
+        plan["asset_skip"] = len(candidate_ids) - len(plan["asset_ids"])
+
+    if "employees" in types:
+        surviving_owner_ids = {
+            r[0] for r in db.query(Asset.employee_id)
+            .filter(Asset.employee_id.isnot(None), ~Asset.id.in_(plan["asset_ids"] or [-1]))
+            .all()
+        }
+        f = [Employee.created_at < cutoff] if cutoff is not None else []
+        candidate_ids = [r[0] for r in db.query(Employee.id).filter(*f).all()]
+        plan["employee_ids"] = [i for i in candidate_ids if i not in surviving_owner_ids]
+        plan["employee_skip"] = len(candidate_ids) - len(plan["employee_ids"])
+
+    return plan
 
 
-def _purge_preview_filtered(db: Session, cutoff: datetime, categories: list[str]) -> dict:
-    base_filter = [Ticket.created_at < cutoff, Ticket.status == TicketStatus.DONE, Ticket.category.in_(categories)]
-    ticket_count = db.query(func.count(Ticket.id)).filter(*base_filter).scalar() or 0
-    ticket_ids_q = db.query(Ticket.id).filter(*base_filter).subquery()
-    event_count = db.query(func.count(TicketEvent.id)).filter(TicketEvent.ticket_id.in_(ticket_ids_q)).scalar() or 0
-    oldest = db.query(func.min(Ticket.created_at)).filter(*base_filter).scalar()
-    return {"ticket_count": ticket_count, "event_count": event_count, "oldest": oldest}
+def _selective_purge_preview(db: Session, cutoff: datetime | None, types: list[str], ticket_cats: list[str]) -> dict:
+    plan = _selective_purge_plan(db, cutoff, types, ticket_cats)
+    event_count = 0
+    if plan["ticket_ids"]:
+        event_count = db.query(func.count(TicketEvent.id)).filter(
+            TicketEvent.ticket_id.in_(plan["ticket_ids"])
+        ).scalar() or 0
+    return {
+        "ticket_count": len(plan["ticket_ids"]),
+        "event_count": event_count,
+        "ticket_oldest": plan["ticket_oldest"],
+        "consumable_count": len(plan["consumable_ids"]),
+        "asset_count": len(plan["asset_ids"]),
+        "asset_skip_count": plan["asset_skip"],
+        "employee_count": len(plan["employee_ids"]),
+        "employee_skip_count": plan["employee_skip"],
+        "total": (len(plan["ticket_ids"]) + len(plan["consumable_ids"])
+                  + len(plan["asset_ids"]) + len(plan["employee_ids"])),
+    }
 
 
 @router.get("/settings/data-purge", response_class=HTMLResponse)
@@ -2178,66 +2230,99 @@ def data_purge_page(request: Request):
 @router.post("/settings/data-purge")
 def data_purge_execute(
     request: Request, db: Session = Depends(get_db),
-    mode: str = Form("iatf"),
+    scope: str = Form("all"),
     before_date: str = Form(""),
+    types: list[str] = Form(default=[]),
     categories: list[str] = Form(default=[]),
     password: str = Form(""),
 ):
     me = require_supervisor(request, db)
+    cutoff, valid = _purge_cutoff(scope, before_date or None)
+
     if not verify_password(password, me.password_hash):
-        # The tab's preview normally derives mode/before_date/categories from
-        # the query string (see _settings_page_ctx) -- but a POST has none,
-        # so override with what was actually submitted or the reopened modal
-        # would show a reset (iatf/no-date) preview instead of the admin's
+        # The tab's preview normally derives scope/before_date/types from the
+        # query string (see _settings_page_ctx) -- but a POST has none, so
+        # override with what was actually submitted or the reopened modal
+        # would show an empty-selection preview instead of the admin's
         # actual selection.
         page_ctx = _settings_page_ctx(request, db, "purge")
-        cutoff = _purge_cutoff(mode, before_date or None)
-        page_ctx["purge_mode"] = mode
+        page_ctx["purge_scope"] = scope
         page_ctx["purge_before"] = before_date
+        page_ctx["purge_types"] = types
         page_ctx["purge_cats"] = categories
-        if mode == "custom" and categories and cutoff:
-            page_ctx["purge_preview"] = _purge_preview_filtered(db, cutoff, categories)
-        elif cutoff:
-            page_ctx["purge_preview"] = _purge_preview(db, cutoff)
-        else:
-            page_ctx["purge_preview"] = None
+        page_ctx["purge_preview"] = (
+            _selective_purge_preview(db, cutoff, types, categories) if (valid and types) else None
+        )
         return form_error(request, db, "settings.html", page_ctx,
                           open_modal="purgeConfirmModal",
                           errors={"password": "รหัสผ่านไม่ถูกต้อง"})
 
-    cutoff = _purge_cutoff(mode, before_date or None)
-    if not cutoff:
-        return flash("/settings?tab=purge", "กรุณาระบุเงื่อนไขการลบ", "danger")
+    if not types:
+        return flash("/settings?tab=purge", "กรุณาเลือกประเภทข้อมูลที่จะลบ", "danger")
+    if not valid:
+        return flash("/settings?tab=purge", "กรุณาระบุวันที่ให้ถูกต้อง", "danger")
 
-    q = db.query(Ticket.id).filter(
-        Ticket.created_at < cutoff,
-        Ticket.status == TicketStatus.DONE,
-    )
-    if categories and mode == "custom":
-        q = q.filter(Ticket.category.in_(categories))
-    ticket_ids = [row[0] for row in q.all()]
-    if not ticket_ids:
+    plan = _selective_purge_plan(db, cutoff, types, categories)
+    deleted = {"tickets": 0, "consumables": 0, "assets": 0, "employees": 0}
+
+    if plan["ticket_ids"]:
+        # NotificationOutbox.ticket_id also FKs to tickets.id (sent rows are
+        # kept for audit, per its docstring) and has no cascade -- without
+        # clearing it first, the Ticket delete below 500s on the constraint
+        # for any ticket that ever sent a Telegram notification.
+        db.query(NotificationOutbox).filter(NotificationOutbox.ticket_id.in_(plan["ticket_ids"])).delete(
+            synchronize_session=False
+        )
+        db.query(TicketEvent).filter(TicketEvent.ticket_id.in_(plan["ticket_ids"])).delete(
+            synchronize_session=False
+        )
+        deleted["tickets"] = db.query(Ticket).filter(Ticket.id.in_(plan["ticket_ids"])).delete(
+            synchronize_session=False
+        )
+
+    if plan["consumable_ids"]:
+        db.query(ConsumableIssue).filter(ConsumableIssue.consumable_id.in_(plan["consumable_ids"])).delete(
+            synchronize_session=False
+        )
+        deleted["consumables"] = db.query(Consumable).filter(Consumable.id.in_(plan["consumable_ids"])).delete(
+            synchronize_session=False
+        )
+
+    if plan["asset_ids"]:
+        db.query(AssetHistory).filter(AssetHistory.asset_id.in_(plan["asset_ids"])).delete(
+            synchronize_session=False
+        )
+        deleted["assets"] = db.query(Asset).filter(Asset.id.in_(plan["asset_ids"])).delete(
+            synchronize_session=False
+        )
+
+    if plan["employee_ids"]:
+        # Ticket.employee_id FKs here with no cascade; the IATF audit trail
+        # is unaffected because reporter_name/reporter_contact/department/
+        # branch are already snapshotted onto the Ticket at creation time --
+        # same reasoning as the single-row employees_delete().
+        db.query(Ticket).filter(Ticket.employee_id.in_(plan["employee_ids"])).update(
+            {"employee_id": None}, synchronize_session=False
+        )
+        deleted["employees"] = db.query(Employee).filter(Employee.id.in_(plan["employee_ids"])).delete(
+            synchronize_session=False
+        )
+
+    db.commit()
+
+    if not any(deleted.values()):
         return flash("/settings?tab=purge", "ไม่มีข้อมูลที่ตรงตามเงื่อนไข", "warning")
 
-    # NotificationOutbox.ticket_id also FKs to tickets.id (sent rows are kept
-    # for audit, per its docstring) and has no cascade -- without clearing it
-    # first, the Ticket delete below 500s on the constraint for any ticket
-    # that ever sent a Telegram notification, i.e. nearly all of them.
-    db.query(NotificationOutbox).filter(NotificationOutbox.ticket_id.in_(ticket_ids)).delete(
-        synchronize_session=False
-    )
-    db.query(TicketEvent).filter(TicketEvent.ticket_id.in_(ticket_ids)).delete(
-        synchronize_session=False
-    )
-    deleted = db.query(Ticket).filter(Ticket.id.in_(ticket_ids)).delete(
-        synchronize_session=False
-    )
-    db.commit()
-    return flash(
-        "/settings?tab=purge",
-        f"ลบข้อมูลเรียบร้อยแล้ว {deleted} ใบงาน",
-        "success",
-    )
+    parts = []
+    if deleted["tickets"]:
+        parts.append(f"ใบแจ้งซ่อม {deleted['tickets']} ใบ")
+    if deleted["consumables"]:
+        parts.append(f"วัสดุสิ้นเปลือง {deleted['consumables']} รายการ")
+    if deleted["assets"]:
+        parts.append(f"อุปกรณ์ {deleted['assets']} เครื่อง")
+    if deleted["employees"]:
+        parts.append(f"พนักงาน {deleted['employees']} คน")
+    return flash("/settings?tab=purge", "ลบข้อมูลเรียบร้อยแล้ว: " + ", ".join(parts), "success")
 
 
 @router.post("/settings/auto-purge")
@@ -3086,24 +3171,24 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         purge_ctx["full_reset_preview"] = _full_reset_preview(db)
     if active_tab == "purge" and session_role == "supervisor":
         today_d = date.today()
-        purge_iatf_cutoff = date(today_d.year - 3, today_d.month, today_d.day)
-        purge_mode = request.query_params.get("purge_mode", "iatf")
+        purge_iatf_hint = date(today_d.year - 3, today_d.month, today_d.day)
+        purge_scope = request.query_params.get("purge_scope", "all")
         purge_before = request.query_params.get("purge_before", "")
+        purge_types = request.query_params.getlist("purge_type")
         purge_cats = request.query_params.getlist("purge_cat")
         auto_purge_raw = assignment.get_setting(db, "auto_purge_enabled", "0")
         auto_purge_enabled = auto_purge_raw == "1"
-        cutoff = _purge_cutoff(purge_mode, purge_before or None)
-        if purge_mode == "custom" and purge_cats and cutoff:
-            preview_data = _purge_preview_filtered(db, cutoff, purge_cats)
-        elif cutoff:
-            preview_data = _purge_preview(db, cutoff)
-        else:
-            preview_data = None
+        cutoff, cutoff_valid = _purge_cutoff(purge_scope, purge_before or None)
+        preview_data = (
+            _selective_purge_preview(db, cutoff, purge_types, purge_cats)
+            if (cutoff_valid and purge_types) else None
+        )
         purge_ctx.update({
-            "purge_mode": purge_mode,
+            "purge_scope": purge_scope,
             "purge_before": purge_before,
+            "purge_types": purge_types,
             "purge_cats": purge_cats,
-            "purge_iatf_cutoff": purge_iatf_cutoff,
+            "purge_iatf_hint": purge_iatf_hint,
             "purge_preview": preview_data,
             "auto_purge_enabled": auto_purge_enabled,
         })

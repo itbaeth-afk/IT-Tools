@@ -732,43 +732,83 @@
           </div>
         </div>
 
-        {# ── ลบด้วยตนเอง ── #}
+        {# ── ล้างข้อมูลแบบเลือกเอง ── #}
         <div class="card mb-3">
           <div class="card-body">
-            <h2 class="card-title h5"><i class="bi bi-funnel"></i> ลบด้วยตนเอง</h2>
+            <h2 class="card-title h5"><i class="bi bi-funnel"></i> ล้างข้อมูลแบบเลือกเอง</h2>
+            <p class="text-muted small mb-3">
+              เลือกได้ว่าจะลบข้อมูลประเภทไหนบ้าง และตั้งแต่วันที่เท่าไหร่ —
+              ระบบจะข้าม<strong>อุปกรณ์ที่ยังมีประวัติผูกอยู่</strong>และ<strong>พนักงานที่ยังถือครองอุปกรณ์อยู่</strong>
+              ให้อัตโนมัติ เพื่อไม่ให้ข้อมูลที่เกี่ยวข้องกันเสียหาย
+            </p>
 
             <form method="get" action="/settings" id="purgePreviewForm" class="mb-3">
               <input type="hidden" name="tab" value="purge">
+
+              <div class="mb-3">
+                <label class="form-label small fw-semibold">ประเภทข้อมูลที่จะลบ</label>
+                <div class="d-flex flex-wrap gap-3">
+                  <div class="form-check">
+                    <input class="form-check-input" type="checkbox" name="purge_type" value="tickets" id="pt-tickets"
+                           {% if 'tickets' in (purge_types or []) %}checked{% endif %}>
+                    <label class="form-check-label" for="pt-tickets">ใบแจ้งซ่อม <span class="text-muted">(ที่ปิดงานแล้วเท่านั้น)</span></label>
+                  </div>
+                  <div class="form-check">
+                    <input class="form-check-input" type="checkbox" name="purge_type" value="consumables" id="pt-consumables"
+                           {% if 'consumables' in (purge_types or []) %}checked{% endif %}>
+                    <label class="form-check-label" for="pt-consumables">วัสดุสิ้นเปลือง</label>
+                  </div>
+                  <div class="form-check">
+                    <input class="form-check-input" type="checkbox" name="purge_type" value="assets" id="pt-assets"
+                           {% if 'assets' in (purge_types or []) %}checked{% endif %}>
+                    <label class="form-check-label" for="pt-assets">อุปกรณ์</label>
+                  </div>
+                  <div class="form-check">
+                    <input class="form-check-input" type="checkbox" name="purge_type" value="employees" id="pt-employees"
+                           {% if 'employees' in (purge_types or []) %}checked{% endif %}>
+                    <label class="form-check-label" for="pt-employees">พนักงาน</label>
+                  </div>
+                </div>
+              </div>
+
               <div class="mb-3">
                 <div class="form-check mb-2">
-                  <input class="form-check-input" type="radio" name="purge_mode" id="pm-iatf"
-                         value="iatf" {% if purge_mode != 'custom' %}checked{% endif %}
-                         onchange="document.getElementById('customOpts').classList.add('d-none'); this.form.submit()">
-                  <label class="form-check-label" for="pm-iatf">
-                    <strong>ตามมาตรฐาน IATF (เก่ากว่า 3 ปี)</strong>
-                    <span class="text-muted small d-block">ลบใบที่ปิดแล้วและสร้างก่อน {{ purge_iatf_cutoff.strftime('%d/%m/%Y') if purge_iatf_cutoff }}</span>
+                  <input class="form-check-input" type="radio" name="purge_scope" id="ps-all"
+                         value="all" {% if purge_scope != 'before' %}checked{% endif %}
+                         onchange="document.getElementById('purgeDateOpts').classList.add('d-none')">
+                  <label class="form-check-label" for="ps-all">
+                    <strong>ทั้งหมด (ไม่จำกัดวัน)</strong>
                   </label>
                 </div>
                 <div class="form-check">
-                  <input class="form-check-input" type="radio" name="purge_mode" id="pm-custom"
-                         value="custom" {% if purge_mode == 'custom' %}checked{% endif %}
-                         onchange="document.getElementById('customOpts').classList.remove('d-none')">
-                  <label class="form-check-label" for="pm-custom">
-                    <strong>กำหนดวันที่เอง</strong>
+                  <input class="form-check-input" type="radio" name="purge_scope" id="ps-before"
+                         value="before" {% if purge_scope == 'before' %}checked{% endif %}
+                         onchange="document.getElementById('purgeDateOpts').classList.remove('d-none')">
+                  <label class="form-check-label" for="ps-before">
+                    <strong>เฉพาะข้อมูลที่สร้างก่อนวันที่ระบุ</strong>
                   </label>
                 </div>
               </div>
 
-              <div id="customOpts" class="{% if purge_mode != 'custom' %}d-none{% endif %} border rounded p-3 mb-3">
-                <div class="row g-2 mb-3">
+              <div id="purgeDateOpts" class="{% if purge_scope != 'before' %}d-none{% endif %} border rounded p-3 mb-3">
+                <div class="row g-2 mb-3 align-items-end">
                   <div class="col-auto">
-                    <label class="form-label mb-1 small fw-semibold">ลบใบงานที่สร้างก่อน</label>
-                    <input type="date" class="form-control form-control-sm" name="purge_before"
-                           value="{{ purge_before }}" max="{{ purge_iatf_cutoff.strftime('%Y-%m-%d') if purge_iatf_cutoff }}">
+                    <label class="form-label mb-1 small fw-semibold">ลบข้อมูลที่สร้างก่อน</label>
+                    <input type="date" class="form-control form-control-sm" name="purge_before" id="purgeBeforeInput"
+                           value="{{ purge_before }}">
+                  </div>
+                  <div class="col-auto">
+                    <button type="button" class="btn btn-sm btn-link p-0"
+                            onclick="document.getElementById('purgeBeforeInput').value='{{ purge_iatf_hint.strftime('%Y-%m-%d') if purge_iatf_hint }}'">
+                      ใช้เกณฑ์ IATF (ก่อน {{ purge_iatf_hint.strftime('%d/%m/%Y') if purge_iatf_hint }})
+                    </button>
                   </div>
                 </div>
                 <div class="mb-2">
-                  <label class="form-label mb-1 small fw-semibold">กรองตามหมวดหมู่ <span class="text-muted">(ไม่เลือก = ทุกหมวด)</span></label>
+                  <label class="form-label mb-1 small fw-semibold">
+                    กรองใบแจ้งซ่อมตามหมวดหมู่
+                    <span class="text-muted">(ไม่เลือก = ทุกหมวด — มีผลเฉพาะเมื่อติ๊ก "ใบแจ้งซ่อม" ด้านบน)</span>
+                  </label>
                   <div class="d-flex flex-wrap gap-3">
                     <div class="form-check">
                       <input class="form-check-input" type="checkbox" name="purge_cat" value="network" id="pc-net"
@@ -792,27 +832,52 @@
                     </div>
                   </div>
                 </div>
-                <button type="submit" class="btn btn-sm btn-outline-secondary">
-                  <i class="bi bi-eye"></i> ดูตัวอย่าง
-                </button>
               </div>
+
+              <button type="submit" class="btn btn-sm btn-outline-secondary">
+                <i class="bi bi-eye"></i> ดูตัวอย่าง
+              </button>
             </form>
 
             {# Preview result #}
             {% if purge_preview %}
-              {% if purge_preview.ticket_count > 0 %}
-              <div class="alert alert-warning d-flex gap-2 mb-3">
-                <i class="bi bi-exclamation-triangle-fill mt-1 flex-shrink-0"></i>
-                <div>
-                  พบ <strong>{{ purge_preview.ticket_count }} ใบงาน</strong>
-                  และประวัติ <strong>{{ purge_preview.event_count }} รายการ</strong> ที่จะถูกลบ
-                  {% if purge_preview.oldest %}
-                    — เก่าสุด {{ purge_preview.oldest.strftime('%d/%m/%Y') }}
-                  {% endif %}
+              {% if purge_preview.total > 0 %}
+              <div class="alert alert-warning mb-3">
+                <div class="d-flex gap-2 mb-2">
+                  <i class="bi bi-exclamation-triangle-fill mt-1 flex-shrink-0"></i>
+                  <div>จะลบข้อมูลดังนี้ — <strong>ไม่สามารถย้อนกลับได้</strong></div>
                 </div>
+                <ul class="mb-0 small">
+                  {% if 'tickets' in purge_types and purge_preview.ticket_count > 0 %}
+                  <li>
+                    <strong>{{ purge_preview.ticket_count }} ใบงาน</strong>
+                    และประวัติ {{ purge_preview.event_count }} รายการ
+                    {% if purge_preview.ticket_oldest %} — เก่าสุด {{ purge_preview.ticket_oldest.strftime('%d/%m/%Y') }}{% endif %}
+                  </li>
+                  {% endif %}
+                  {% if 'consumables' in purge_types and purge_preview.consumable_count > 0 %}
+                  <li><strong>{{ purge_preview.consumable_count }} รายการวัสดุสิ้นเปลือง</strong> (พร้อมประวัติการเบิก)</li>
+                  {% endif %}
+                  {% if 'assets' in purge_types and purge_preview.asset_count > 0 %}
+                  <li>
+                    <strong>{{ purge_preview.asset_count }} อุปกรณ์</strong>
+                    {% if purge_preview.asset_skip_count > 0 %}
+                    <span class="text-muted">— ข้าม {{ purge_preview.asset_skip_count }} เครื่อง เพราะมีประวัติใบแจ้งซ่อม/การเบิกวัสดุผูกอยู่</span>
+                    {% endif %}
+                  </li>
+                  {% endif %}
+                  {% if 'employees' in purge_types and purge_preview.employee_count > 0 %}
+                  <li>
+                    <strong>{{ purge_preview.employee_count }} พนักงาน</strong>
+                    {% if purge_preview.employee_skip_count > 0 %}
+                    <span class="text-muted">— ข้าม {{ purge_preview.employee_skip_count }} คน เพราะยังถือครองอุปกรณ์อยู่ (โอน/คืนอุปกรณ์ก่อน)</span>
+                    {% endif %}
+                  </li>
+                  {% endif %}
+                </ul>
               </div>
               <button type="button" class="btn btn-danger w-100" data-bs-toggle="modal" data-bs-target="#purgeConfirmModal">
-                <i class="bi bi-trash3-fill"></i> ลบข้อมูล {{ purge_preview.ticket_count }} ใบงาน…
+                <i class="bi bi-trash3-fill"></i> ลบข้อมูลที่เลือก…
               </button>
               {% else %}
               <div class="alert alert-success mb-0">
@@ -823,14 +888,14 @@
           </div>
         </div>
 
-        {# ── รีเซ็ตระบบ (ลบข้อมูลทั้งหมด) ── #}
+        {# ── เริ่มต้นระบบใหม่ (ลบข้อมูลทั้งหมด) ── #}
         <div class="card border-danger">
           <div class="card-body">
-            <h2 class="card-title h5 text-danger"><i class="bi bi-radioactive"></i> รีเซ็ตระบบ (ลบข้อมูลทั้งหมด)</h2>
+            <h2 class="card-title h5 text-danger"><i class="bi bi-radioactive"></i> เริ่มต้นระบบใหม่ (ล้างข้อมูลทั้งหมด)</h2>
             <p class="text-muted small mb-3">
-              ล้าง <strong>พนักงาน อุปกรณ์ ใบแจ้งซ่อม วัสดุสิ้นเปลือง และการแจ้งเตือน</strong>
-              ทั้งหมดออกจากระบบ เพื่อเริ่มใส่ข้อมูลใหม่ตั้งแต่ต้น — บัญชีผู้ใช้เข้าระบบ
-              และการตั้งค่าระบบยังคงอยู่เหมือนเดิม
+              ล้างข้อมูล <strong>พนักงาน อุปกรณ์ ใบแจ้งซ่อม และวัสดุสิ้นเปลือง</strong> ทั้งหมดออกจากระบบ
+              เพื่อเริ่มต้นใช้งานใหม่ตั้งแต่ต้น เหมาะสำหรับการล้างข้อมูลทดสอบก่อนเริ่มใช้งานจริง
+              หรือการนำระบบชุดนี้ไปติดตั้งใช้งานที่ใหม่ — บัญชีผู้ใช้เข้าระบบและการตั้งค่าระบบยังคงอยู่เหมือนเดิม
             </p>
             <div class="alert alert-secondary small mb-3">
               จะลบ:
@@ -840,7 +905,7 @@
               <strong>{{ full_reset_preview.consumable_count }} รายการวัสดุสิ้นเปลือง</strong>
             </div>
             <button type="button" class="btn btn-danger" data-bs-toggle="modal" data-bs-target="#fullResetConfirmModal">
-              <i class="bi bi-radioactive"></i> รีเซ็ตระบบ…
+              <i class="bi bi-radioactive"></i> เริ่มต้นระบบใหม่…
             </button>
           </div>
         </div>
@@ -852,11 +917,10 @@
             <h2 class="card-title h5"><i class="bi bi-info-circle"></i> แนวปฏิบัติ</h2>
             <ul class="small text-muted ps-3 mb-0">
               <li class="mb-2"><strong>IATF 16949</strong> กำหนดเก็บบันทึกซ่อมบำรุง IT <strong>อย่างน้อย 3 ปี</strong></li>
-              <li class="mb-2">ลบได้เฉพาะ <strong>ใบที่ปิดงานแล้ว</strong> — ใบที่ค้างอยู่จะไม่ถูกกระทบ</li>
-              <li class="mb-2">ใบงานและประวัติ (Events) จะถูกลบพร้อมกันเสมอ เพื่อรักษาความถูกต้องของข้อมูล</li>
+              <li class="mb-2">ลบใบแจ้งซ่อมได้เฉพาะ <strong>ใบที่ปิดงานแล้ว</strong> — ใบที่ค้างอยู่จะไม่ถูกกระทบเสมอ</li>
+              <li class="mb-2">อุปกรณ์ที่ยังมีประวัติผูกอยู่ และพนักงานที่ยังถือครองอุปกรณ์อยู่ จะถูก <strong>ข้ามให้อัตโนมัติ</strong> ไม่ถูกลบ</li>
               <li class="mb-2">แนะนำ <strong>Export PDF รายงาน</strong> สรุปก่อนลบทุกครั้ง</li>
-              <li class="mb-2">การกรองตามหมวดหมู่ใช้ได้เฉพาะโหมดกำหนดวันเอง</li>
-              <li>แนะนำ <strong>ดาวน์โหลดไฟล์สำรองข้อมูล</strong> ก่อนกด "รีเซ็ตระบบ" ทุกครั้ง — กู้คืนไม่ได้หลังยืนยัน</li>
+              <li>แนะนำ <strong>ดาวน์โหลดไฟล์สำรองข้อมูล</strong> ก่อนดำเนินการลบใด ๆ ในหน้านี้ทุกครั้ง — กู้คืนไม่ได้หลังยืนยัน</li>
             </ul>
           </div>
         </div>
@@ -1014,8 +1078,9 @@
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">
       <form method="post" action="/settings/data-purge">
-        <input type="hidden" name="mode" value="{{ purge_mode or 'iatf' }}">
+        <input type="hidden" name="scope" value="{{ purge_scope or 'all' }}">
         <input type="hidden" name="before_date" value="{{ purge_before }}">
+        {% for t in (purge_types or []) %}<input type="hidden" name="types" value="{{ t }}">{% endfor %}
         {% for cat in (purge_cats or []) %}<input type="hidden" name="categories" value="{{ cat }}">{% endfor %}
 
         <div class="modal-header border-danger">
@@ -1025,10 +1090,25 @@
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body">
-          <p class="mb-3">
-            จะลบ <strong class="text-danger">{{ purge_preview.ticket_count if purge_preview else 0 }} ใบงาน</strong>
-            และประวัติที่เกี่ยวข้องทั้งหมด — <strong>ไม่สามารถย้อนกลับได้</strong>
+          <p class="mb-2">
+            จะลบข้อมูลตามที่เลือกไว้ทั้งหมด — <strong>ไม่สามารถย้อนกลับได้</strong>
           </p>
+          {% if purge_preview %}
+          <ul class="small mb-3">
+            {% if 'tickets' in purge_types and purge_preview.ticket_count > 0 %}
+            <li>ใบแจ้งซ่อม {{ purge_preview.ticket_count }} ใบ (พร้อมประวัติ {{ purge_preview.event_count }} รายการ)</li>
+            {% endif %}
+            {% if 'consumables' in purge_types and purge_preview.consumable_count > 0 %}
+            <li>วัสดุสิ้นเปลือง {{ purge_preview.consumable_count }} รายการ</li>
+            {% endif %}
+            {% if 'assets' in purge_types and purge_preview.asset_count > 0 %}
+            <li>อุปกรณ์ {{ purge_preview.asset_count }} เครื่อง</li>
+            {% endif %}
+            {% if 'employees' in purge_types and purge_preview.employee_count > 0 %}
+            <li>พนักงาน {{ purge_preview.employee_count }} คน</li>
+            {% endif %}
+          </ul>
+          {% endif %}
           <div class="mb-3">
             <label class="form-label fw-semibold"><i class="bi bi-lock"></i> ยืนยันด้วยรหัสผ่านของคุณ</label>
             <input type="password" class="form-control {% if purge_open and 'password' in form_errors %}is-invalid{% endif %}"
@@ -1056,7 +1136,7 @@
       <form method="post" action="/settings/full-reset">
         <div class="modal-header border-danger">
           <h5 class="modal-title text-danger">
-            <i class="bi bi-radioactive"></i> ยืนยันการรีเซ็ตระบบ
+            <i class="bi bi-radioactive"></i> ยืนยันการเริ่มต้นระบบใหม่
           </h5>
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
@@ -1091,7 +1171,7 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
           <button type="submit" class="btn btn-danger" id="fullResetBtn" disabled>
-            <i class="bi bi-radioactive"></i> ยืนยันรีเซ็ตระบบ
+            <i class="bi bi-radioactive"></i> ยืนยันเริ่มต้นระบบใหม่
           </button>
         </div>
       </form>

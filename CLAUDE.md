@@ -949,37 +949,83 @@ ALTER TABLE consumable_issues ADD COLUMN IF NOT EXISTS asset_id INTEGER REFERENC
 
 ## Data purge (supervisor-only tab in `/settings`)
 
-Lives as a tab inside `/settings?tab=purge`, not a standalone page.
+Lives as a tab inside `/settings?tab=purge`, not a standalone page. Two
+independent tools live here: the selective purge below, and the full
+"เริ่มต้นระบบใหม่" reset (see "Full system reset").
 
 - Access guard: `require_supervisor(request, db)` — raises HTTP 403 for non-supervisors.
 - Deletion requires **password re-entry** (`verify_password(pw, me.password_hash)`).
-- Two modes: `iatf` (auto-cutoff = today − 3 years) and `custom` (before_date).
-- Helper `_purge_cutoff(mode, before_date)` → `datetime | None`.
-- Helper `_purge_preview(db, cutoff)` → `{ticket_count, event_count, oldest}` —
-  used for the preview card.
-- Bulk DELETE order: `NotificationOutbox` first, then `TicketEvent`, then
-  `Ticket` — both child tables FK to `tickets.id` with no cascade.
+- **Selective purge lets the admin pick any combination of `types`**
+  (`tickets`, `consumables`, `assets`, `employees`) plus one shared date
+  scope (`scope == "all"` → no date filter, cutoff `None`; `scope ==
+  "before"` → `before_date` parsed to a cutoff) applied to whichever
+  types are checked. Deliberately **one shared cutoff, not a per-type
+  date** — simpler form, one mental model ("everything I picked, older
+  than this date").
+- Helper `_purge_cutoff(scope, before_date)` → `(datetime | None, bool)` —
+  the bool distinguishes "no date filter" (`scope == "all"`, always
+  valid) from an actually invalid/missing custom date (`scope ==
+  "before"` with nothing parseable), which the caller must reject rather
+  than silently treating as "no filter".
+- **`_selective_purge_plan(db, cutoff, types, ticket_cats)`** is the core
+  of the "smart" behavior — it computes exactly which rows would be
+  deleted while **honoring the same cross-reference guards the single-row
+  delete routes already enforce**, just applied in bulk:
+  - An asset still referenced by a `Ticket.asset_id` or
+    `ConsumableIssue.asset_id` row that will **survive** this same
+    operation is skipped (mirrors `asset_delete()`'s guard). If the
+    referencing ticket/consumable is *also* being purged in the same
+    request, the asset becomes eligible in that same run — the plan
+    resolves tickets/consumables first, then assets, then employees, so
+    this composes naturally without a second pass.
+  - An employee who still owns an asset that will **survive** this same
+    operation is skipped (mirrors `employees_delete()`'s soft-close
+    guard) — bulk-purging old employees never orphans a currently-issued
+    machine's ownership data or silently detaches it. Same composition
+    rule: if that asset is *also* being purged in the same request, the
+    employee becomes eligible.
+  - Returns skip counts (`asset_skip`, `employee_skip`) alongside the
+    actual delete-candidate ID lists, so the preview can tell the admin
+    *why* fewer rows were affected than the raw date-cutoff count.
+- **`_selective_purge_preview(db, cutoff, types, ticket_cats)`** wraps the
+  plan into display-ready counts (`ticket_count`, `event_count`,
+  `ticket_oldest`, `consumable_count`, `asset_count`, `asset_skip_count`,
+  `employee_count`, `employee_skip_count`, `total`) for the preview card
+  and the confirm modal — both read from the same helper so they can
+  never disagree.
+- Execution order in `data_purge_execute()` (only for the categories
+  actually checked): `NotificationOutbox`+`TicketEvent`→`Ticket` (if
+  `tickets`), then `ConsumableIssue`→`Consumable` (if `consumables`),
+  then `AssetHistory`→`Asset` (if `assets`, already pre-filtered to
+  non-blocked rows by the plan), then — after nulling `Ticket.employee_id`
+  for any surviving tickets, same reasoning as `employees_delete()` — 
+  `Employee` (if `employees`, already pre-filtered to asset-free rows).
+  This is the same FK order "Full system reset" uses, just selective and
+  cutoff-filtered. Don't reorder without re-checking every FK in
+  `models.py`, same caveat as the full reset.
   `NotificationOutbox` rows with `sent_at` set are kept for audit (per its
   docstring) and are *not* auto-pruned anywhere else, so almost every real
-  ticket has at least one; skipping this step 500s on the FK constraint
-  for any ticket that ever sent a Telegram notification — i.e. the purge
-  silently failed on virtually all real data until this was added.
-  Uses `.delete(synchronize_session=False)` — do NOT use ORM cascade here,
-  it would load every object into memory.
-- Only `status == DONE` tickets are eligible; open tickets are never deleted.
+  ticket has at least one; skipping that delete 500s on the FK constraint
+  for any ticket that ever sent a Telegram notification.
+  Uses `.delete(synchronize_session=False)` throughout — do NOT use ORM
+  cascade here, it would load every object into memory.
+- Only `status == DONE` tickets are eligible for the `tickets` type; open
+  tickets are never deleted, regardless of scope.
 - Auto-purge toggle stored in `assignment.get_setting(db, "auto_purge_enabled")`.
-- **The daily auto-purge is a second, independent implementation** —
-  `_warranty_checker_loop()` in `main.py` re-implements the same
-  `NotificationOutbox` → `TicketEvent` → `Ticket` delete sequence rather
-  than calling `data_purge_execute()`. Keep both in sync; a fix to one
-  (e.g. a missing child-table delete) must be mirrored in the other.
-  It's wrapped in its own `try/except` + `db.rollback()` on failure,
-  separate from the warranty/AV-expiry notification checks later in the
-  same loop iteration — those two run against the *same* `db` session
-  within one `with SessionLocal() as db:` block, and an uncaught
-  exception from the purge would leave that session's transaction
-  aborted, silently skipping the notification checks too. Don't merge
-  them back into one shared `try` block.
+- **The daily auto-purge is a separate, independent implementation** —
+  `_warranty_checker_loop()` in `main.py` re-implements its own fixed
+  "DONE tickets older than 3 years" `NotificationOutbox` → `TicketEvent`
+  → `Ticket` delete sequence rather than calling `data_purge_execute()`
+  or `_purge_cutoff()`/`_selective_purge_plan()` — it only ever touches
+  tickets and is intentionally untouched by the selective-purge redesign.
+  Keep both in sync if the shared FK-ordering logic changes. It's wrapped
+  in its own `try/except` + `db.rollback()` on failure, separate from the
+  warranty/AV-expiry notification checks later in the same loop iteration
+  — those two run against the *same* `db` session within one `with
+  SessionLocal() as db:` block, and an uncaught exception from the purge
+  would leave that session's transaction aborted, silently skipping the
+  notification checks too. Don't merge them back into one shared `try`
+  block.
 
 ## Database backup (`/settings/backup-database`)
 
@@ -1013,10 +1059,16 @@ destructive.
 
 ## Full system reset (`/settings/full-reset`)
 
-Same tab as data purge, but a separate action with much larger blast
-radius — it wipes essentially all business data, not just old closed
-tickets. Meant for clearing out test data before going live, or starting
-over on a botched pilot rollout.
+Labeled "เริ่มต้นระบบใหม่ (ล้างข้อมูลทั้งหมด)" in the UI. Same tab as the
+selective purge above, but a separate action with much larger blast
+radius — it wipes essentially all business data unconditionally, not a
+filtered subset. Meant for clearing out test/pilot data before going
+live, or for reusing the same deployment (same Docker image, same
+runtime config, same login accounts) at a **new site** — it is
+deliberately *not* a "drop and recreate the database" operation: that
+would also require re-running every raw-SQL migration in this file and
+re-bootstrapping the admin account, both slower and riskier than wiping
+rows while keeping the schema, users, and settings intact.
 
 - Access guard + password re-entry, same as data purge. On top of that, the
   confirmation modal (`fullResetConfirmModal`) also requires typing
@@ -1395,6 +1447,14 @@ development is unaffected either way.
   requirement — `data_purge_execute()` clears `NotificationOutbox` then
   `TicketEvent` before deleting `Ticket` rows; forgetting either child
   table 500s the whole purge.
+- Don't let the selective purge (`_selective_purge_plan()`) delete an
+  asset or employee it hasn't confirmed is actually free to go — see
+  "Data purge". An asset still referenced by a surviving ticket/
+  consumable-issue, or an employee who still owns a surviving asset,
+  must be skipped (and counted in `asset_skip`/`employee_skip`), never
+  force-deleted. This is what makes "ลบพนักงานตามช่วงวันที่" safe to run
+  without accidentally erasing someone who still has a laptop checked
+  out to them.
 - Don't leave a new irreversible, real-data-loss delete button on a bare
   `onsubmit="return confirm(...)"` — use the typed-`DELETE` modal pattern
   (see "Delete confirmation modals") like `asset_detail.html` /
