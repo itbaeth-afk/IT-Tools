@@ -949,7 +949,11 @@ ALTER TABLE consumable_issues ADD COLUMN IF NOT EXISTS asset_id INTEGER REFERENC
 
 ## Data purge (supervisor-only tab in `/settings`)
 
-Lives as a tab inside `/settings?tab=purge`, not a standalone page. Two
+Lives as a tab inside `/settings?tab=purge`, not a standalone page — labeled
+"Backup & Restore" in the nav (the tab button + its content are wrapped in
+`{% if is_supervisor %}` in `settings.html`; the admin role never sees it,
+and `_settings_page_ctx()` in `web.py` silently falls back a non-supervisor's
+`?tab=purge` request to the "mode" tab instead of erroring). Two
 independent tools live here: the selective purge below, and the full
 "เริ่มต้นระบบใหม่" reset (see "Full system reset").
 
