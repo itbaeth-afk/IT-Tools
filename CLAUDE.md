@@ -637,6 +637,24 @@ Added to `Ticket` model (and DB) for audit compliance:
 - `priority == "high"` and `due_date` set → `datetime.combine(due_date, time(23,59)) − created_at`
 - all other cases → `now() − created_at`
 
+**`ticket_print.html` shows it as hours + minutes** (`downtime_minutes // 60`
+ชั่วโมง `downtime_minutes % 60` นาที), not a raw minute count — a plain
+minute count on a long-open ticket reads as an unreadable wall of digits
+on the printed F-IT-01. Note this only reformats the number; it can't
+fix a `downtime_minutes` value that's already wrong in the DB (e.g. from
+a ticket created before the due-date picker rewrite — see "Due-date
+picker (bot, ด่วน priority)" — whose `due_date` got stored with a literal
+mistyped year).
+
+**`ticket_print.html`'s problem-description field is `ticket.description`,
+falling back to `ticket.title` only when there's no description at all**
+— not both concatenated. `ticket.title` is **always** derived as the
+first line of `description` at creation time (both `ticket_new_submit()`
+in `web.py` and `_create_ticket()` in `telegram_bot.py` — there is no
+separate title input anywhere reporters use), so printing title-then-
+description duplicated that first line on every ticket whose description
+was a single line (the common case). Don't go back to printing both.
+
 DB migration (run once on each environment):
 ```bash
 docker compose exec db psql -U itasset -d itasset -c "
@@ -672,6 +690,7 @@ class TicketResult:
 - `ticket_resolve()` auto-sets `ticket.status = TicketStatus.DONE` for all three result types.
 - `verified_by` is pre-filled from the logged-in user's name; editable before submit. The input uses a `<datalist>` backed by `localStorage` key `verified_by_history` (max 20 entries, most-recent-first) — previous values autocomplete as the user types. No server storage needed; it's per-browser by design.
 - `root_cause` and `preventive_action` are **required** for non-DUPLICATE results (enforced at both server and client). The resolve form uses `novalidate` + JS: on submit it scans for visible required fields with empty values, adds Bootstrap `is-invalid` to each, and scrolls/focuses the first bad field; the red border clears as soon as the user starts typing. If server validation fires anyway (bypass), `ticket_resolve()` redirects back with `?highlight=<field_name>`; the same JS reads that param on page load and re-applies the highlight. `DUPLICATE` result exempts both fields entirely.
+- **`root_cause` / `preventive_action` suggest previously-used values, ranked by frequency** — `ticket_detail()` in `web.py` queries `SELECT root_cause, COUNT(*) ... GROUP BY root_cause ORDER BY COUNT(*) DESC LIMIT 30` (same for `preventive_action`) and passes the list to the template. This is a **shared team-wide suggestion** (like the consumables catalog autocomplete), not per-browser `localStorage` like `verified_by` above — a recurring root cause is a fact the whole team benefits from seeing, not one admin's typing history. Ranked/capped at 30, not every distinct value ever typed, so the list doesn't accumulate one-off phrasing variants forever. Native `<datalist>` doesn't work on a `<textarea>` (HTML spec only supports it on `<input>`), so `ticket_detail.html` implements a small custom filtered dropdown instead (`setupSuggest()` — filters client-side on `input`/`focus`, inserts on click via `mousedown` so it fires before the textarea's `blur` hides the panel). Still free text — picking a suggestion doesn't lock the field, and typing something new is always allowed.
 
 ## Asset tag auto-generation (`device_code`)
 
@@ -816,14 +835,14 @@ Key state machine in `telegram_bot.py`:
 3. If manual → bot asks for device name (state `device_name`), then picks priority
 4. If asset selected → picks **priority** directly — **ต่ำ (low) / ปกติ (normal) / ด่วน (high)**,
    all three, matching `Priority.ALL`
-5. If priority = **ด่วน (high)** → bot asks for **due date** (DD/MM/YYYY) (state `due_date`) —
-   **mandatory, no skip button**. Re-prompts in place (same message, via `edit()`) with an
-   inline `⚠️` error if the typed text doesn't parse as DD/MM/YYYY or is in the past,
-   instead of silently dropping it or creating the ticket anyway.
-6. Bot asks for **description** (state `description`) showing a summary of what was picked —
-   **mandatory, no skip button**. Re-prompts in place if the trimmed text is under
-   `_MIN_DESCRIPTION_LEN` (10, mirrors `ticket_new_submit()`'s server-side check on the
-   web form so both channels hold reporters to the same bar).
+5. If priority = **ด่วน (high)** → bot asks for a due date via **buttons, not typing**
+   (see "Due-date picker" below) — **mandatory, no skip button**.
+6. Bot asks for **description** (state `description`), sent as a **brand-new message**
+   (not an edit of the prior button screen — see "Description prompt" below) showing a
+   summary of what was picked — **mandatory, no skip button**. Re-prompts in place
+   (editing that same new message) if the trimmed text is under `_MIN_DESCRIPTION_LEN`
+   (10, mirrors `ticket_new_submit()`'s server-side check on the web form so both
+   channels hold reporters to the same bar).
 7. Bot shows a **review screen** (`_confirm_new_ticket()`, state `confirm`) — everything
    picked so far (category, priority, device, due date, full description) plus two
    buttons: "✅ ส่งใบงาน" (`confirm_new` — actually calls `_create_ticket()`) and
@@ -850,6 +869,65 @@ that ends a `/new`-flow conversation must also pop `_chat_state`.
 **Downtime from bot tickets** (set at close time by `ticket_resolve()`, not at creation):
 same rules as web — high+due_date → `due_date 23:59 − created_at`, else `now − created_at`.
 
+### Due-date picker (bot, "ด่วน" priority)
+
+Replaced free-text `วว/ดด/ปปปป` typing entirely — that was error-prone in
+production (2-digit years like `69` parsed via `strptime("%d/%m/%Y")` as
+the literal year 69 AD; typing the Buddhist year straight in, e.g. `2569`,
+got stored as literal Gregorian year 2569 instead of being converted,
+producing a `downtime_minutes` on close of ~285 million — a ~543-year gap).
+Now a 3-step button flow in `telegram_bot.py`:
+
+1. `_ask_due_date_range()` (state `due_range`) — pick a day range: buttons
+   `1-10` / `11-20` / `21-31` (`duer:<range_idx>`).
+2. `_ask_due_date_day()` (state `due_day`) — pick the exact day within that
+   range (`dued:<day>`).
+3. `_ask_due_date_month()` (state `due_month`) — pick the month, Thai
+   abbreviations `ม.ค.`…`ธ.ค.` (`duem:<month>`).
+
+**Year is never asked or typed.** `_resolve_due_date(day, month)` builds
+the date against the current year, rolling forward to next year if that
+day/month has already passed this year (e.g. picking January while today
+is December means next January, not an error). Returns `None` — for a
+day that doesn't exist in that month (e.g. 31 in April, or 29 Feb on a
+non-leap year, including after the rollover) — which bounces the flow
+back to step 1 (`_ask_due_date_range` with an inline `⚠️` error), same
+re-prompt-in-place convention as every other mandatory step in this flow.
+Every place the due date is shown to the reporter (`_ask_description`,
+`_confirm_new_ticket`, `_create_ticket`'s success message) renders it
+through `_buddhist_date()` (adds 543 to the year for display) — the
+internal `due_date_str`/`due_date_obj` stays Gregorian dd/mm/yyyy
+throughout, since that's what `_create_ticket()` parses and what
+`Ticket.due_date` stores.
+
+### Description prompt (bot)
+
+`_ask_description(..., new_message=True)` sends the "พิมพ์รายละเอียดปัญหา"
+prompt as a **brand-new Telegram message** the first time this step is
+reached (from the due-date month picked, or directly from priority
+normal/low) instead of editing the prior button screen in place — found
+in review that editing in place made it easy to miss that a typed reply
+was now expected, since it looked like just another button screen. The
+caller must also strip the prior message's keyboard first
+(`reply_markup={"inline_keyboard": []}`) so its buttons don't stay live
+after the flow has moved on. Validation re-prompts (description too
+short) pass `new_message=False` (the default) and edit that same new
+message in place — they must NOT send yet another new message each retry.
+
+### Ticket history hides internal events (bot `/status` → "ดูประวัติทั้งหมด")
+
+The `history:<ticket_id>` callback in `handle_callback()` only shows
+`EventType.CREATED`, `STATUS_CHANGED`, and `COMMENT` events to the
+reporter — `ASSIGNED`/`CLAIMED`/`REASSIGNED` (auto-assign/round-robin,
+claim, manual reassign) are internal staffing housekeeping and are
+**filtered out entirely**, not just reworded. These events' `note` text
+also contains raw internal language ("Auto-assigned (round-robin) to
+...") that violates "UI text conventions" above if shown as-is.
+`STATUS_CHANGED` renders `from_status`/`to_status` through `STATUS_LABEL`
+(never the raw enum value). Don't re-add assignment events to this view
+or translate them in place — the reporter has no use for who-picked-up-
+the-work-and-how, only what happened to their own ticket.
+
 ### Priority (`Priority` in `models.py`)
 
 Only 3 levels exist: `LOW` / `NORMAL` / `HIGH` (`Priority.ALL`), Thai labels in
@@ -871,7 +949,9 @@ removal. Don't re-add it.
   modals in Settings — all fixed to use `PRIORITY_LABELS`. `TICKET_CATEGORIES`
   has the same raw-value bug in the same two topic modals (category
   `<select>`s) and in the topics table — not fixed yet, flagged for a
-  future pass since it wasn't part of the priority cleanup.
+  future pass since it wasn't part of the priority cleanup. The bot's
+  `_format_ticket()` (shown from `/status` → view a ticket) had the same
+  bug too — since fixed to use `_prio_display(t.priority)`.
 - `telegram_bot.py`'s Telegram-side priority label lookups (`_render_outbox`,
   `_enqueue_new_ticket_admin_pings`, `_ask_description`) all read from the
   same `Priority.LABELS` / `_PRIO_EMOJI` — don't reintroduce a separate
@@ -1320,6 +1400,21 @@ development is unaffected either way.
   flow)". Both steps are mandatory by design now; a "ด่วน" ticket with no
   deadline and a ticket with no description both defeat the point of
   asking.
+- Don't bring back free-text `วว/ดด/ปปปป` typing for the bot's due-date
+  step — see "Due-date picker (bot, ด่วน priority)". It's what produced a
+  ~543-year-off `downtime_minutes` in production (Buddhist year typed
+  straight into a Gregorian `strptime`). Buttons only; year is always
+  implicit, never typed.
+- Don't send the bot's description prompt (`_ask_description`) as an edit
+  of the prior button screen on its first entry — see "Description
+  prompt (bot)". It must be `new_message=True` (a distinct new Telegram
+  message) so it's obvious a typed reply is expected; only validation
+  re-prompts (too-short text) should edit in place.
+- Don't show `ASSIGNED`/`CLAIMED`/`REASSIGNED` `TicketEvent` rows in the
+  bot's `/status` → "ดูประวัติทั้งหมด" history view — see "Ticket history
+  hides internal events". They're internal staffing housekeeping
+  (auto-assign/round-robin, claim, reassign), not something the reporter
+  needs, and their `note` text contains raw internal wording.
 - Don't render `{{ ticket.priority }}` (or any `Priority` value) raw in a
   template — always `PRIORITY_LABELS.get(p, p)`, injected in `ctx()`.
 - Don't embed a `[dedup:...]`-style marker inside a `Notification.body` /
@@ -1401,6 +1496,18 @@ development is unaffected either way.
 - Don't move consumable brand/model/name/unit autocomplete to `localStorage`
   — it's server-rendered `<datalist>` from `SELECT DISTINCT` on purpose, so
   suggestions reflect the whole team's catalog, not one admin's browser.
+- Don't move the Root Cause / Preventive Action suggestions to per-browser
+  `localStorage` (like `verified_by`) — see "Ticket result types". They're
+  server-ranked-by-frequency and shared team-wide on purpose, same
+  reasoning as the consumables catalog autocomplete above. Also don't try
+  to wire them up via native `<datalist>` — those fields are `<textarea>`,
+  which `<datalist>`'s `list` attribute doesn't support; use the existing
+  custom `setupSuggest()` dropdown pattern instead.
+- Don't print `ticket.title` and `ticket.description` concatenated on the
+  F-IT-01 PDF (`ticket_print.html`) — see "IATF 16949 repair-ticket
+  fields". `title` is always derived from `description`'s first line at
+  creation time, so printing both duplicates that line on every
+  single-line-description ticket.
 - Don't type a `/tickets` (or any auto-submitting-filter-form) query param as
   `int | None` if it's driven by a `<select>` with a blank "no selection"
   option. Every filter `<select>` on that page has `data-auto-submit` (JS

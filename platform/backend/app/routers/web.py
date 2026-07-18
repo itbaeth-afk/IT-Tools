@@ -1770,12 +1770,34 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
     )
     me = db.get(User, request.session.get("user_id"))
     current_user_name = (me.full_name or me.username) if me else ""
+    # Suggest previously-used root causes / preventive actions, most
+    # frequent first -- these repeat across different technicians closing
+    # different tickets (a shared team fact, not one admin's typing
+    # history), same reasoning as the consumables catalog autocomplete.
+    # Capped and ranked by frequency (not every distinct value ever typed)
+    # so the list stays useful instead of accumulating one-off phrasing.
+    root_cause_suggestions = [
+        c for c, _ in db.query(Ticket.root_cause, func.count(Ticket.id))
+        .filter(Ticket.root_cause.isnot(None), Ticket.root_cause != "")
+        .group_by(Ticket.root_cause)
+        .order_by(func.count(Ticket.id).desc())
+        .limit(30).all()
+    ]
+    preventive_action_suggestions = [
+        c for c, _ in db.query(Ticket.preventive_action, func.count(Ticket.id))
+        .filter(Ticket.preventive_action.isnot(None), Ticket.preventive_action != "")
+        .group_by(Ticket.preventive_action)
+        .order_by(func.count(Ticket.id).desc())
+        .limit(30).all()
+    ]
     return templates.TemplateResponse(
         "ticket_detail.html",
         ctx(request, db, ticket=ticket, staff=staff,
             TICKET_RESULTS=TicketResult.ALL,
             TICKET_RESULT_LABELS=TicketResult.LABELS,
-            current_user_name=current_user_name),
+            current_user_name=current_user_name,
+            root_cause_suggestions=root_cause_suggestions,
+            preventive_action_suggestions=preventive_action_suggestions),
     )
 
 

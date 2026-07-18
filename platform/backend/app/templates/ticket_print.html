@@ -208,8 +208,7 @@
     <div class="field" style="margin-top:8px">
       <strong>รายละเอียดหรือลักษณะปัญหาที่ขัดข้อง:</strong>
     </div>
-    <div class="multiline lines-4">{{ ticket.title }}{% if ticket.description %}
-{{ ticket.description }}{% endif %}</div>
+    <div class="multiline lines-4">{{ ticket.description or ticket.title }}</div>
 
     <div class="sigs">
       <div></div>
@@ -238,7 +237,7 @@
         </div>
         {% if ticket.downtime_minutes is not none %}
         <div style="padding: 2px 0; font-size: 0.9em; color: #555;">
-          เวลาหยุดทำงาน: {{ ticket.downtime_minutes }} นาที
+          เวลาหยุดทำงาน: {{ ticket.downtime_minutes // 60 }} ชั่วโมง {{ ticket.downtime_minutes % 60 }} นาที
         </div>
         {% endif %}
       </div>

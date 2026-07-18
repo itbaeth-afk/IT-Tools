@@ -32,6 +32,7 @@ from .database import SessionLocal
 from .models import (
     Asset,
     Employee,
+    EventType,
     NotificationKind,
     NotificationOutbox,
     Priority,
@@ -196,7 +197,7 @@ def _format_ticket(t: Ticket) -> str:
     if t.asset:
         lines.append(f"<b>อุปกรณ์:</b> {_asset_label(t.asset)}")
     if t.priority:
-        lines.append(f"<b>ความสำคัญ:</b> {t.priority}")
+        lines.append(f"<b>ความสำคัญ:</b> {_prio_display(t.priority)}")
     if t.assignee:
         who = t.assignee.full_name or t.assignee.username
         lines.append(f"<b>ผู้รับผิดชอบ:</b> {who}")
@@ -445,38 +446,159 @@ def _prio_display(priority: str) -> str:
 _MIN_DESCRIPTION_LEN = 10
 
 
-def _ask_due_date(token, chat_id, message_id, category: str,
-                  asset_id: int, asset_note: str | None = None,
-                  error: str | None = None):
-    """Extra step for "ด่วน" priority — ask for a deadline date. Mandatory,
-    no skip -- a "ด่วน" ticket with no deadline defeats the point of asking."""
+# Due-date picker for "ด่วน" priority is button-driven (day range → day →
+# month), not typed free text -- typing "วว/ดด/ปปปป" was error-prone (wrong
+# separators, 2-digit years parsed as literal year 69 AD, Buddhist-era years
+# typed straight into a Gregorian parser). Year is never asked -- it's always
+# implicit (this year, or next year if that day/month already passed).
+_DAY_RANGES = [(1, 10), (11, 20), (21, 31)]
+_THAI_MONTHS = ["", "ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.",
+                "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."]
+
+
+def _buddhist_date(d_str: str) -> str:
+    """dd/mm/yyyy (Gregorian, the format stored/parsed everywhere else in
+    this flow) -> the same date shown with the Buddhist year, since Thai
+    reporters read dates in พ.ศ., not ค.ศ."""
+    dd, mm, yyyy = d_str.split("/")
+    return f"{dd}/{mm}/{int(yyyy) + 543}"
+
+
+def _resolve_due_date(day: int, month: int) -> date | None:
+    """Builds the deadline from a picked day/month with an implicit year --
+    this year, or next year if that day/month has already passed this year.
+    Returns None for a day that doesn't exist in that month (e.g. 31 Feb),
+    including after the next-year rollover (e.g. 29 Feb on a non-leap year)."""
+    today = date.today()
+    try:
+        d = date(today.year, month, day)
+    except ValueError:
+        return None
+    if d < today:
+        try:
+            d = date(today.year + 1, month, day)
+        except ValueError:
+            return None
+    return d if d >= today else None
+
+
+def _ask_due_date_range(token, chat_id, message_id, category: str,
+                        asset_id: int, asset_note: str | None = None,
+                        error: str | None = None):
+    """Step 1 of the due-date picker for "ด่วน" priority -- pick a day
+    range, then a day (_ask_due_date_day), then a month
+    (_ask_due_date_month). Mandatory, no skip -- a "ด่วน" ticket with no
+    deadline defeats the point of asking."""
     _chat_state[chat_id] = {
         "flow": "new_ticket",
-        "step": "due_date",
+        "step": "due_range",
         "category": category,
         "asset_id": asset_id or 0,
         "asset_note": asset_note,
         "priority": "high",
         "message_id": message_id,
     }
+    rows = [[{"text": f"{a}-{b}", "callback_data": f"duer:{i}"}]
+            for i, (a, b) in enumerate(_DAY_RANGES)]
+    rows.append([{"text": "❌ ยกเลิก", "callback_data": "end"}])
     prefix = f"⚠️ {error}\n\n" if error else ""
     edit(token, chat_id, message_id,
          f"{prefix}"
          f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
          f"ความจำเป็น: <b>{_prio_display(Priority.HIGH)}</b>\n\n"
-         f"<b>ระบุวันที่ต้องการ</b> ในรูปแบบ วว/ดด/ปปปป",
-         reply_markup={"inline_keyboard": [
-             [{"text": "❌ ยกเลิก", "callback_data": "end"}],
-         ]})
+         f"<b>กำหนดเสร็จ</b> — กรุณาเลือกช่วงวันที่",
+         reply_markup={"inline_keyboard": rows})
+
+
+def _ask_due_date_day(token, chat_id, message_id, category: str,
+                      asset_id: int, range_idx: int,
+                      asset_note: str | None = None):
+    """Step 2 of the due-date picker -- pick the exact day within the
+    range chosen in step 1."""
+    lo, hi = _DAY_RANGES[range_idx]
+    _chat_state[chat_id] = {
+        "flow": "new_ticket",
+        "step": "due_day",
+        "category": category,
+        "asset_id": asset_id or 0,
+        "asset_note": asset_note,
+        "priority": "high",
+        "message_id": message_id,
+    }
+    days = list(range(lo, hi + 1))
+    rows = [[{"text": str(d), "callback_data": f"dued:{d}"}
+              for d in days[i:i + 5]]
+            for i in range(0, len(days), 5)]
+    rows.append([{"text": "❌ ยกเลิก", "callback_data": "end"}])
+    edit(token, chat_id, message_id,
+         f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
+         f"ความจำเป็น: <b>{_prio_display(Priority.HIGH)}</b>\n\n"
+         f"<b>กำหนดเสร็จ</b> — กรุณาเลือกวันที่",
+         reply_markup={"inline_keyboard": rows})
+
+
+def _ask_due_date_month(token, chat_id, message_id, category: str,
+                        asset_id: int, day: int,
+                        asset_note: str | None = None):
+    """Step 3 of the due-date picker -- pick the month. Year is never
+    asked (see _resolve_due_date); once picked, the flow goes straight
+    into the description step."""
+    _chat_state[chat_id] = {
+        "flow": "new_ticket",
+        "step": "due_month",
+        "category": category,
+        "asset_id": asset_id or 0,
+        "asset_note": asset_note,
+        "priority": "high",
+        "day": day,
+        "message_id": message_id,
+    }
+    rows = [
+        [{"text": _THAI_MONTHS[m], "callback_data": f"duem:{m}"}
+         for m in range(start, min(start + 3, 13))]
+        for start in range(1, 13, 3)
+    ]
+    rows.append([{"text": "❌ ยกเลิก", "callback_data": "end"}])
+    edit(token, chat_id, message_id,
+         f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
+         f"ความจำเป็น: <b>{_prio_display(Priority.HIGH)}</b>\n\n"
+         f"<b>กำหนดเสร็จ</b> — วันที่ {day} เดือนอะไร?",
+         reply_markup={"inline_keyboard": rows})
 
 
 def _ask_description(token, chat_id, message_id, category: str,
                      asset_id: int, priority: str = "normal",
                      asset_note: str | None = None,
                      due_date: str | None = None,
-                     error: str | None = None):
+                     error: str | None = None,
+                     new_message: bool = False):
     """Final text-input step of /new: ask user to type the problem details.
-    Mandatory, no skip -- IT needs a real description to work the ticket."""
+    Mandatory, no skip -- IT needs a real description to work the ticket.
+
+    `new_message=True` sends this as a brand-new message instead of editing
+    the prior button screen -- the first time this step is reached, it
+    used to blend into the button screen above it and reporters weren't
+    sure they were expected to type a reply. A distinct new message makes
+    that obvious. Validation re-prompts (too-short description) pass
+    `new_message=False` (default) to edit that same message in place,
+    same convention as every other mandatory step in this flow."""
+    # Build a compact summary of what was chosen so far
+    summary = (f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
+               f"ความจำเป็น: <b>{_prio_display(priority)}</b>")
+    if asset_note:
+        summary += f"\nอุปกรณ์: <b>{_truncate(asset_note, 40)}</b>"
+    if due_date:
+        summary += f"\nกำหนดเสร็จ: <b>{_buddhist_date(due_date)}</b>"
+    prefix = f"⚠️ {error}\n\n" if error else ""
+    text = (f"{prefix}{summary}\n\n"
+            f"✏️ <b>กรุณาพิมพ์รายละเอียดปัญหา</b> ที่พบมาในข้อความถัดไป "
+            f"(อย่างน้อย {_MIN_DESCRIPTION_LEN} ตัวอักษร)")
+    kb = {"inline_keyboard": [[{"text": "❌ ยกเลิก", "callback_data": "end"}]]}
+    if new_message:
+        result = send(token, chat_id, text, reply_markup=kb)
+        message_id = (result.get("result") or {}).get("message_id", message_id)
+    else:
+        edit(token, chat_id, message_id, text, reply_markup=kb)
     _chat_state[chat_id] = {
         "flow": "new_ticket",
         "step": "description",
@@ -487,21 +609,6 @@ def _ask_description(token, chat_id, message_id, category: str,
         "due_date": due_date,
         "message_id": message_id,
     }
-    # Build a compact summary of what was chosen so far
-    summary = (f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
-               f"ความจำเป็น: <b>{_prio_display(priority)}</b>")
-    if asset_note:
-        summary += f"\nอุปกรณ์: <b>{_truncate(asset_note, 40)}</b>"
-    if due_date:
-        summary += f"\nกำหนดเสร็จ: <b>{due_date}</b>"
-    prefix = f"⚠️ {error}\n\n" if error else ""
-    edit(token, chat_id, message_id,
-         f"{prefix}{summary}\n\n"
-         f"<b>พิมพ์รายละเอียดปัญหา</b> ที่พบมาในข้อความถัดไป "
-         f"(อย่างน้อย {_MIN_DESCRIPTION_LEN} ตัวอักษร)",
-         reply_markup={"inline_keyboard": [
-             [{"text": "❌ ยกเลิก", "callback_data": "end"}],
-         ]})
 
 
 def _confirm_new_ticket(token, chat_id, message_id, category: str,
@@ -533,7 +640,7 @@ def _confirm_new_ticket(token, chat_id, message_id, category: str,
                f"ความจำเป็น: <b>{_prio_display(priority)}</b>\n"
                f"อุปกรณ์: <b>{_truncate(device_line, 40)}</b>\n")
     if due_date:
-        summary += f"กำหนดเสร็จ: <b>{due_date}</b>\n"
+        summary += f"กำหนดเสร็จ: <b>{_buddhist_date(due_date)}</b>\n"
     summary += f"รายละเอียด: {_truncate(description, 200)}"
     edit(token, chat_id, message_id, summary,
          reply_markup={"inline_keyboard": [
@@ -568,9 +675,10 @@ def _create_ticket(token, chat_id, category: str, asset_id: int | None,
         title = (desc.splitlines()[0][:80] if desc
                  else f"แจ้งปัญหา {cat_label}")
 
-        # due_date_str, when present, was already validated (parses as
-        # dd/mm/yyyy, not in the past) by the due_date text step before the
-        # flow could reach here -- see _dispatch().
+        # due_date_str, when present, was already resolved to a valid,
+        # non-past date (Gregorian dd/mm/yyyy) by the button-driven
+        # day/month picker -- see _resolve_due_date() / the "duem:"
+        # callback in handle_callback().
         due_date_obj = (datetime.strptime(due_date_str.strip(), "%d/%m/%Y").date()
                         if due_date_str else None)
 
@@ -603,7 +711,7 @@ def _create_ticket(token, chat_id, category: str, asset_id: int | None,
         elif device_label:
             msg += f"อุปกรณ์: {_truncate(device_label, 40)}\n"
         if due_date_obj:
-            msg += f"กำหนดเสร็จ: {due_date_obj.strftime('%d/%m/%Y')}\n"
+            msg += f"กำหนดเสร็จ: {_buddhist_date(due_date_obj.strftime('%d/%m/%Y'))}\n"
         if desc:
             msg += f"รายละเอียด: {_truncate(desc, 80)}\n"
         if assigned_to:
@@ -736,26 +844,40 @@ def handle_callback(token, chat_id, message_id, data, cb_id):
                     or t.employee.telegram_chat_id != chat_id):
                 return
             lines = [f"📜 <b>ประวัติ {t.code}</b>", ""]
-            events = list(t.events)
-            if not events:
+            # Internal staffing housekeeping (auto-assign/claim/reassign) is
+            # never shown to the reporter -- raw actor/type/round-robin
+            # wording is internal terminology, not something a reporter
+            # needs or should see. Only the ticket's own lifecycle
+            # (created, status change, staff comment) is reporter-facing.
+            visible = [e for e in t.events
+                       if e.type in (EventType.CREATED,
+                                     EventType.STATUS_CHANGED,
+                                     EventType.COMMENT)]
+            if not visible:
                 lines.append("<i>ยังไม่มีประวัติ</i>")
-            for e in events:
-                ts = (e.created_at.strftime("%Y-%m-%d %H:%M")
+            for e in visible:
+                ts = (e.created_at.strftime("%d/%m/%Y %H:%M")
                       if e.created_at else "")
-                line = f"<b>{ts}</b> · {e.actor or 'system'} → {e.type}"
-                if e.from_status or e.to_status:
-                    line += (f" ({e.from_status or '?'} → "
-                             f"{e.to_status or '?'})")
-                lines.append(line)
-                if e.note:
-                    lines.append(f"   └ {e.note}")
+                if e.type == EventType.CREATED:
+                    lines.append(f"<b>{ts}</b> · 🆕 แจ้งปัญหาเข้าระบบ")
+                elif e.type == EventType.STATUS_CHANGED:
+                    frm = STATUS_LABEL.get(e.from_status, e.from_status or "-")
+                    to = STATUS_LABEL.get(e.to_status, e.to_status or "-")
+                    lines.append(f"<b>{ts}</b> · 🔄 เปลี่ยนสถานะ: {frm} → {to}")
+                    if e.note:
+                        lines.append(f"   └ {e.note}")
+                elif e.type == EventType.COMMENT:
+                    lines.append(f"<b>{ts}</b> · 💬 ความคิดเห็นจากทีมไอที")
+                    if e.note:
+                        lines.append(f"   └ {e.note}")
             edit(token, chat_id, message_id, "\n".join(lines),
                  reply_markup=kb_continue_or_end())
         return
     # /new flow callbacks:
     #   cat:<key> → asset:<key>:<id|manual> → prio:<key>:<id>:<priority> →
-    #   [due_date text step if priority==high] → description text (both
-    #   mandatory) → confirm_new (review screen, ✅ ส่งใบงาน actually creates it)
+    #   [due_date day/month picker if priority==high: duer:<range> →
+    #   dued:<day> → duem:<month>] → description text (both mandatory) →
+    #   confirm_new (review screen, ✅ ส่งใบงาน actually creates it)
     if data == "confirm_new":
         state = _chat_state.get(chat_id)
         if not state or state.get("step") != "confirm":
@@ -788,12 +910,61 @@ def handle_callback(token, chat_id, message_id, data, cb_id):
         state = _chat_state.get(chat_id, {})
         asset_note = state.get("asset_note")
         if priority == "high":
-            _ask_due_date(token, chat_id, message_id, category,
-                          asset_id or 0, asset_note=asset_note)
+            _ask_due_date_range(token, chat_id, message_id, category,
+                                asset_id or 0, asset_note=asset_note)
         else:
+            edit(token, chat_id, message_id,
+                 f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
+                 f"ความจำเป็น: <b>{_prio_display(priority)}</b>",
+                 reply_markup={"inline_keyboard": []})
             _ask_description(token, chat_id, message_id,
                              category, asset_id or 0, priority=priority,
-                             asset_note=asset_note)
+                             asset_note=asset_note, new_message=True)
+        return
+    if data.startswith("duer:"):
+        state = _chat_state.get(chat_id, {})
+        if state.get("step") != "due_range":
+            return
+        idx = int(data.split(":", 1)[1])
+        if idx < 0 or idx >= len(_DAY_RANGES):
+            return
+        _ask_due_date_day(token, chat_id, message_id, state["category"],
+                          state.get("asset_id") or 0, idx,
+                          asset_note=state.get("asset_note"))
+        return
+    if data.startswith("dued:"):
+        state = _chat_state.get(chat_id, {})
+        if state.get("step") != "due_day":
+            return
+        day = int(data.split(":", 1)[1])
+        _ask_due_date_month(token, chat_id, message_id, state["category"],
+                            state.get("asset_id") or 0, day,
+                            asset_note=state.get("asset_note"))
+        return
+    if data.startswith("duem:"):
+        state = _chat_state.get(chat_id, {})
+        if state.get("step") != "due_month":
+            return
+        month = int(data.split(":", 1)[1])
+        category = state["category"]
+        asset_id = state.get("asset_id") or 0
+        asset_note = state.get("asset_note")
+        d = _resolve_due_date(state.get("day"), month)
+        if d is None:
+            _ask_due_date_range(
+                token, chat_id, message_id, category, asset_id,
+                asset_note=asset_note,
+                error="วันที่นี้ไม่มีในเดือนที่เลือก กรุณาเลือกวันที่ใหม่")
+            return
+        due_date_str = d.strftime("%d/%m/%Y")
+        edit(token, chat_id, message_id,
+             f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
+             f"ความจำเป็น: <b>{_prio_display(Priority.HIGH)}</b>\n"
+             f"กำหนดเสร็จ: <b>{_buddhist_date(due_date_str)}</b>",
+             reply_markup={"inline_keyboard": []})
+        _ask_description(token, chat_id, message_id, category, asset_id,
+                         priority="high", asset_note=asset_note,
+                         due_date=due_date_str, new_message=True)
         return
     # Unknown
     edit(token, chat_id, message_id, "คำสั่งนี้ใช้ไม่ได้แล้ว — พิมพ์ /help เพื่อดูคำสั่งใหม่")
@@ -900,33 +1071,6 @@ def _dispatch(token, update):
                     "asset_note": text.strip(),
                 }
                 _pick_priority(token, chat_id, mid, category, 0)
-            elif (state.get("flow") == "new_ticket"
-                  and state.get("step") == "due_date"):
-                # User typed a due date (dd/mm/yyyy) for a "ด่วน" ticket --
-                # mandatory now, so re-prompt in place on bad/past input
-                # instead of silently dropping it (see _create_ticket, which
-                # used to swallow an unparseable date with no feedback).
-                category = state.get("category")
-                asset_id = state.get("asset_id") or 0
-                asset_note = state.get("asset_note")
-                mid = state.get("message_id")
-                due_text = text.strip()
-                try:
-                    parsed = datetime.strptime(due_text, "%d/%m/%Y").date()
-                except ValueError:
-                    parsed = None
-                if parsed is None:
-                    _ask_due_date(token, chat_id, mid, category, asset_id,
-                                 asset_note=asset_note,
-                                 error="รูปแบบวันที่ไม่ถูกต้อง กรุณาระบุเป็น วว/ดด/ปปปป")
-                elif parsed < date.today():
-                    _ask_due_date(token, chat_id, mid, category, asset_id,
-                                 asset_note=asset_note,
-                                 error="วันที่ต้องการให้เสร็จต้องไม่ใช่อดีต")
-                else:
-                    _ask_description(token, chat_id, mid,
-                                     category, asset_id, priority="high",
-                                     asset_note=asset_note, due_date=due_text)
             elif (state.get("flow") == "new_ticket"
                   and state.get("step") == "description"):
                 # Mandatory now -- re-prompt in place if too short instead of

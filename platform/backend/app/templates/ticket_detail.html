@@ -156,15 +156,19 @@
             <textarea class="form-control" name="resolution" rows="2">{{ ticket.resolution or '' }}</textarea>
           </div>
           <div id="iatfSection">
-            <div class="mb-2">
+            <div class="mb-2 position-relative">
               <label class="form-label">สาเหตุที่แท้จริง <small class="text-muted">(Root Cause)</small> <span class="text-danger">*</span></label>
-              <textarea class="form-control" name="root_cause" id="rootCauseField" rows="2" required>{{ ticket.root_cause or '' }}</textarea>
+              <textarea class="form-control" name="root_cause" id="rootCauseField" rows="2" required autocomplete="off">{{ ticket.root_cause or '' }}</textarea>
               <div class="invalid-feedback">กรุณาระบุสาเหตุที่แท้จริง</div>
+              <div class="list-group suggest-list" id="rootCauseSuggest"
+                   style="display:none; position:absolute; z-index:5; max-height:180px; overflow-y:auto; width:100%;"></div>
             </div>
-            <div class="mb-2">
+            <div class="mb-2 position-relative">
               <label class="form-label">การป้องกันไม่ให้เกิดซ้ำ <span class="text-danger">*</span></label>
-              <textarea class="form-control" name="preventive_action" id="preventiveActionField" rows="2" required>{{ ticket.preventive_action or '' }}</textarea>
+              <textarea class="form-control" name="preventive_action" id="preventiveActionField" rows="2" required autocomplete="off">{{ ticket.preventive_action or '' }}</textarea>
               <div class="invalid-feedback">กรุณาระบุการป้องกันไม่ให้เกิดซ้ำ</div>
+              <div class="list-group suggest-list" id="preventiveActionSuggest"
+                   style="display:none; position:absolute; z-index:5; max-height:180px; overflow-y:auto; width:100%;"></div>
             </div>
             <div class="mb-3">
               <label class="form-label">อะไหล่ / วัสดุที่ใช้</label>
@@ -214,6 +218,50 @@
             if (h.length > 20) h.length = 20;
             localStorage.setItem(KEY, JSON.stringify(h));
           });
+        })();
+        (function(){
+          // Root cause / preventive action are shared team suggestions
+          // (previously-used values ranked by how often they recur across
+          // *any* technician's tickets, from the server) -- not a per-
+          // browser localStorage history like ผู้ตรวจสอบ above. Native
+          // <datalist> doesn't work on a <textarea>, so this is a small
+          // custom filtered dropdown instead.
+          function setupSuggest(fieldId, panelId, items) {
+            var field = document.getElementById(fieldId);
+            var panel = document.getElementById(panelId);
+            if (!field || !panel || !items.length) return;
+            function render() {
+              var q = field.value.trim().toLowerCase();
+              var matches = (q ? items.filter(function(v) {
+                return v.toLowerCase().indexOf(q) !== -1;
+              }) : items).slice(0, 8);
+              panel.innerHTML = '';
+              if (!matches.length) { panel.style.display = 'none'; return; }
+              matches.forEach(function(v) {
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'list-group-item list-group-item-action py-1 small';
+                btn.textContent = v;
+                btn.title = v;
+                // mousedown (not click) fires before the textarea's blur
+                // hides the panel, so the click still registers.
+                btn.addEventListener('mousedown', function(e) {
+                  e.preventDefault();
+                  field.value = v;
+                  panel.style.display = 'none';
+                });
+                panel.appendChild(btn);
+              });
+              panel.style.display = '';
+            }
+            field.addEventListener('focus', render);
+            field.addEventListener('input', render);
+            field.addEventListener('blur', function() {
+              setTimeout(function() { panel.style.display = 'none'; }, 150);
+            });
+          }
+          setupSuggest('rootCauseField', 'rootCauseSuggest', {{ root_cause_suggestions | tojson }});
+          setupSuggest('preventiveActionField', 'preventiveActionSuggest', {{ preventive_action_suggestions | tojson }});
         })();
         (function(){
           var form = document.getElementById('resolveForm');
