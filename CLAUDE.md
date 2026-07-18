@@ -345,6 +345,29 @@ channels get the same text. See `_enqueue_new_ticket_admin_pings()`.
 Web `Notification.link` is followed automatically when the bell row
 is clicked → user lands on the relevant page.
 
+**Quick-claim ("รับงาน") button on a bell row**: `ctx()` in `web.py`
+computes `topbar["claimable"]` — a `{Notification.id: Ticket.id}` dict —
+by taking the `Ticket.id` out of each recent notification's `/tickets/{id}`
+`link` and checking that ticket's **live** current state (`STALLED` +
+`assigned_user_id IS NULL`), not the notification's frozen-at-send-time
+meaning. This matters because a pool-broadcast "new ticket" notification
+(`_enqueue_new_ticket_admin_pings()`'s self-pull branch) goes out to
+*every* eligible admin identically — by the time any one of them opens
+the bell, another admin may have already claimed it, so the button must
+only appear when the ticket is still actually up for grabs.
+`_topbar.html` renders the button (`POST /tickets/{id}/claim`) only for
+notification rows present in `topbar.claimable`. The route
+(`ticket_claim()` in `web.py`) always claims **for the logged-in user**
+(no target picker, unlike `/assign`) via `assignment.claim_ticket()` —
+previously-dead code with no caller anywhere in the app before this.
+`claim_ticket()` already guards the race (raises `ValueError` if another
+admin's `assigned_user_id` beat this one there); the route catches that
+and flashes "งานนี้มีคนรับไปแล้ว" instead of a stack trace. Scoped to the
+web bell only, not the Telegram side — admins monitoring Telegram get
+their own dedicated `TICKET_CREATED_ADMIN` push per
+`_enqueue_new_ticket_admin_pings()`, which is a separate flow with no
+"claim" button of its own (not part of this feature).
+
 **Auto-cleanup**: read notifications older than 30 days are deleted
 automatically by the warranty checker thread (runs every 24h). Unread
 notifications are never auto-deleted.
@@ -1415,6 +1438,21 @@ development is unaffected either way.
   hides internal events". They're internal staffing housekeeping
   (auto-assign/round-robin, claim, reassign), not something the reporter
   needs, and their `note` text contains raw internal wording.
+- The `TicketStatus.WORKING` display label is **"กำลังดำเนินการ"**, not
+  "กำลังทำ" (the constant name and some code comments still say the old
+  word — only the user-facing label changed). It's duplicated in 5 places
+  with no shared constant to import from `models.py`: `web.py`'s
+  `STATUS_LABELS` (in `ctx()`) and `_STATUS_CHIP_LABEL`, `assignment.py`'s
+  inline `status_label` dict in `change_status()`, `telegram_bot.py`'s
+  `STATUS_LABEL`, and `dashboard.html`'s hardcoded KPI card text. Renaming
+  again (or fixing a typo) means touching all 5, or it drifts out of sync
+  silently — nothing errors if only some are updated.
+- Don't assume a "รับงาน" quick-claim button showing on a bell row is
+  still valid without re-checking the ticket's live state — see
+  "Notification model" → "Quick-claim (รับงาน) button on a bell row". A
+  pool-broadcast notification goes to every admin identically; another
+  admin may have claimed it since. `topbar["claimable"]` is computed
+  fresh per request specifically to avoid stale claim buttons.
 - Don't render `{{ ticket.priority }}` (or any `Priority` value) raw in a
   template — always `PRIORITY_LABELS.get(p, p)`, injected in `ctx()`.
 - Don't embed a `[dedup:...]`-style marker inside a `Notification.body` /

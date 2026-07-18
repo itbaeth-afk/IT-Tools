@@ -244,7 +244,7 @@ def change_status(
     if ticket.assigned_user_id:
         assignee = db.get(User, ticket.assigned_user_id)
         if assignee and (assignee.full_name or assignee.username) != by:
-            status_label = {"stalled": "งานค้าง", "working": "กำลังทำ",
+            status_label = {"stalled": "งานค้าง", "working": "กำลังดำเนินการ",
                             "done": "เสร็จแล้ว"}.get(new_status, new_status)
             web_notify(
                 db, assignee.id, WebNotificationKind.TICKET_STATUS,

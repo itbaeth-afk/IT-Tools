@@ -104,7 +104,7 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
         # Thai labels for the 3 ticket statuses
         "STATUS_LABELS": {
             "stalled": "งานค้าง",
-            "working": "กำลังทำ",
+            "working": "กำลังดำเนินการ",
             "done":    "เสร็จแล้ว",
         },
         # Topbar payload — defaults when no db / no auth
@@ -121,10 +121,35 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
                       .filter(Notification.user_id == user_id)
                       .order_by(Notification.created_at.desc())
                       .limit(8).all())
+            # "รับงาน" quick-claim button on a bell row: only for
+            # notifications linking to a ticket that's *still* unclaimed
+            # right now (stalled, no assignee) -- Notification.link is a
+            # static string frozen at send time (e.g. a pool broadcast to
+            # every admin), so this re-checks live ticket state rather
+            # than assuming the notification's original meaning still
+            # holds (someone else may have already claimed it).
+            link_ticket_ids = {}
+            for n in recent:
+                if n.link and n.link.startswith("/tickets/"):
+                    tail = n.link.split("?", 1)[0].rsplit("/", 1)[-1]
+                    if tail.isdigit():
+                        link_ticket_ids[n.id] = int(tail)
+            claimable: dict[int, int] = {}
+            if link_ticket_ids:
+                stalled_ids = {
+                    tid for (tid,) in db.query(Ticket.id).filter(
+                        Ticket.id.in_(link_ticket_ids.values()),
+                        Ticket.status == TicketStatus.STALLED,
+                        Ticket.assigned_user_id.is_(None),
+                    ).all()
+                }
+                claimable = {nid: tid for nid, tid in link_ticket_ids.items()
+                            if tid in stalled_ids}
             base["topbar"] = {
                 "me": me,
                 "unread_count": int(unread),
                 "recent": recent,
+                "claimable": claimable,   # {Notification.id: Ticket.id}
             }
         # Badge on the Assets nav for PENDING items waiting for admin approval.
         # Cheap COUNT — index on Asset.status keeps this <1ms even at 10k+.
@@ -1334,7 +1359,7 @@ def onboarding_dismiss(db: Session = Depends(get_db)):
 _STATUS_CHIP_LABEL = {
     "open":    "เปิดอยู่",
     "stalled": "งานค้าง",
-    "working": "กำลังทำ",
+    "working": "กำลังดำเนินการ",
     "done":    "เสร็จแล้ว",
 }
 
@@ -1831,6 +1856,24 @@ def ticket_assign(
                                by=request.session.get("user", "web"))
     db.commit()
     return flash(f"/tickets/{ticket_id}", f"มอบหมายให้ {target.full_name or target.username} แล้ว")
+
+
+@router.post("/tickets/{ticket_id}/claim")
+def ticket_claim(ticket_id: int, request: Request, db: Session = Depends(get_db)):
+    """Self-service "รับงาน" -- an admin claims a still-unassigned ticket
+    for themselves, e.g. from the bell notification's quick-claim button.
+    Always claims for the logged-in user; no target picker like /assign."""
+    ticket = db.get(Ticket, ticket_id)
+    me = db.get(User, request.session.get("user_id"))
+    if not ticket or not me:
+        return flash("/notifications", "ไม่พบใบงานหรือผู้ใช้งาน", "danger")
+    try:
+        assignment.claim_ticket(db, ticket, me)
+    except ValueError:
+        db.rollback()
+        return flash(f"/tickets/{ticket_id}", "งานนี้มีคนรับไปแล้ว", "warning")
+    db.commit()
+    return flash(f"/tickets/{ticket_id}", "รับงานเรียบร้อยแล้ว")
 
 
 @router.post("/tickets/{ticket_id}/status")

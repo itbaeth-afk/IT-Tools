@@ -82,10 +82,13 @@ class TicketStatus:
     งานค้าง / เสร็จแล้ว" and not the previous 7-way breakdown -- so the
     in-pool / assigned / waiting-for-parts variants all live under
     STALLED, and resolved / closed / cancelled all live under DONE.
+    Displayed as "กำลังดำเนินการ" (see STATUS_LABELS / STATUS_LABEL) even
+    though the constant name and this comment still say WORKING/กำลังทำ --
+    only the user-facing label changed, not the 3-state model.
     """
     STALLED = "stalled"          # งานค้าง: in pool, assigned-but-not-started,
                                  #          or paused waiting for parts/user
-    WORKING = "working"          # กำลังทำ: admin is actively on it
+    WORKING = "working"          # กำลังดำเนินการ: admin is actively on it
     DONE = "done"                # เสร็จแล้ว: resolved / closed / cancelled
     OPEN_STATES = (STALLED, WORKING)
     ALL = (STALLED, WORKING, DONE)

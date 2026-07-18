@@ -59,7 +59,7 @@ log = logging.getLogger("telegram_bot")
 API_BASE = "https://api.telegram.org/bot{token}"
 
 STATUS_EMOJI = {"stalled": "⏸", "working": "🔧", "done": "✅"}
-STATUS_LABEL = {"stalled": "งานค้าง", "working": "กำลังทำ", "done": "เสร็จแล้ว"}
+STATUS_LABEL = {"stalled": "งานค้าง", "working": "กำลังดำเนินการ", "done": "เสร็จแล้ว"}
 
 # Per-chat ephemeral state for multi-step text-reply flows.
 _chat_state: dict[str, dict] = {}

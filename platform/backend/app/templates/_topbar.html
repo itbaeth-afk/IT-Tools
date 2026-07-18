@@ -42,6 +42,13 @@
               </span>
             </button>
           </form>
+          {% if n.id in topbar.claimable %}
+          <form method="post" action="/tickets/{{ topbar.claimable[n.id] }}/claim" class="notif-claim-form m-0">
+            <button class="btn btn-sm btn-success w-100" type="submit">
+              <i class="bi bi-hand-index-thumb" aria-hidden="true"></i> รับงานนี้
+            </button>
+          </form>
+          {% endif %}
         </li>
         {% endfor %}
       </ul>

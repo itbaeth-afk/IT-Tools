@@ -187,7 +187,7 @@ h3.card-title { font-size: 1rem; }
    used for chart fills (slide-2/3 donuts) and alert chips where the text
    sits on white, not on top of the color. */
 .badge.bg-status-stalled    { background: #b45309 !important; }  /* งานค้าง  (amber-700, contrast 5.6:1) */
-.badge.bg-status-working    { background: #1d4ed8 !important; }  /* กำลังทำ  (blue-700, contrast 8.6:1) */
+.badge.bg-status-working    { background: #1d4ed8 !important; }  /* กำลังดำเนินการ (blue-700, contrast 8.6:1) */
 .badge.bg-status-done       { background: #047857 !important; }  /* เสร็จแล้ว (emerald-700, contrast 5.7:1) */
 
 .badge.bg-prio-low    { background: #475569 !important; }   /* slate-600, 7.6:1 */
@@ -714,6 +714,8 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   overflow: hidden;
 }
 .notif-time { color: var(--muted); font-size: 0.75rem; margin-top: 2px; }
+
+.notif-claim-form { padding: 0 14px 10px; }
 
 .app-bell-foot {
   padding: 8px 14px;
