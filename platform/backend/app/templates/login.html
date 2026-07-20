@@ -36,4 +36,12 @@
     </div>
   </div>
 </div>
+<script>
+  // Dashboard carousel auto-rotates by default every login (see
+  // dashboard.html) -- clearing this here, on every visit to the login
+  // page, guarantees a "paused" choice from a previous session never
+  // carries into the next login, even when the browser tab itself isn't
+  // closed between logout and the next login.
+  sessionStorage.removeItem('dashboardCarouselPaused');
+</script>
 {% endblock %}

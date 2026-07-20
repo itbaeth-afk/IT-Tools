@@ -742,7 +742,7 @@
               ให้อัตโนมัติ เพื่อไม่ให้ข้อมูลที่เกี่ยวข้องกันเสียหาย
             </p>
 
-            <form method="get" action="/settings" id="purgePreviewForm" class="mb-3">
+            <form method="get" action="/settings#purge-preview-anchor" id="purgePreviewForm" class="mb-3">
               <input type="hidden" name="tab" value="purge">
 
               <div class="mb-3">
@@ -834,13 +834,22 @@
                 </div>
               </div>
 
-              <button type="submit" class="btn btn-sm btn-outline-secondary">
+              <button type="submit" id="purge-preview-anchor" class="btn btn-sm btn-outline-secondary">
                 <i class="bi bi-eye"></i> ดูตัวอย่าง
               </button>
             </form>
 
             {# Preview result #}
             {% if purge_preview %}
+            <script>
+              // Fallback for browsers that don't honor the #purge-preview-anchor
+              // fragment on a GET form submission -- jumps straight to the
+              // button/result instead of leaving the page scrolled to the top
+              // after the reload, so the preview appears right where it was
+              // requested instead of forcing a manual scroll back down.
+              document.getElementById('purge-preview-anchor')
+                ?.scrollIntoView({ block: 'center' });
+            </script>
               {% if purge_preview.total > 0 %}
               <div class="alert alert-warning mb-3">
                 <div class="d-flex gap-2 mb-2">

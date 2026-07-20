@@ -239,11 +239,14 @@
 </div>
 {% endif %}
 
-{# === Chart carousel — 3 slides, DEFAULTS TO PAUSED (P1 critique) ========
+{# === Chart carousel — 3 slides, auto-rotates by default each login =====
    Carousel held the actionable expiring list hostage behind a timer. Now
    that list lives above as a dedicated card, the carousel only rotates
    non-urgent overview data: trend / status donut / type bar. Auto-rotate
-   defaults OFF — admin opts in if they want it. #}
+   is ON by default on every fresh login; if the admin pauses it, that
+   choice only lasts for the current login (see PAUSE_KEY below +
+   login.html, which clears it) -- next login always starts rotating
+   again rather than remembering "paused" forever. #}
 <div class="dashboard-carousel mb-3">
   <div id="chartCarousel" class="carousel slide" data-bs-ride="false"
        data-bs-interval="15000" data-bs-pause="false">
@@ -570,10 +573,15 @@ new ApexCharts(document.getElementById('chart-asset-type'), {
   tooltip: { y: { formatter: (v) => v + ' เครื่อง' } },
 }).render();
 
-// ---- Pause / play toggle — DEFAULTS TO PAUSED per Phase 3 critique ====
-// data-bs-ride="false" in markup already prevents auto-start; we only
-// cycle() when admin explicitly hits play. sessionStorage persists the
-// admin's choice within the tab (carryover from when default was rotate).
+// ---- Pause / play toggle — auto-rotates by default each login ---------
+// data-bs-ride="false" in markup prevents Bootstrap's own auto-start; we
+// call cycle() ourselves on load instead, so the *default* path (never
+// paused this login) still goes through applyPaused(false) below and
+// picks up the same resize/re-assert wiring a manual play click would.
+// sessionStorage persists a pause choice only within the current tab —
+// login.html clears this key on every fresh login, so "paused" from a
+// previous session never carries over; the next login always starts
+// rotating again until the admin explicitly pauses it that session.
 const PAUSE_KEY = 'dashboardCarouselPaused';
 const carouselEl = document.getElementById('chartCarousel');
 const carousel = bootstrap.Carousel.getOrCreateInstance(carouselEl, { ride: false, interval: 15000 });
@@ -581,8 +589,8 @@ const pauseBtn = document.getElementById('chartPauseBtn');
 
 function isPaused() {
   const v = sessionStorage.getItem(PAUSE_KEY);
-  // Default to paused — auto-rotate was the worst cognitive-load offender
-  return v === null ? true : v === '1';
+  // No stored choice yet this session -> default to playing
+  return v === null ? false : v === '1';
 }
 
 function applyPaused(paused) {

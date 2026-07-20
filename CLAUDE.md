@@ -1062,6 +1062,17 @@ independent tools live here: the selective purge below, and the full
 
 - Access guard: `require_supervisor(request, db)` — raises HTTP 403 for non-supervisors.
 - Deletion requires **password re-entry** (`verify_password(pw, me.password_hash)`).
+- **The "ดูตัวอย่าง" preview button is a plain `GET` form** (`#purgePreviewForm`,
+  `action="/settings#purge-preview-anchor"`) — a full page reload, not
+  fetch/AJAX, consistent with every other form in this app. Without the
+  `#purge-preview-anchor` fragment, the reload lands the browser at the
+  very top of the whole `/settings` page, several cards above this one,
+  making it look like clicking preview does nothing until the admin
+  manually scrolls back down. The fragment matches an `id` on the button
+  itself, so browsers that honor it on a GET-form navigation jump straight
+  back there; `settings.html` also fires a `scrollIntoView()` fallback
+  (gated on `{% if purge_preview %}`) right after the result renders, in
+  case a browser doesn't preserve the fragment through form submission.
 - **Selective purge lets the admin pick any combination of `types`**
   (`tickets`, `consumables`, `assets`, `employees`) plus one shared date
   scope (`scope == "all"` → no date filter, cutoff `None`; `scope ==
@@ -1214,10 +1225,24 @@ rows while keeping the schema, users, and settings intact.
 
 Three-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend / Asset Status donut / Asset Type bar.
 
-- **Default state**: paused (`ride: false`). Admin clicks the play button to enable auto-advance.
+- **Default state**: auto-advancing, reset fresh on every login. `ride: false`
+  in the markup only stops *Bootstrap's own* auto-start — the page's own
+  script calls `applyPaused(isPaused())` on load, and `isPaused()` returns
+  `false` when there's no stored choice yet, so `cycle()` still starts
+  immediately by default.
 - **Interval**: **15 000 ms** per slide. Set via `{ ride: false, interval: 15000 }` in `getOrCreateInstance()` AND `data-bs-interval="15000"` on the element — both must match.
 - **Why not `interval: false`**: passing `false` causes Bootstrap's `cycle()` to ignore the HTML attribute and fall back to its 5 s default, making slides switch too fast.
-- **Pause persistence**: stored in `localStorage` key `dashboardCarouselPaused`. Re-asserted on every `slid.bs.carousel` event so manual arrow clicks don't restart auto-advance.
+- **Pause persistence is per-login, not permanent**: stored in
+  `sessionStorage` key `dashboardCarouselPaused` (not `localStorage` —
+  `sessionStorage` is what actually makes "resets on next login" possible,
+  since it's scoped to the browsing session). Re-asserted on every
+  `slid.bs.carousel` event so manual arrow clicks don't restart
+  auto-advance. **`login.html` explicitly clears this key** on every visit
+  to the login page — without that, an admin who pauses the carousel then
+  logs out and back in in the *same browser tab* (without closing it)
+  would still see it paused, since `sessionStorage` alone only resets on
+  tab close, not on logout/login. Clearing it at the login page is what
+  guarantees "next login always starts rotating again."
 - **Chart resize**: `window.dispatchEvent(new Event('resize'))` is fired on `slid.bs.carousel` so ApexCharts inside previously-hidden slides recalculate their width correctly.
 - The pause button (`#chartPauseBtn`) toggles between play/pause icon and calls `carousel.cycle()` / `carousel.pause()`.
 
@@ -1507,6 +1532,16 @@ development is unaffected either way.
   it causes `cycle()` to fall back to Bootstrap's 5 s default instead of the
   configured value. The instance must be created with an explicit millisecond
   value: `{ ride: false, interval: 15000 }`.
+- Don't make `isPaused()` in `dashboard.html` default to `true` — see
+  "Dashboard chart carousel". The carousel must auto-advance by default on
+  every fresh login; only an explicit pause click should stop it, and only
+  for that login.
+- Don't remove the `sessionStorage.removeItem('dashboardCarouselPaused')`
+  line from `login.html` — without it, an admin who paused the carousel and
+  then logged out and back in in the *same browser tab* would still see it
+  paused, since `sessionStorage` alone only resets on tab close, not on
+  logout/login. This is what makes "next login always starts rotating
+  again" actually true instead of just usually true.
 - Don't move `verified_by` autocomplete history to the server — it lives in
   `localStorage` (`verified_by_history`) by design so it's per-browser with
   zero backend cost.
