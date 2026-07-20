@@ -32,6 +32,12 @@
   </li>
   {% if is_supervisor %}
   <li class="nav-item">
+    <button class="nav-link {% if active_tab=='ai' %}active{% endif %}"
+            data-bs-toggle="tab" data-bs-target="#tab-ai" type="button">
+      <i class="bi bi-stars"></i> AI Mode
+    </button>
+  </li>
+  <li class="nav-item">
     <button class="nav-link {% if active_tab=='purge' %}active{% endif %} text-danger"
             data-bs-toggle="tab" data-bs-target="#tab-purge" type="button">
       <i class="bi bi-trash3"></i> Backup & Restore
@@ -688,6 +694,189 @@
 
   </div>{# /tab-system #}
 
+  {# ===== AI Mode (supervisor only) — prototype: similar-case search ===== #}
+  {% if is_supervisor %}
+  <div class="tab-pane fade {% if active_tab=='ai' %}show active{% endif %}" id="tab-ai" role="tabpanel">
+    <div class="row g-3">
+      <div class="col-12 col-lg-7">
+
+        {# ── การตั้งค่า AI ── #}
+        <div class="card mb-3 system-card" data-card>
+          <div class="card-body">
+            <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+              <div>
+                <h2 class="card-title mb-1"><i class="bi bi-stars"></i> AI Mode — ค้นหาเคสคล้ายกัน</h2>
+                <div class="small">
+                  {% if ai_enabled %}
+                    <span class="badge bg-success"><i class="bi bi-check-circle-fill"></i> เปิดใช้งาน</span>
+                    <span class="text-muted">ผู้ให้บริการ: {% if ai_provider=='gemini' %}Gemini{% elif ai_provider=='openai' %}OpenAI{% else %}-{% endif %}</span>
+                  {% else %}
+                    <span class="badge bg-secondary"><i class="bi bi-dash-circle"></i> ปิดอยู่</span>
+                  {% endif %}
+                  {% if not ai_is_postgres %}
+                    <span class="badge bg-warning text-dark"><i class="bi bi-exclamation-triangle"></i> ใช้งานได้เฉพาะฐานข้อมูล PostgreSQL (เครื่องนี้เป็น SQLite)</span>
+                  {% endif %}
+                </div>
+              </div>
+              <button type="button" class="btn btn-sm btn-outline-primary" data-edit-toggle aria-label="แก้ไข">
+                <i class="bi bi-pencil" aria-hidden="true"></i> แก้ไข
+              </button>
+            </div>
+
+            <form method="post" action="/settings/ai/save" data-edit-form>
+              <fieldset disabled>
+                <div class="form-check form-switch mb-3">
+                  <input class="form-check-input" type="checkbox" role="switch" id="ai-enabled"
+                         name="ai_enabled" value="1" {% if ai_enabled %}checked{% endif %}>
+                  <label class="form-check-label" for="ai-enabled">เปิดใช้งาน AI Mode</label>
+                </div>
+
+                <div class="mb-3">
+                  <label class="form-label" for="ai-provider">ผู้ให้บริการ AI หลัก</label>
+                  <select class="form-select" id="ai-provider" name="ai_provider">
+                    <option value="">-- เลือกผู้ให้บริการ --</option>
+                    <option value="gemini" {% if ai_provider=='gemini' %}selected{% endif %}>Gemini</option>
+                    <option value="openai" {% if ai_provider=='openai' %}selected{% endif %}>OpenAI (ChatGPT)</option>
+                  </select>
+                  <small class="form-help">ใช้ทั้งค้นหาเคสคล้ายกัน และช่วยเดาคอลัมน์ตอนนำเข้าข้อมูลเก่าจาก Excel</small>
+                </div>
+
+                <hr>
+                <h3 class="h6 mb-3">Gemini</h3>
+                <div class="row g-3 mb-3">
+                  <div class="col-12">
+                    <label class="form-label" for="ai-gemini-key">API key</label>
+                    <div class="input-group">
+                      <input class="form-control" id="ai-gemini-key" name="gemini_key"
+                             type="password" autocomplete="off"
+                             placeholder="{% if ai_gemini_key_set %}••••••••• (เว้นว่าง = ไม่เปลี่ยน){% else %}ใส่ API key จาก Google AI Studio{% endif %}">
+                      <button class="btn btn-outline-secondary" type="button"
+                              data-toggle-password="ai-gemini-key" aria-label="แสดง/ซ่อนรหัส">
+                        <i class="bi bi-eye"></i>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="col-md-6">
+                    <label class="form-label" for="ai-gemini-embed">โมเดลค้นหาเคสคล้ายกัน (embedding)</label>
+                    <input class="form-control" id="ai-gemini-embed" name="gemini_embed_model"
+                           value="{{ ai_gemini_embed_model or '' }}" placeholder="เช่น text-embedding-004">
+                  </div>
+                  <div class="col-md-6">
+                    <label class="form-label" for="ai-gemini-chat">โมเดลอ่านข้อมูล (เดา mapping ตอนนำเข้า)</label>
+                    <input class="form-control" id="ai-gemini-chat" name="gemini_chat_model"
+                           value="{{ ai_gemini_chat_model or '' }}" placeholder="เช่น gemini-2.5-flash">
+                  </div>
+                </div>
+
+                <hr>
+                <h3 class="h6 mb-3">OpenAI (ChatGPT)</h3>
+                <div class="row g-3 mb-3">
+                  <div class="col-12">
+                    <label class="form-label" for="ai-openai-key">API key</label>
+                    <div class="input-group">
+                      <input class="form-control" id="ai-openai-key" name="openai_key"
+                             type="password" autocomplete="off"
+                             placeholder="{% if ai_openai_key_set %}••••••••• (เว้นว่าง = ไม่เปลี่ยน){% else %}ใส่ API key จาก OpenAI{% endif %}">
+                      <button class="btn btn-outline-secondary" type="button"
+                              data-toggle-password="ai-openai-key" aria-label="แสดง/ซ่อนรหัส">
+                        <i class="bi bi-eye"></i>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="col-md-6">
+                    <label class="form-label" for="ai-openai-embed">โมเดลค้นหาเคสคล้ายกัน (embedding)</label>
+                    <input class="form-control" id="ai-openai-embed" name="openai_embed_model"
+                           value="{{ ai_openai_embed_model or '' }}" placeholder="เช่น text-embedding-3-small">
+                  </div>
+                  <div class="col-md-6">
+                    <label class="form-label" for="ai-openai-chat">โมเดลอ่านข้อมูล (เดา mapping ตอนนำเข้า)</label>
+                    <input class="form-control" id="ai-openai-chat" name="openai_chat_model"
+                           value="{{ ai_openai_chat_model or '' }}" placeholder="เช่น gpt-4o-mini">
+                  </div>
+                </div>
+
+                <div class="edit-actions mt-2 d-none">
+                  <button class="btn btn-primary"><i class="bi bi-check2"></i> บันทึก</button>
+                  <button type="button" class="btn btn-outline-secondary" data-edit-cancel>ยกเลิก</button>
+                </div>
+              </fieldset>
+            </form>
+
+            <hr>
+            <div class="small text-muted mb-2">ทดสอบการเชื่อมต่อด้วยค่าที่บันทึกไว้ล่าสุด (บันทึกก่อนจึงจะทดสอบได้)</div>
+            <div class="d-flex flex-wrap gap-2">
+              <form method="post" action="/settings/ai/test-provider" class="d-inline">
+                <input type="hidden" name="provider" value="gemini">
+                <button class="btn btn-sm btn-outline-secondary"><i class="bi bi-wifi"></i> ทดสอบ Gemini</button>
+              </form>
+              <form method="post" action="/settings/ai/test-provider" class="d-inline">
+                <input type="hidden" name="provider" value="openai">
+                <button class="btn btn-sm btn-outline-secondary"><i class="bi bi-wifi"></i> ทดสอบ OpenAI</button>
+              </form>
+              <form method="post" action="/settings/ai/reindex" class="d-inline"
+                    onsubmit="return confirm('สร้าง embedding ใหม่ทั้งหมด? ใช้เวลาสักครู่ตามจำนวนเคสที่มี')">
+                <button class="btn btn-sm btn-outline-warning"><i class="bi bi-arrow-repeat"></i> สร้าง embedding ใหม่ทั้งหมด</button>
+              </form>
+            </div>
+            <div class="small text-muted mt-2">
+              มีข้อมูลความรู้สะสมแล้ว {{ ai_knowledge_count }} เคส (จากใบงานจริงที่ปิดแล้ว {{ ai_ticket_knowledge_count }} เคส)
+            </div>
+          </div>
+        </div>
+
+        {# ── นำเข้าเคสเก่าจาก Excel ── #}
+        <div class="card mb-3">
+          <div class="card-body">
+            <h2 class="card-title h5"><i class="bi bi-file-earmark-excel"></i> นำเข้าเคสเก่าจาก Excel</h2>
+            <p class="text-muted small mb-3">
+              อัปโหลดไฟล์ Excel ที่มีประวัติปัญหา/วิธีแก้จากระบบเดิม ไม่ว่าหัวคอลัมน์จะเป็นแบบไหน
+              ระบบจะให้ AI เดาก่อนว่าคอลัมน์ไหนคือปัญหา คอลัมน์ไหนคือวิธีแก้ แล้วให้ยืนยัน/แก้ไขได้ก่อนนำเข้าจริง
+              (สูงสุด 2,000 แถวต่อไฟล์)
+            </p>
+            <form method="post" action="/settings/ai/import/upload" enctype="multipart/form-data"
+                  class="d-flex flex-wrap align-items-center gap-2">
+              <input class="form-control" type="file" name="file" accept=".xlsx" required style="max-width:320px;">
+              <button class="btn btn-primary" type="submit" {% if not ai_enabled %}disabled{% endif %}>
+                <i class="bi bi-cloud-upload"></i> อัปโหลดและวิเคราะห์
+              </button>
+            </form>
+            {% if not ai_enabled %}
+            <div class="small text-warning mt-2">
+              <i class="bi bi-exclamation-triangle"></i> กรุณาตั้งค่าและเปิดใช้งาน AI Mode ก่อนจึงจะนำเข้าได้
+            </div>
+            {% endif %}
+            {% if ai_import_batches %}
+            <hr>
+            <div class="small text-muted mb-1">ประวัติการนำเข้าล่าสุด</div>
+            <ul class="small ps-3 mb-0">
+              {% for b in ai_import_batches %}
+              <li>{{ b.filename or 'import.xlsx' }} — {{ b.row_count }} แถว
+                  {% if b.created_at %} — {{ b.created_at.strftime('%d/%m/%Y %H:%M') }}{% endif %}</li>
+              {% endfor %}
+            </ul>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+
+      <div class="col-12 col-lg-5">
+        <div class="card">
+          <div class="card-body">
+            <h2 class="card-title h5"><i class="bi bi-info-circle"></i> แนวปฏิบัติ</h2>
+            <ul class="small text-muted ps-3 mb-0">
+              <li class="mb-2">ค้นหาเคสคล้ายกันด้วย <strong>embedding</strong> เท่านั้น — Claude/Kimi ไม่รองรับส่วนนี้จึงไม่แสดงในตัวเลือก</li>
+              <li class="mb-2">ผู้ให้บริการเดียวกันนี้ยังใช้ช่วย <strong>เดาคอลัมน์</strong> ตอนนำเข้าไฟล์ Excel ด้วย</li>
+              <li class="mb-2">แผงเคสที่คล้ายกันจะแสดงบนหน้า <strong>แจ้งซ่อมใหม่</strong> ให้เฉพาะแอดมิน/หัวหน้าเท่านั้น</li>
+              <li class="mb-2">ถ้าเปลี่ยนผู้ให้บริการหลังมีข้อมูลอยู่แล้ว ต้องกด <strong>"สร้าง embedding ใหม่ทั้งหมด"</strong> — เคสเก่าจะถูกข้ามจนกว่าจะสร้างใหม่</li>
+              <li>ข้อมูลที่นำเข้าเก็บแยกจากใบแจ้งซ่อมจริง จึงไม่กระทบ dashboard/รายงาน</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
   {# ===== 6. Backup & Restore (supervisor only) ===== #}
   {% if is_supervisor %}
   <div class="tab-pane fade {% if active_tab=='purge' %}show active{% endif %}" id="tab-purge" role="tabpanel">
@@ -1210,6 +1399,18 @@ document.querySelectorAll('[data-edit-toggle]').forEach((btn) => {
 });
 document.querySelectorAll('[data-edit-cancel]').forEach((btn) => {
   btn.addEventListener('click', () => { window.location.reload(); });
+});
+
+// Show/hide toggle for password-style inputs (originally change_password.html
+// only — reused here for the AI Mode API key fields via the same data attribute).
+document.querySelectorAll('[data-toggle-password]').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var input = document.getElementById(btn.getAttribute('data-toggle-password'));
+    var icon = btn.querySelector('i');
+    var showing = input.type === 'text';
+    input.type = showing ? 'password' : 'text';
+    icon.className = showing ? 'bi bi-eye' : 'bi bi-eye-slash';
+  });
 });
 
 // Purge confirmation modal: clear password on dismiss, focus on open

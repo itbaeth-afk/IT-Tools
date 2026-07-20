@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1><i class="bi bi-file-earmark-excel"></i> นำเข้าเคสเก่าจาก Excel — ตรวจสอบคอลัมน์</h1>
+</div>
+
+<div class="alert alert-info">
+  <i class="bi bi-info-circle"></i>
+  ไฟล์ <strong>{{ filename }}</strong> มีข้อมูล {{ row_count }} แถว — AI เดาคอลัมน์ให้เบื้องต้นแล้ว
+  กรุณาตรวจสอบ/แก้ไขให้ถูกต้องก่อนกดยืนยันนำเข้าจริง — ค่าที่เลือกในดรอปดาวน์นี้คือค่าจริงที่จะถูกใช้
+  ไม่ใช่การเดาของ AI โดยตรง
+</div>
+
+<div class="card mb-3">
+  <div class="card-body">
+    <form method="post" action="/settings/ai/import/confirm">
+      <input type="hidden" name="filename" value="{{ filename }}">
+      <textarea name="rows_json" style="display:none" aria-hidden="true">{{ rows_json }}</textarea>
+
+      <div class="row g-3 mb-3">
+        <div class="col-md-6">
+          <label class="form-label" for="problem-col">คอลัมน์ปัญหา <span class="text-danger">*</span></label>
+          <select class="form-select" id="problem-col" name="problem_col" required>
+            <option value="">-- เลือกคอลัมน์ --</option>
+            {% for h in headers %}
+            <option value="{{ loop.index0 }}" {% if mapping_guess.problem == loop.index0 %}selected{% endif %}>
+              {{ h or ('คอลัมน์ ' ~ (loop.index0 + 1)) }}
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label" for="solution-col">คอลัมน์วิธีแก้ <span class="text-danger">*</span></label>
+          <select class="form-select" id="solution-col" name="solution_col" required>
+            <option value="">-- เลือกคอลัมน์ --</option>
+            {% for h in headers %}
+            <option value="{{ loop.index0 }}" {% if mapping_guess.solution == loop.index0 %}selected{% endif %}>
+              {{ h or ('คอลัมน์ ' ~ (loop.index0 + 1)) }}
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label" for="category-col">คอลัมน์หมวดหมู่ (ถ้ามี)</label>
+          <select class="form-select" id="category-col" name="category_col">
+            <option value="">-- ไม่มี --</option>
+            {% for h in headers %}
+            <option value="{{ loop.index0 }}" {% if mapping_guess.category == loop.index0 %}selected{% endif %}>
+              {{ h or ('คอลัมน์ ' ~ (loop.index0 + 1)) }}
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label" for="department-col">คอลัมน์แผนก (ถ้ามี)</label>
+          <select class="form-select" id="department-col" name="department_col">
+            <option value="">-- ไม่มี --</option>
+            {% for h in headers %}
+            <option value="{{ loop.index0 }}" {% if mapping_guess.department == loop.index0 %}selected{% endif %}>
+              {{ h or ('คอลัมน์ ' ~ (loop.index0 + 1)) }}
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+
+      <div class="table-wrap scrollable mb-2">
+        <div class="table-responsive">
+          <table class="table table-sm table-striped">
+            <thead>
+              <tr>
+                {% for h in headers %}<th>{{ h or ('คอลัมน์ ' ~ loop.index) }}</th>{% endfor %}
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in sample_rows %}
+              <tr>
+                {% for cell in row %}<td>{{ cell if cell is not none else '' }}</td>{% endfor %}
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="small text-muted mb-3">แสดงตัวอย่าง {{ sample_rows|length }} แถว จากทั้งหมด {{ row_count }} แถว</div>
+
+      <div class="d-flex gap-2">
+        <button class="btn btn-primary" type="submit">
+          <i class="bi bi-check2"></i> ยืนยันนำเข้า {{ row_count }} แถว
+        </button>
+        <a href="/settings?tab=ai" class="btn btn-outline-secondary">ยกเลิก</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

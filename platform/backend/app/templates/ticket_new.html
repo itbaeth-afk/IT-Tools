@@ -153,6 +153,22 @@
                       placeholder="อธิบายอาการที่พบโดยละเอียด">{{ fv.description or '' }}</textarea>
             <small class="form-help" id="t-desc-help">บรรทัดแรกจะใช้เป็นชื่อใบงานในตาราง (ไม่ต้องตั้งชื่อแยก)</small>
             {% if 'description' in fe %}<div class="invalid-feedback" id="t-desc-err">{{ fe.description }}</div>{% endif %}
+
+            {% if ai_mode_available %}
+            {# แผงเคสที่คล้ายกัน (AI Mode) — ค้นด้วย embedding เท่านั้น ไม่มีขั้นตอน
+               AI เรียบเรียงคำแนะนำ แสดงเคสเก่าตรงๆ ให้เลือกดูทีละเคส + ปุ่ม copy
+               วิธีแก้ ไปวางในฟอร์มเอง. เห็นเฉพาะแอดมิน/หัวหน้า เพราะเป็นสองบทบาท
+               เดียวที่ล็อกอินเข้าหน้านี้ได้อยู่แล้ว #}
+            <div class="mt-2" id="similar-cases-box" style="display:none;">
+              <div class="d-flex align-items-center gap-2 mb-1">
+                <small class="text-muted"><i class="bi bi-stars"></i> แผงเคสที่คล้ายกัน</small>
+                <span class="search-spinner d-none" id="similar-spinner" aria-hidden="true">
+                  <span class="spinner-border spinner-border-sm"></span>
+                </span>
+              </div>
+              <div class="list-group" id="similar-cases-list"></div>
+            </div>
+            {% endif %}
           </div>
         </div>
       </fieldset>
@@ -504,4 +520,89 @@
   }
 })();
 </script>
+{% if ai_mode_available %}
+<script>
+(function () {
+  const descField = document.getElementById('t-desc');
+  const box       = document.getElementById('similar-cases-box');
+  const list      = document.getElementById('similar-cases-list');
+  const spinner   = document.getElementById('similar-spinner');
+
+  function esc(s) {
+    return String(s || '').replace(/[&<>"]/g,
+      c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  }
+
+  let timer = null;
+  let lastQuery = null;
+
+  async function runSearch(q) {
+    if (q === lastQuery) return;
+    lastQuery = q;
+    spinner.classList.remove('d-none');
+    try {
+      const r = await fetch('/api/ai/similar-tickets?q=' + encodeURIComponent(q));
+      if (!r.ok) { box.style.display = 'none'; return; }
+      const data = await r.json();
+      const results = data.results || [];
+      if (!results.length) { box.style.display = 'none'; return; }
+      list.innerHTML = results.map((m, i) => `
+        <div class="list-group-item" data-case-item>
+          <div class="d-flex justify-content-between align-items-start gap-2">
+            <div class="flex-grow-1" style="cursor:pointer;" data-case-toggle="${i}">
+              <div class="small text-muted mb-1">
+                ใกล้เคียง ${m.similarity}%
+                ${m.source === 'ticket' && m.ticket_code ? ` · จากใบงาน #${esc(m.ticket_code)}` : ' · จากข้อมูลนำเข้า'}
+              </div>
+              <div class="fw-semibold small">${esc(m.problem).slice(0, 120)}${m.problem.length > 120 ? '…' : ''}</div>
+              <div class="small text-muted d-none" id="case-detail-${i}" style="white-space:pre-wrap;">
+                <div class="mt-1"><strong>ปัญหา:</strong> ${esc(m.problem)}</div>
+                <div class="mt-1"><strong>วิธีแก้:</strong> ${esc(m.solution)}</div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline-secondary flex-shrink-0"
+                    data-copy-solution="${i}" title="คัดลอกวิธีแก้">
+              <i class="bi bi-clipboard"></i>
+            </button>
+          </div>
+        </div>`).join('');
+      list.querySelectorAll('[data-case-toggle]').forEach(el => {
+        el.addEventListener('click', () => {
+          const detail = document.getElementById('case-detail-' + el.dataset.caseToggle);
+          if (detail) detail.classList.toggle('d-none');
+        });
+      });
+      list.querySelectorAll('[data-copy-solution]').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const idx = Number(btn.dataset.copySolution);
+          const solution = results[idx].solution;
+          try {
+            await navigator.clipboard.writeText(solution);
+            const icon = btn.querySelector('i');
+            icon.className = 'bi bi-clipboard-check';
+            setTimeout(() => { icon.className = 'bi bi-clipboard'; }, 1500);
+          } catch (_) { /* clipboard permission denied -- fail silently */ }
+        });
+      });
+      box.style.display = '';
+    } catch (_) {
+      // AI service hiccup -- fail silently, never block ticket creation.
+      box.style.display = 'none';
+    } finally {
+      spinner.classList.add('d-none');
+    }
+  }
+
+  descField.addEventListener('input', () => {
+    const q = descField.value.trim();
+    clearTimeout(timer);
+    if (q.length < 15) { box.style.display = 'none'; return; }
+    // Embedding calls are real external latency/cost (unlike the reporter
+    // search's cheap local ILIKE above), so this debounce is much longer.
+    timer = setTimeout(() => runSearch(q), 500);
+  });
+})();
+</script>
+{% endif %}
 {% endblock %}

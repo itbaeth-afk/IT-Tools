@@ -107,7 +107,7 @@
       <div class="label">MTTR เดือนนี้</div>
       {% if mttr_this_month is not none %}
         {% if mttr_this_month >= 60 %}
-          <div class="value" style="font-size:1.6rem">{{ mttr_this_month // 60 }}ชม.{{ mttr_this_month % 60 }}น.</div>
+          <div class="value" style="font-size:1.6rem">{{ mttr_this_month // 60 }} ชั่วโมง. {{ mttr_this_month % 60 }}น.</div>
         {% else %}
           <div class="value">{{ mttr_this_month }}<small class="fs-6 fw-normal"> น.</small></div>
         {% endif %}
@@ -124,7 +124,7 @@
       <i class="bi bi-clock-history icon" aria-hidden="true"></i>
       <div class="label">Downtime เดือนนี้</div>
       {% if downtime_this_month >= 60 %}
-        <div class="value" style="font-size:1.6rem">{{ downtime_this_month // 60 }}ชม.{{ downtime_this_month % 60 }}น.</div>
+        <div class="value" style="font-size:1.6rem">{{ downtime_this_month // 60 }} ชั่วโมง. {{ downtime_this_month % 60 }}น.</div>
       {% else %}
         <div class="value">{{ downtime_this_month }}<small class="fs-6 fw-normal"> น.</small></div>
       {% endif %}

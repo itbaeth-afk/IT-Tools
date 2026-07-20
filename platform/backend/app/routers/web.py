@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import json
 import logging
 import os
 import re
@@ -21,7 +22,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, nullslast, or_
 from sqlalchemy.orm import Session
 
-from .. import assignment, runtime_config, telegram_bot
+from .. import ai_providers, assignment, knowledge, runtime_config, telegram_bot
 from ..auth import (
     authenticate,
     authenticate_totp,
@@ -55,6 +56,8 @@ from ..models import (
     Department,
     Employee,
     EventType,
+    KnowledgeImportBatch,
+    KnowledgeSource,
     NotificationOutbox,
     Priority,
     Role,
@@ -62,6 +65,7 @@ from ..models import (
     Ticket,
     TicketCategory,
     TicketEvent,
+    TicketKnowledge,
     TicketResult,
     TicketStatus,
     TicketTopic,
@@ -1573,10 +1577,15 @@ def tickets_list(
 def ticket_new_form(request: Request, db: Session = Depends(get_db)):
     departments = db.query(Department).order_by(Department.name).all()
     branches = db.query(Branch).filter(Branch.enabled == True).order_by(Branch.name).all()
+    # The similar-cases panel is only worth rendering (and only fires its
+    # JS) when AI Mode is actually usable — everyone who can reach this
+    # page is already admin/supervisor (the only two web-login roles), so
+    # no extra role check is needed beyond the existing session auth.
+    ai_mode_available = runtime_config.ai_config(db)["enabled"] and knowledge.is_postgres()
     return templates.TemplateResponse(
         "ticket_new.html",
         ctx(request, db, departments=departments, branches=branches,
-            form_values={}, form_errors={}),
+            form_values={}, form_errors={}, ai_mode_available=ai_mode_available),
     )
 
 
@@ -1819,6 +1828,10 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
         .order_by(func.count(Ticket.id).desc())
         .limit(30).all()
     ]
+    # Flags a comment left by a supervisor (หัวหน้า) vs a regular admin in
+    # the history feed below — reuses the `staff` list already queried
+    # above instead of a second DB round trip.
+    supervisor_usernames = {u.username for u in staff if u.role == UserRole.SUPERVISOR}
     return templates.TemplateResponse(
         "ticket_detail.html",
         ctx(request, db, ticket=ticket, staff=staff,
@@ -1826,7 +1839,8 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
             TICKET_RESULT_LABELS=TicketResult.LABELS,
             current_user_name=current_user_name,
             root_cause_suggestions=root_cause_suggestions,
-            preventive_action_suggestions=preventive_action_suggestions),
+            preventive_action_suggestions=preventive_action_suggestions,
+            supervisor_usernames=supervisor_usernames),
     )
 
 
@@ -1943,22 +1957,32 @@ def ticket_resolve(
         ticket.preventive_action = preventive_action.strip() or None
         ticket.spare_parts = spare_parts.strip() or None
         if ticket.created_at:
-            # เคสด่วนที่ระบุวันที่ครบกำหนด: ใช้เวลาตั้งแต่เปิดถึงกำหนดการ
-            # เคสทั่วไป / รออะไหล่: ใช้เวลาตั้งแต่เปิดถึงตอนนี้
-            if ticket.priority == "high" and ticket.due_date:
-                # due_date is Date; treat end-of-day as the reference point
-                end_ref = datetime.combine(ticket.due_date,
-                                           datetime.min.time().replace(hour=23, minute=59))
-            else:
-                end_ref = datetime.now()
-            elapsed = end_ref - ticket.created_at
+            # Always the real elapsed time from report to actual close --
+            # a due_date is an SLA target, not a stand-in for when the
+            # equipment was actually back up. Using the due date here used
+            # to report a ticket closed in minutes as tens of hours of
+            # "downtime" whenever it had a due_date in the future.
+            elapsed = datetime.now() - ticket.created_at
             ticket.downtime_minutes = max(0, int(elapsed.total_seconds() / 60))
 
     assignment.change_status(db, ticket, TicketStatus.DONE,
                              by=request.session.get("user", "web"),
                              note=ticket.resolution)
     db.commit()
-    return flash(f"/tickets/{ticket_id}", "บันทึกผลการแก้ไขแล้ว")
+
+    # AI Mode: feed this resolved ticket into the similar-case knowledge
+    # base. Runs after the ticket's own commit so a flaky AI provider can
+    # never block or roll back the actual resolve.
+    try:
+        knowledge.index_resolved_ticket(db, ticket)
+    except Exception:
+        logging.getLogger("uvicorn.error").exception(
+            "ai knowledge indexing failed for ticket %s", ticket.code)
+
+    # Back to the ticket list (not this same ticket's detail page) -- once
+    # it's resolved and closed there's nothing more to do on this ticket,
+    # so returning to the list is the more useful landing spot.
+    return flash("/tickets", "บันทึกผลการแก้ไขแล้ว")
 
 
 # --- reports ---------------------------------------------------------------
@@ -2288,6 +2312,238 @@ def _selective_purge_preview(db: Session, cutoff: datetime | None, types: list[s
         "employee_skip_count": plan["employee_skip"],
         "total": (len(plan["ticket_ids"]) + len(plan["consumable_ids"])
                   + len(plan["asset_ids"]) + len(plan["employee_ids"])),
+    }
+
+
+# --- AI Mode (tab=ai, supervisor only) --------------------------------------
+# Prototype feature: embed resolved tickets + imported legacy cases so
+# ticket_new.html can surface "similar cases solved before". Provider is
+# restricted to Gemini/OpenAI (the only two with an embedding API) — see
+# CLAUDE.md "AI Mode knowledge base" for the full design rationale.
+_AI_FLASH = "/settings?tab=ai"
+
+
+@router.post("/settings/ai/save")
+def settings_ai_save(
+    request: Request,
+    db: Session = Depends(get_db),
+    ai_enabled: str = Form(""),
+    ai_provider: str = Form(""),
+    gemini_key: str = Form(""),
+    gemini_embed_model: str = Form(""),
+    gemini_chat_model: str = Form(""),
+    openai_key: str = Form(""),
+    openai_embed_model: str = Form(""),
+    openai_chat_model: str = Form(""),
+):
+    require_supervisor(request, db)
+    cur = runtime_config.ai_config(db)
+
+    new_gemini_key = _sensitive(gemini_key.strip(), bool(cur["gemini"]["key"]))
+    if new_gemini_key is not None:
+        runtime_config.set_value(db, runtime_config.KEY_AI_GEMINI_KEY, new_gemini_key)
+    runtime_config.set_value(db, runtime_config.KEY_AI_GEMINI_EMBED_MODEL, gemini_embed_model.strip())
+    runtime_config.set_value(db, runtime_config.KEY_AI_GEMINI_CHAT_MODEL, gemini_chat_model.strip())
+
+    new_openai_key = _sensitive(openai_key.strip(), bool(cur["openai"]["key"]))
+    if new_openai_key is not None:
+        runtime_config.set_value(db, runtime_config.KEY_AI_OPENAI_KEY, new_openai_key)
+    runtime_config.set_value(db, runtime_config.KEY_AI_OPENAI_EMBED_MODEL, openai_embed_model.strip())
+    runtime_config.set_value(db, runtime_config.KEY_AI_OPENAI_CHAT_MODEL, openai_chat_model.strip())
+
+    provider = ai_provider if ai_provider in ("gemini", "openai") else ""
+    runtime_config.set_value(db, runtime_config.KEY_AI_PROVIDER, provider)
+    db.commit()
+
+    # Enable is only ever allowed to stick if the active provider is
+    # actually usable — a free-text model-id field has no other safety
+    # net, so this check is what stops "enabled" from silently meaning
+    # "half-configured" the moment someone opens ticket_new.html.
+    enabled_requested = ai_enabled == "1"
+    if enabled_requested:
+        refreshed = runtime_config.ai_config(db)
+        provider_cfg = refreshed.get(provider) if provider else None
+        ready = bool(provider_cfg and provider_cfg["key"]
+                     and provider_cfg["embed_model"] and provider_cfg["chat_model"])
+        if not ready:
+            runtime_config.set_value(db, runtime_config.KEY_AI_ENABLED, "false")
+            db.commit()
+            return flash(
+                _AI_FLASH,
+                "บันทึกค่าตั้งต้นแล้ว แต่เปิดใช้งาน AI Mode ไม่ได้ — "
+                "ต้องกรอก API key และชื่อโมเดลทั้งสองช่องของผู้ให้บริการที่เลือกให้ครบก่อน",
+                "warning",
+            )
+    runtime_config.set_value(db, runtime_config.KEY_AI_ENABLED, "true" if enabled_requested else "false")
+    db.commit()
+    return flash(_AI_FLASH, "บันทึกการตั้งค่า AI Mode แล้ว", "success")
+
+
+@router.post("/settings/ai/test-provider")
+def settings_ai_test_provider(
+    request: Request,
+    db: Session = Depends(get_db),
+    provider: str = Form(...),
+    api_key: str = Form(""),
+    embed_model: str = Form(""),
+    chat_model: str = Form(""),
+):
+    require_supervisor(request, db)
+    if provider not in ("gemini", "openai"):
+        return flash(_AI_FLASH, "ผู้ให้บริการไม่ถูกต้อง", "danger")
+    cur = runtime_config.ai_config(db)[provider]
+    # blank submit falls back to the already-saved value, so testing
+    # doesn't force re-typing a key that's already stored.
+    key = api_key.strip() or cur["key"]
+    embed_model = embed_model.strip() or cur["embed_model"]
+    chat_model = chat_model.strip() or cur["chat_model"]
+    if not key:
+        return flash(_AI_FLASH, "กรุณากรอก API key ก่อนทดสอบ", "danger")
+
+    results = []
+    if embed_model:
+        try:
+            ai_providers.embed_texts(provider, key, embed_model, ["ทดสอบการเชื่อมต่อ"], timeout=10.0)
+            results.append("ค้นหาเคส (embedding): สำเร็จ")
+        except ai_providers.AiProviderError as e:
+            return flash(_AI_FLASH, f"ทดสอบโมเดลค้นหาเคสไม่สำเร็จ: {e}", "danger")
+    if chat_model:
+        try:
+            ai_providers.chat_complete(provider, key, chat_model, "ตอบว่า OK", timeout=10.0)
+            results.append("อ่านข้อมูล (chat): สำเร็จ")
+        except ai_providers.AiProviderError as e:
+            return flash(_AI_FLASH, f"ทดสอบโมเดลอ่านข้อมูลไม่สำเร็จ: {e}", "danger")
+    if not results:
+        return flash(_AI_FLASH, "กรุณากรอกชื่อโมเดลอย่างน้อย 1 ช่องก่อนทดสอบ", "danger")
+    return flash(_AI_FLASH, "ทดสอบการเชื่อมต่อสำเร็จ — " + " · ".join(results), "success")
+
+
+@router.post("/settings/ai/reindex")
+def settings_ai_reindex(request: Request, db: Session = Depends(get_db)):
+    require_supervisor(request, db)
+    try:
+        result = knowledge.reindex_all(db)
+    except ai_providers.AiProviderError as e:
+        return flash(_AI_FLASH, f"สร้าง embedding ใหม่ไม่สำเร็จ: {e}", "danger")
+    return flash(_AI_FLASH, f"สร้าง embedding ใหม่แล้ว {result['count']} รายการ", "success")
+
+
+_AI_IMPORT_ROW_CAP = 2000
+
+
+@router.post("/settings/ai/import/upload")
+async def settings_ai_import_upload(request: Request, db: Session = Depends(get_db)):
+    require_supervisor(request, db)
+    provider_cfg = runtime_config.ai_active_provider_config(db)
+    if not provider_cfg:
+        return flash(_AI_FLASH, "กรุณาตั้งค่าและเปิดใช้งาน AI Mode ก่อน", "danger")
+    if not provider_cfg.get("chat_model"):
+        return flash(_AI_FLASH, "กรุณากรอกชื่อโมเดลอ่านข้อมูล (chat model) ก่อน — ใช้เดาคอลัมน์จากไฟล์ Excel", "danger")
+
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "file"):
+        return flash(_AI_FLASH, "ไม่ได้แนบไฟล์", "danger")
+    try:
+        wb = openpyxl.load_workbook(upload.file, read_only=True, data_only=True)
+    except Exception as e:
+        return flash(_AI_FLASH, f"อ่านไฟล์ไม่ได้: {e}", "danger")
+    ws = wb.active
+    all_rows = list(ws.iter_rows(values_only=True))
+    if not all_rows:
+        return flash(_AI_FLASH, "ไฟล์ว่างเปล่า", "danger")
+
+    headers = [str(h).strip() if h is not None else "" for h in all_rows[0]]
+    data_rows = [list(r) for r in all_rows[1:] if r and any(v not in (None, "") for v in r)]
+    if not data_rows:
+        return flash(_AI_FLASH, "ไม่พบข้อมูลในไฟล์ (มีแค่แถวหัวคอลัมน์)", "danger")
+    if len(data_rows) > _AI_IMPORT_ROW_CAP:
+        return flash(
+            _AI_FLASH,
+            f"ไฟล์มี {len(data_rows)} แถว เกินขีดจำกัด {_AI_IMPORT_ROW_CAP:,} แถวต่อการนำเข้าหนึ่งครั้ง "
+            "— กรุณาแบ่งไฟล์แล้วนำเข้าทีละส่วน",
+            "danger",
+        )
+
+    try:
+        mapping_guess = ai_providers.guess_column_mapping(
+            provider_cfg["provider"], provider_cfg["key"], provider_cfg["chat_model"],
+            headers, data_rows[:5],
+        )
+    except ai_providers.AiProviderError:
+        # AI couldn't guess -- confirm page just starts with every dropdown
+        # unselected instead of failing the whole upload.
+        mapping_guess = {"problem": None, "solution": None, "category": None, "department": None}
+
+    return templates.TemplateResponse(
+        "settings_ai_import_preview.html",
+        ctx(request, db,
+            filename=upload.filename or "import.xlsx",
+            headers=headers,
+            sample_rows=data_rows[:10],
+            row_count=len(data_rows),
+            mapping_guess=mapping_guess,
+            rows_json=json.dumps(data_rows),
+        ),
+    )
+
+
+@router.post("/settings/ai/import/confirm")
+def settings_ai_import_confirm(
+    request: Request,
+    db: Session = Depends(get_db),
+    filename: str = Form(""),
+    rows_json: str = Form(...),
+    problem_col: str = Form(""),
+    solution_col: str = Form(""),
+    category_col: str = Form(""),
+    department_col: str = Form(""),
+):
+    me = require_supervisor(request, db)
+    try:
+        rows = json.loads(rows_json)
+    except json.JSONDecodeError:
+        return flash(_AI_FLASH, "ข้อมูลที่ส่งมาไม่ถูกต้อง กรุณาอัปโหลดไฟล์ใหม่", "danger")
+
+    def _idx(v):
+        return int(v) if v not in ("", None) else None
+
+    mapping = {
+        "problem": _idx(problem_col), "solution": _idx(solution_col),
+        "category": _idx(category_col), "department": _idx(department_col),
+    }
+    try:
+        result = knowledge.commit_import(db, filename, me.username, mapping, rows)
+    except ai_providers.AiProviderError as e:
+        return flash(_AI_FLASH, f"นำเข้าไม่สำเร็จ: {e}", "danger")
+    return flash(
+        _AI_FLASH,
+        f"นำเข้าเสร็จ: เพิ่ม {result['created']} รายการ · ข้าม {result['skipped']}",
+        "success" if result["created"] else "warning",
+    )
+
+
+@router.get("/api/ai/similar-tickets")
+def api_ai_similar_tickets(q: str = "", db: Session = Depends(get_db)):
+    """Backs ticket_new.html's "แผงเคสที่คล้ายกัน" panel. Always returns an
+    empty list (never an error status) when AI Mode is off/unconfigured or
+    the query is too short — the panel treats an empty list as "nothing to
+    show", not a failure."""
+    if not runtime_config.ai_config(db)["enabled"] or len((q or "").strip()) < 15:
+        return {"results": []}
+    matches = knowledge.search_similar(db, q, limit=5)
+    return {
+        "results": [
+            {
+                "id": m["id"],
+                "source": m["source"],
+                "ticket_code": m.get("ticket_code"),
+                "problem": m["problem_text"],
+                "solution": m["solution_text"],
+                "similarity": round(float(m["similarity"]) * 100, 1),
+            }
+            for m in matches
+        ]
     }
 
 
@@ -3209,6 +3465,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
     session_role = request.session.get("role", "")
     if session_role == "supervisor":
         valid_tabs.add("purge")
+        valid_tabs.add("ai")
     active_tab = tab if tab in valid_tabs else "mode"
 
     # System tab data: never expose secrets back to the page. Booleans show
@@ -3262,6 +3519,32 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
             "auto_purge_enabled": auto_purge_enabled,
         })
 
+    # AI Mode tab data (supervisor only) — same "compute on every tab, not
+    # just when active" reasoning as purge_ctx above: Bootstrap renders all
+    # tab-panes regardless of active_tab, so ai.html's variables must exist
+    # even when a supervisor is looking at a different tab.
+    ai_ctx: dict = {}
+    if session_role == "supervisor":
+        ai_cfg = runtime_config.ai_config(db)
+        ai_ctx = {
+            "ai_enabled": ai_cfg["enabled"],
+            "ai_provider": ai_cfg["provider"],
+            "ai_gemini_key_set": bool(ai_cfg["gemini"]["key"]),
+            "ai_gemini_embed_model": ai_cfg["gemini"]["embed_model"],
+            "ai_gemini_chat_model": ai_cfg["gemini"]["chat_model"],
+            "ai_openai_key_set": bool(ai_cfg["openai"]["key"]),
+            "ai_openai_embed_model": ai_cfg["openai"]["embed_model"],
+            "ai_openai_chat_model": ai_cfg["openai"]["chat_model"],
+            "ai_is_postgres": knowledge.is_postgres(),
+            "ai_knowledge_count": db.query(TicketKnowledge)
+                .filter(TicketKnowledge.is_active == True).count(),
+            "ai_ticket_knowledge_count": db.query(TicketKnowledge)
+                .filter(TicketKnowledge.is_active == True,
+                        TicketKnowledge.source == KnowledgeSource.TICKET).count(),
+            "ai_import_batches": db.query(KnowledgeImportBatch)
+                .order_by(KnowledgeImportBatch.created_at.desc()).limit(10).all(),
+        }
+
     return dict(
         assignment_mode=mode,
         ASSIGNMENT_MODES=AssignmentMode.ALL,
@@ -3278,6 +3561,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         active_tab=active_tab,
         current_user_id=request.session.get("user_id"),
         **purge_ctx,
+        **ai_ctx,
     )
 
 

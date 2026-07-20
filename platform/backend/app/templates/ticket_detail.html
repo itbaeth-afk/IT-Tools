@@ -59,7 +59,7 @@
         {% if ticket.root_cause %}<p class="mb-1"><strong>สาเหตุที่แท้จริง:</strong> {{ ticket.root_cause }}</p>{% endif %}
         {% if ticket.preventive_action %}<p class="mb-1"><strong>การป้องกัน:</strong> {{ ticket.preventive_action }}</p>{% endif %}
         {% if ticket.spare_parts %}<p class="mb-1"><strong>อะไหล่ที่ใช้:</strong> {{ ticket.spare_parts }}</p>{% endif %}
-        {% if ticket.downtime_minutes is not none %}<p class="mb-0"><strong>เวลาหยุดทำงาน:</strong> {{ ticket.downtime_minutes }} นาที</p>{% endif %}
+        {% if ticket.downtime_minutes is not none %}<p class="mb-0"><strong>เวลาหยุดทำงาน:</strong> {{ ticket.downtime_minutes // 60 }} ชั่วโมง {{ ticket.downtime_minutes % 60 }} นาที</p>{% endif %}
       </div>
     </div>
     {% endif %}
@@ -76,7 +76,9 @@
               {% endif %}
             </div>
             {% if e.note %}<div>{{ e.note }}</div>{% endif %}
-            <small>{{ e.actor or 'system' }} · {{ e.created_at.strftime('%Y-%m-%d %H:%M') if e.created_at else '' }}</small>
+            <small>{{ e.actor or 'system' }}
+              {% if e.type == 'comment' and e.actor in supervisor_usernames %}<span class="badge bg-secondary">หัวหน้า</span>{% endif %}
+              · {{ e.created_at.strftime('%Y-%m-%d %H:%M') if e.created_at else '' }}</small>
           </li>
           {% else %}
           <li><small class="text-muted">ยังไม่มีประวัติ</small></li>

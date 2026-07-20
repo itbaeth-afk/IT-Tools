@@ -40,6 +40,7 @@ from .models import (
     TicketCategory,
     TicketStatus,
     User,
+    UserRole,
     WebNotificationKind,
 )
 from .util import gen_ticket_code
@@ -855,6 +856,10 @@ def handle_callback(token, chat_id, message_id, data, cb_id):
                                      EventType.COMMENT)]
             if not visible:
                 lines.append("<i>ยังไม่มีประวัติ</i>")
+            supervisor_usernames = {
+                u.username for u in db.query(User.username)
+                .filter(User.role == UserRole.SUPERVISOR)
+            }
             for e in visible:
                 ts = (e.created_at.strftime("%d/%m/%Y %H:%M")
                       if e.created_at else "")
@@ -867,7 +872,8 @@ def handle_callback(token, chat_id, message_id, data, cb_id):
                     if e.note:
                         lines.append(f"   └ {e.note}")
                 elif e.type == EventType.COMMENT:
-                    lines.append(f"<b>{ts}</b> · 💬 ความคิดเห็นจากทีมไอที")
+                    who = " (หัวหน้า)" if e.actor in supervisor_usernames else ""
+                    lines.append(f"<b>{ts}</b> · 💬 ความคิดเห็นจากทีมไอที{who}")
                     if e.note:
                         lines.append(f"   └ {e.note}")
             edit(token, chat_id, message_id, "\n".join(lines),

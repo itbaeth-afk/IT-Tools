@@ -706,8 +706,16 @@ Added to `Ticket` model (and DB) for audit compliance:
 `downtime_minutes` is **never entered by hand** — `ticket_resolve()` computes it:
 
 - `result == DUPLICATE` → `NULL` (no real incident)
-- `priority == "high"` and `due_date` set → `datetime.combine(due_date, time(23,59)) − created_at`
-- all other cases → `now() − created_at`
+- all other cases → `now() − created_at` (**always the real close time**, regardless
+  of priority or `due_date`)
+
+An earlier version used `datetime.combine(due_date, time(23,59)) − created_at`
+for high-priority tickets with a due date set — this was removed after it
+produced misleading numbers in production: a "ด่วน" ticket opened and
+closed within minutes, but with a `due_date` two days out, reported ~63
+hours of downtime (the SLA deadline, not the actual close time). A
+`due_date` is a target to hit, not a stand-in for when the equipment was
+actually back up — don't reintroduce a due-date-based branch here.
 
 **`ticket_print.html` shows it as hours + minutes** (`downtime_minutes // 60`
 ชั่วโมง `downtime_minutes % 60` นาที), not a raw minute count — a plain
@@ -1270,6 +1278,176 @@ rows while keeping the schema, users, and settings intact.
   params to round-trip since (unlike data purge) there's no date/category
   filter, the preview is just "how much is in these tables right now."
 
+## AI Mode knowledge base (prototype)
+
+Settings → **AI Mode** tab (`?tab=ai`), supervisor-only (same gate as
+"Backup & Restore", placed immediately before it in the nav) — surfaces
+"similar cases solved before" while an admin is typing a new ticket's
+description, and lets legacy case data from a previous system be imported
+via Excel. This is an early prototype: scope was deliberately kept small
+(see "Things to NOT do" below for what was cut and why).
+
+- **Provider restricted to Gemini or OpenAI only** — Claude and Kimi
+  don't expose a public embedding API, and the whole feature is
+  embedding-based similarity search, so only providers that can embed
+  text are useful here. One provider is "active" at a time
+  (`runtime_config.KEY_AI_PROVIDER`) and handles **both** jobs AI Mode
+  needs: embedding text for similarity search, and the one
+  chat-completion call used to guess an Excel import's column mapping.
+  There is no separate "which model writes the suggestion" dropdown —
+  an earlier design considered a 4-provider write-up-generation step and
+  it was deliberately cut; the ticket_new.html panel shows retrieved past
+  cases **verbatim** (with a copy button), not an AI-paraphrased summary.
+- **Each provider needs 3 settings, not 1**: API key, an *embedding*
+  model id, and a *chat* model id — an embedding-model string
+  (`text-embedding-004`) is never interchangeable with a chat-model
+  string (`gemini-2.5-flash`), even for the same provider.
+- **Model IDs are free-text inputs, not hardcoded dropdowns.** Both
+  providers' APIs already accept an arbitrary model-id string, so a
+  hardcoded dropdown would just go stale every time a new model ships.
+  The only safety net a free-text field has is the "ทดสอบ" test-connection
+  button on the AI Mode tab (`POST /settings/ai/test-provider`) — it does
+  one live embed + one live chat call with whatever's currently saved and
+  reports success/failure inline, so a typo'd model id fails loud at save
+  time instead of silently at the next ticket resolve.
+- **`ai_mode_enabled` can only be turned on when the active provider is
+  fully configured** (key + embed model + chat model all present) —
+  enforced server-side in `settings_ai_save()`, since a free-text model id
+  has no other guardrail. Saving with an incomplete active provider keeps
+  every other field but forces `ai_mode_enabled` back to false and flashes
+  a warning, rather than silently leaving the system in a half-configured
+  "enabled" state.
+
+### Data model — `TicketKnowledge` / `KnowledgeImportBatch`
+
+Deliberately **not** the `Ticket` table — imported legacy cases have no
+real workflow status/assignee/etc., so keeping them in a separate table
+means they can never leak into dashboards, reports, or IATF stats.
+`KnowledgeImportBatch` is one row per Excel import run, purely for audit
+(which file, who imported it, what column mapping was used).
+
+**`embedding` is intentionally NOT a column on the ORM model** —
+`Base.metadata.create_all()` runs unconditionally on every app boot
+(`main.py`), and declaring a pgvector-typed column there would mean
+`create_all()` tries to emit `vector(...)` DDL before `CREATE EXTENSION
+vector` has necessarily run, breaking app startup outright — and would
+break `create_all()` entirely on a SQLite dev database, which has no such
+type at all (local dev commonly defaults to SQLite — see "Database
+backup" above). Instead, `embedding` is added via a **manual one-time
+migration**, and every read/write of it goes through raw SQL in
+`knowledge.py` (`db.execute(text(...))`), never the ORM. Search results
+are also filtered by `embedding_provider` (recorded per row) — vectors
+from different providers/models aren't comparable even at the same
+dimension, so switching the active provider silently excludes old rows
+from search until re-indexed (the "สร้าง embedding ใหม่ทั้งหมด" button on
+the AI Mode tab, `POST /settings/ai/reindex`).
+
+DB migration (run once on each environment, **in this exact order** — the
+ordering is what avoids the `create_all()` hazard above):
+```bash
+# 1. Swap the db image (docker-compose.yml already points at
+#    pgvector/pgvector:pg16) and recreate the container FIRST:
+docker compose -f platform/docker-compose.yml up -d --force-recreate db
+
+# 2. THEN create the extension, before deploying the new app code:
+docker compose exec db psql -U itasset -d itasset -c "CREATE EXTENSION IF NOT EXISTS vector;"
+
+# 3. THEN deploy the new app code (create_all() creates ticket_knowledge /
+#    knowledge_import_batches minus the embedding column -- safe on any dialect):
+docker compose -f platform/docker-compose.yml up -d --build app
+
+# 4. THEN add the embedding column + ANN index (idempotent, safe to re-run):
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE ticket_knowledge ADD COLUMN IF NOT EXISTS embedding vector(768);
+CREATE INDEX IF NOT EXISTS ticket_knowledge_embedding_hnsw_idx
+  ON ticket_knowledge USING hnsw (embedding vector_cosine_ops);
+"
+```
+Embedding dimension is standardized at **768** across both providers
+(`ai_providers.EMBED_DIM`) — requested explicitly from each API
+(OpenAI's `dimensions` param, Gemini's `outputDimensionality` param) so
+vectors from either provider are the same shape, and validated on every
+embed call (`ai_providers.embed_texts()` raises if a provider returns a
+different length).
+
+`Setting.value` was also widened from `String(200)` to `Text` — some
+providers' API keys run past 200 chars:
+```sql
+ALTER TABLE settings ALTER COLUMN value TYPE TEXT;
+```
+
+### Where the knowledge comes from
+
+- **Resolved tickets** — `ticket_resolve()` in `web.py` calls
+  `knowledge.index_resolved_ticket(db, ticket)` right after the ticket's
+  own `db.commit()`, wrapped in try/except so a flaky AI provider can
+  never block or roll back the actual resolve. `TicketResult.DUPLICATE`
+  tickets are excluded (no independent root_cause/preventive_action, same
+  reasoning as their IATF-field exemption elsewhere in this file).
+  Re-resolving a ticket deletes and re-inserts its knowledge row rather
+  than accumulating duplicates.
+- **Excel import** (`Settings → AI Mode`) — two-step, not one, since the
+  column headers are unknown ahead of time and both auto-detection and a
+  manual confirm were explicitly wanted together for accuracy:
+  1. `POST /settings/ai/import/upload` — parses the `.xlsx` (same
+     non-typed-`UploadFile`, `openpyxl.load_workbook(upload.file,
+     read_only=True, data_only=True)` idiom as `employees_import`/
+     `consumables_import`), caps at **2,000 rows** (rejected up front,
+     before any AI call), asks the active provider's chat model to guess
+     which column is "problem" / "solution" / "category" / "department"
+     from the headers + first 5 rows, and renders
+     `settings_ai_import_preview.html`.
+  2. That page shows the full sample table plus 4 `<select>` dropdowns
+     (2 required, 2 optional) pre-selected to the AI's guess — **the
+     dropdown value is always what actually gets imported, never the raw
+     AI guess directly**, so a wrong guess can't silently corrupt data.
+     Every fully-parsed row rides along as a hidden `<textarea
+     style="display:none">{{ rows_json }}</textarea>` (Jinja's default
+     autoescaping handles this safely) rather than a staging DB table —
+     simpler for a single-admin, single-sitting action with no
+     abandoned-session cleanup to worry about.
+  3. `POST /settings/ai/import/confirm` embeds every row in ~50-row
+     batches (`knowledge.commit_import()`) **before writing anything** —
+     if any batch's embedding call fails, nothing is written (no partial
+     import state).
+
+### `ticket_new.html`'s "แผงเคสที่คล้ายกัน" (similar cases panel)
+
+Renders only when `ai_mode_available` (AI Mode enabled **and** the DB is
+Postgres) — both the panel's markup and its `<script>` block are wrapped
+in `{% if ai_mode_available %}`, so when the feature is off there's no
+dead network call and no empty box. Visible only to whoever can log into
+the web dashboard at all — `UserRole.ALL` is just `(SUPERVISOR, ADMIN)`,
+so there's no third, lower-privileged role that could reach `/tickets/new`
+without also being allowed to see this panel; no extra role branch was
+added for a case that can't happen.
+
+- Attached to `#t-desc`'s `input` event, **not** copied from the reporter
+  typeahead's 180ms debounce — embedding calls are real external
+  latency/cost, so this one debounces at **500ms** and gates on a
+  **15-character minimum** (mirrors the server's own 10-char minimum on
+  `description` with headroom, and matches `GET
+  /api/ai/similar-tickets`'s own server-side length gate).
+- Shows retrieved past cases **as-is** (problem + solution text, a
+  similarity %, and — for cases sourced from a real ticket — its ticket
+  code) with a per-case "คัดลอก" button that copies the solution text to
+  the clipboard via `navigator.clipboard.writeText()`. This is a plain
+  clipboard copy, not an auto-insert into a specific field — deliberately
+  generic since where the admin pastes it (the new ticket's description,
+  or later during that ticket's own resolve step) isn't fixed.
+- Fails silently on any fetch error/timeout (hides the panel, never
+  blocks ticket submission) — same defensive shape as the reporter
+  search's own `try/catch`.
+
+### Config keys (`runtime_config.py`)
+
+Same `Setting` key/value table as SMTP/Telegram/app-url, no dedicated
+table: `ai_mode_enabled`, `ai_provider` (`"gemini"`/`"openai"`), then per
+provider — `ai_{provider}_api_key`, `ai_{provider}_embedding_model_id`,
+`ai_{provider}_chat_model_id`. Secrets follow the exact same `_sensitive()`
+"blank submit = keep existing" contract as the Telegram token / SMTP
+password.
+
 ## Dashboard chart carousel
 
 Three-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend / Asset Status donut / Asset Type bar.
@@ -1569,6 +1747,12 @@ development is unaffected either way.
 - Don't add a `downtime_minutes` form input — it is always auto-calculated
   by `ticket_resolve()`. Adding it back as a form field will override the
   computed value with garbage.
+- Don't reintroduce a `due_date`-based branch in `ticket_resolve()`'s
+  downtime calculation ("high priority + due_date → measure to the
+  deadline instead of the real close time") — see "IATF 16949
+  repair-ticket fields". It produced a ticket closed in minutes reporting
+  tens of hours of "downtime" just because it had a future due date.
+  `downtime_minutes` must always be the real elapsed time to actual close.
 - Don't let users pick branch in the Telegram bot — branch comes from
   `emp.branch` automatically, same as department.
 - Don't show disabled branches in employee/ticket dropdowns — always filter
@@ -1764,6 +1948,27 @@ development is unaffected either way.
   see the rollout order in "Server-authenticity signing". Doing it
   backwards breaks every already-deployed `.exe`'s ability to connect at
   all, not just new ones.
+- Don't add Claude or Kimi as AI Mode provider options — see "AI Mode
+  knowledge base". Neither exposes an embedding API, and the feature is
+  embedding-based similarity search; only Gemini/OpenAI are eligible.
+- Don't declare `TicketKnowledge.embedding` as an ORM column (pgvector-typed
+  or otherwise) — see "AI Mode knowledge base". `Base.metadata.create_all()`
+  runs unconditionally on every app boot; a declared vector column risks
+  emitting `vector(...)` DDL before `CREATE EXTENSION vector` has run, and
+  breaks `create_all()` outright on a SQLite dev database. Add/read/write
+  it via the manual migration + raw SQL in `knowledge.py` instead.
+- Don't skip the `embedding_provider` filter in `knowledge.search_similar()`
+  — vectors from different providers/models aren't comparable even at the
+  same dimension. Rows embedded under a since-changed provider must stay
+  excluded from search until "สร้าง embedding ใหม่ทั้งหมด" re-indexes them.
+- Don't trust `ai_providers.guess_column_mapping()`'s output directly when
+  committing an Excel import — the confirm page's dropdown selection is
+  always the actual source of truth, never the raw AI guess.
+- Don't build a "the AI writes a suggestion paragraph" step for the
+  ticket_new.html panel — this was considered and deliberately cut; the
+  panel shows retrieved past cases verbatim (with a copy button) instead.
+  Re-adding it would also require re-adding Claude/Kimi as chat-only
+  providers, which was cut for the same reason.
 
 ## Useful one-liners
 

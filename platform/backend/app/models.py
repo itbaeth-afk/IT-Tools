@@ -440,10 +440,73 @@ class TicketEvent(Base):
 
 
 class Setting(Base):
-    """Simple key/value store (assignment_mode, round_robin_last_id, ...)."""
+    """Simple key/value store (assignment_mode, round_robin_last_id, ...).
+
+    `value` is Text (not a short varchar) because AI Mode API keys can run
+    well past 200 chars for some providers — widening this once removes
+    the ceiling for every current and future key in this table.
+    """
     __tablename__ = "settings"
     key = Column(String(50), primary_key=True)
-    value = Column(String(200))
+    value = Column(Text)
+
+
+class KnowledgeSource:
+    """Where a TicketKnowledge row's problem/solution text came from."""
+    TICKET = "ticket"
+    IMPORT = "import"
+    ALL = (TICKET, IMPORT)
+
+
+class KnowledgeImportBatch(Base):
+    """One row per Excel legacy-case import run — lets an admin see (or, via
+    the rows it owns, remove) a specific import without touching real
+    Ticket data. `column_mapping` is stored purely for audit ("what did we
+    tell it 'problem'/'solution' meant") — never read back programmatically.
+    """
+    __tablename__ = "knowledge_import_batches"
+    id = Column(Integer, primary_key=True)
+    filename = Column(String(300))
+    imported_by = Column(String(200))
+    row_count = Column(Integer, default=0, nullable=False)
+    column_mapping = Column(Text)
+    created_at = Column(DateTime, server_default=func.now())
+
+
+class TicketKnowledge(Base):
+    """Searchable "how was this fixed before" corpus for AI Mode's
+    similar-case search. Deliberately NOT a Ticket — imported legacy cases
+    have no real workflow status/assignee/etc., so keeping them out of the
+    `tickets` table means they can never leak into dashboards, reports, or
+    IATF stats.
+
+    `embedding` is intentionally NOT a column here. It's added via a manual
+    one-time `ALTER TABLE ... ADD COLUMN embedding vector(768)` on
+    PostgreSQL only (see CLAUDE.md "AI Mode knowledge base" migration) and
+    read/written via raw SQL in `knowledge.py`. Declaring it as an ORM
+    column (even a pgvector-typed one) would make `Base.metadata.create_all()`
+    -- which runs unconditionally on every app boot -- try to emit
+    `vector(...)` DDL before `CREATE EXTENSION vector` has necessarily run,
+    and would break `create_all()` entirely on SQLite dev databases, which
+    have no such type at all.
+    """
+    __tablename__ = "ticket_knowledge"
+    id = Column(Integer, primary_key=True)
+    source = Column(String(20), nullable=False, index=True)  # KnowledgeSource
+    source_ticket_id = Column(Integer, ForeignKey("tickets.id"), index=True)
+    import_batch_id = Column(Integer, ForeignKey("knowledge_import_batches.id"), index=True)
+
+    problem_text = Column(Text, nullable=False)
+    solution_text = Column(Text, nullable=False)
+    category = Column(String(20))
+    department = Column(String(200))
+
+    embedding_provider = Column(String(20))   # "gemini" / "openai" -- recorded per row
+    embedding_model = Column(String(100))
+    embedding_dim = Column(Integer)
+
+    is_active = Column(Boolean, default=True, nullable=False, index=True)
+    created_at = Column(DateTime, server_default=func.now(), index=True)
 
 
 class NotificationKind:

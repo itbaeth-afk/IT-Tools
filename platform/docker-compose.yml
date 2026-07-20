@@ -1,6 +1,10 @@
 services:
   db:
-    image: postgres:16-alpine
+    # pgvector/pgvector:pg16 is a drop-in replacement for postgres:16-alpine
+    # (same Postgres 16, same volume format) with the pgvector extension
+    # precompiled in -- needed for AI Mode's similar-case search
+    # (CREATE EXTENSION vector). See CLAUDE.md "AI Mode knowledge base".
+    image: pgvector/pgvector:pg16
     container_name: itasset-db
     restart: unless-stopped
     environment:

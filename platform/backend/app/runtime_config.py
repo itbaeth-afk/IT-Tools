@@ -44,6 +44,22 @@ KEY_SMTP_USE_SSL = "smtp_use_ssl"
 KEY_APP_URL = "app_url"
 KEY_APP_NAME = "app_name"
 
+# AI Mode (similar-case search) — provider restricted to Gemini/OpenAI only,
+# since Claude/Kimi don't expose an embedding API. One provider is "active"
+# at a time and handles both jobs AI Mode needs: embedding text for the
+# similarity search, and the occasional chat-completion call used to guess
+# an Excel import's column mapping.
+KEY_AI_ENABLED = "ai_mode_enabled"
+KEY_AI_PROVIDER = "ai_provider"  # "gemini" | "openai"
+
+KEY_AI_GEMINI_KEY = "ai_gemini_api_key"
+KEY_AI_GEMINI_EMBED_MODEL = "ai_gemini_embedding_model_id"
+KEY_AI_GEMINI_CHAT_MODEL = "ai_gemini_chat_model_id"
+
+KEY_AI_OPENAI_KEY = "ai_openai_api_key"
+KEY_AI_OPENAI_EMBED_MODEL = "ai_openai_embedding_model_id"
+KEY_AI_OPENAI_CHAT_MODEL = "ai_openai_chat_model_id"
+
 
 # === low-level read/write ==================================================
 def get_value(db: Session, key: str, default: str = "") -> str:
@@ -107,3 +123,37 @@ def smtp_config(db: Session) -> dict[str, Any]:
         "use_ssl":  _as_bool(get_value(db, KEY_SMTP_USE_SSL),
                              _env.smtp_use_ssl),
     }
+
+
+def ai_config(db: Session) -> dict[str, Any]:
+    """AI Mode settings as one dict. `enabled` should only ever be True if
+    the active provider actually has both a key and its two model ids set
+    (enforced at save time in web.py, not re-checked here) — callers can
+    trust `enabled` at face value."""
+    provider = get_value(db, KEY_AI_PROVIDER)
+    return {
+        "enabled": _as_bool(get_value(db, KEY_AI_ENABLED), False),
+        "provider": provider,
+        "gemini": {
+            "key": get_value(db, KEY_AI_GEMINI_KEY),
+            "embed_model": get_value(db, KEY_AI_GEMINI_EMBED_MODEL),
+            "chat_model": get_value(db, KEY_AI_GEMINI_CHAT_MODEL),
+        },
+        "openai": {
+            "key": get_value(db, KEY_AI_OPENAI_KEY),
+            "embed_model": get_value(db, KEY_AI_OPENAI_EMBED_MODEL),
+            "chat_model": get_value(db, KEY_AI_OPENAI_CHAT_MODEL),
+        },
+    }
+
+
+def ai_active_provider_config(db: Session) -> dict[str, str] | None:
+    """The active provider's own key/embed_model/chat_model, or None if
+    AI Mode isn't enabled or the active provider has no key set."""
+    cfg = ai_config(db)
+    if not cfg["enabled"] or cfg["provider"] not in ("gemini", "openai"):
+        return None
+    provider_cfg = cfg[cfg["provider"]]
+    if not provider_cfg["key"]:
+        return None
+    return {"provider": cfg["provider"], **provider_cfg}
