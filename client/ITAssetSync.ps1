@@ -1610,7 +1610,23 @@ function Get-DOMode {
     }
 }
 
-function Set-DOMode { param([int]$Mode) Set-DOConfig -DownloadMode $Mode -ErrorAction Stop }
+function Set-DOMode {
+    param([int]$Mode)
+    try {
+        Set-DOConfig -DownloadMode $Mode -ErrorAction Stop
+    } catch {
+        # Set-DOConfig (DeliveryOptimization module) isn't reliably
+        # resolvable in every process context this .exe runs under, even
+        # on a machine where DO itself works fine -- Get-DOMode above hits
+        # the exact same problem and already falls back to the registry
+        # value the cmdlet writes under the hood, so do the same here.
+        $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings'
+        if (-not (Test-Path $path)) {
+            New-Item -Path $path -Force -ErrorAction Stop | Out-Null
+        }
+        Set-ItemProperty -Path $path -Name 'DownloadMode' -Value $Mode -Type DWord -ErrorAction Stop
+    }
+}
 
 # --- System locale (Language for non-Unicode programs) ---------------------
 function Get-SystemLocaleName { return (Get-WinSystemLocale).Name }
@@ -1998,18 +2014,34 @@ function Show-SystemSettingsDialog {
     $lblPw1.Location = New-Object System.Drawing.Point(30, 63); $lblPw1.Size = New-Object System.Drawing.Size(85, 22)
     $gb7.Controls.Add($lblPw1)
     $tbPw1 = New-Object System.Windows.Forms.TextBox
-    $tbPw1.Location = New-Object System.Drawing.Point(115, 60); $tbPw1.Size = New-Object System.Drawing.Size(160, 22); $tbPw1.Enabled = $false
+    $tbPw1.Location = New-Object System.Drawing.Point(115, 60); $tbPw1.Size = New-Object System.Drawing.Size(130, 22); $tbPw1.Enabled = $false
     $tbPw1.UseSystemPasswordChar = $true
     $gb7.Controls.Add($tbPw1)
+    $btnShowPw1 = New-Object System.Windows.Forms.Button
+    $btnShowPw1.Text = 'แสดง'
+    $btnShowPw1.Location = New-Object System.Drawing.Point(250, 60); $btnShowPw1.Size = New-Object System.Drawing.Size(55, 22); $btnShowPw1.Enabled = $false
+    $btnShowPw1.Add_Click({
+        $tbPw1.UseSystemPasswordChar = -not $tbPw1.UseSystemPasswordChar
+        $btnShowPw1.Text = if ($tbPw1.UseSystemPasswordChar) { 'แสดง' } else { 'ซ่อน' }
+    })
+    $gb7.Controls.Add($btnShowPw1)
 
     $lblPw2 = New-Object System.Windows.Forms.Label
     $lblPw2.Text = 'ยืนยันรหัสผ่าน:'
-    $lblPw2.Location = New-Object System.Drawing.Point(300, 63); $lblPw2.Size = New-Object System.Drawing.Size(95, 22)
+    $lblPw2.Location = New-Object System.Drawing.Point(315, 63); $lblPw2.Size = New-Object System.Drawing.Size(95, 22)
     $gb7.Controls.Add($lblPw2)
     $tbPw2 = New-Object System.Windows.Forms.TextBox
-    $tbPw2.Location = New-Object System.Drawing.Point(400, 60); $tbPw2.Size = New-Object System.Drawing.Size(160, 22); $tbPw2.Enabled = $false
+    $tbPw2.Location = New-Object System.Drawing.Point(410, 60); $tbPw2.Size = New-Object System.Drawing.Size(130, 22); $tbPw2.Enabled = $false
     $tbPw2.UseSystemPasswordChar = $true
     $gb7.Controls.Add($tbPw2)
+    $btnShowPw2 = New-Object System.Windows.Forms.Button
+    $btnShowPw2.Text = 'แสดง'
+    $btnShowPw2.Location = New-Object System.Drawing.Point(545, 60); $btnShowPw2.Size = New-Object System.Drawing.Size(55, 22); $btnShowPw2.Enabled = $false
+    $btnShowPw2.Add_Click({
+        $tbPw2.UseSystemPasswordChar = -not $tbPw2.UseSystemPasswordChar
+        $btnShowPw2.Text = if ($tbPw2.UseSystemPasswordChar) { 'แสดง' } else { 'ซ่อน' }
+    })
+    $gb7.Controls.Add($btnShowPw2)
 
     $cbForceChange7 = New-Object System.Windows.Forms.CheckBox
     $cbForceChange7.Text = 'บังคับให้เปลี่ยนรหัสผ่านตอน login ครั้งถัดไป'
@@ -2019,6 +2051,7 @@ function Show-SystemSettingsDialog {
     $cb7.Add_CheckedChanged({
         $en = $cb7.Checked
         $cbUser7.Enabled = $en; $tbPw1.Enabled = $en; $tbPw2.Enabled = $en; $cbForceChange7.Enabled = $en
+        $btnShowPw1.Enabled = $en; $btnShowPw2.Enabled = $en
     })
     $y += 130 + 14
 

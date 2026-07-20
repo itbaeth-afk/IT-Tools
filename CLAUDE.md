@@ -93,6 +93,34 @@ Two paths, both supported:
 
 The `/exec` endpoint checks Bearer first, then falls back to `?token=`.
 
+## Web admin password change (`/change-password`)
+
+Two distinct paths through the same route, both gated on
+`request.session["must_change_password"]` (set at login from
+`User.must_change_password`):
+
+- **Forced first-login change** (new account, or an admin reset one):
+  `change_password.html` hides the "รหัสผ่านปัจจุบัน" field entirely, and
+  `change_password_submit()` skips requiring/verifying it —
+  `current_password` is `Form("")` (optional), not `Form(...)`. The user
+  already proved they know *some* valid password by logging in with it;
+  re-asking for it here is friction with no real security benefit, since
+  this step only exists to replace a temporary/admin-set password with
+  one the user actually knows.
+- **Voluntary change** (`must_change_password` not set): current password
+  is still required and verified exactly as before — this is the only
+  path where it's genuinely acting as re-authentication.
+- **"New password must not equal the old one" is checked via
+  `verify_password(new_password, user.password_hash)`**, not by comparing
+  the new password string against a typed `current_password` string —
+  the latter doesn't work when `current_password` is blank (the forced
+  path), and comparing against the actual hash is correct in both paths
+  anyway.
+- Both the new-password and confirm-password fields get a "แสดง/ซ่อน"
+  (show/hide) toggle button (`data-toggle-password="<input id>"`, generic
+  inline JS at the bottom of `change_password.html`) — present in both
+  the forced and voluntary views. `current_password` doesn't get one.
+
 ## Server-authenticity signing (anti-piracy)
 
 Lets the collector `.exe` refuse to talk to any backend that isn't yours —
@@ -508,6 +536,22 @@ the 4 category labels).
   `try/catch [System.Net.WebException]` and read `$_.Exception.Response`
   stream to extract the actual error body before re-throwing. Without this,
   callers only see "500 Internal Server Error" with no context.
+- **`Set-DOConfig` (the `DeliveryOptimization` module's cmdlet) isn't
+  reliably resolvable in every process context this `.exe` runs under** —
+  hit in production as `The term 'Set-DOConfig' is not recognized...`
+  even on a machine where Delivery Optimization itself works fine and
+  `Get-DOMode` reads its current value correctly. `Get-DOMode` already
+  falls back to reading the registry directly
+  (`HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings`
+  → `DownloadMode`) when the module cmdlet throws; `Set-DOMode` now does
+  the same on the write side (`Set-ItemProperty` on that same value)
+  instead of only ever calling `Set-DOConfig` with no fallback. Every
+  other `Set-*`/`Get-*` in this dialog either ships in Windows PowerShell
+  5.1 itself (`Rename-Computer`, `Set-WinSystemLocale`, `Set-TimeZone`,
+  `Set-LocalUser`) or already guards the newer/rarer cmdlet
+  (`Add-LanguageAndDisplay`'s `Install-Language` call is wrapped in
+  `Get-Command ... -ErrorAction SilentlyContinue`) — `Set-DOConfig` was
+  the one unguarded spot.
 - **`cbNoExpiry` ("ไม่มีวันหมดอายุ") checkbox next to `$dtExpire`** — for AV
   that ships free/unlimited with Windows (Defender), which has no real
   expiry date. Checking it disables `$dtExpire` and sends `AVExpireDate=''`
@@ -641,7 +685,12 @@ helper rather than adding a new ad-hoc test script.
   optional "บังคับให้เปลี่ยนรหัสผ่านตอน login ครั้งถัดไป" checkbox is a separate
   ADSI `PasswordExpired` flag set in `Set-LocalAccountPassword` — there is
   no such parameter on `Set-LocalUser` itself, so don't try to fold it into
-  that one call.
+  that one call. Both the new-password and confirm-password textboxes
+  (`$tbPw1`/`$tbPw2`) have their own independent "แสดง/ซ่อน" toggle button
+  (`$btnShowPw1`/`$btnShowPw2`) flipping `UseSystemPasswordChar` — enabled
+  and disabled together with the rest of item 7's controls via `$cb7`'s
+  `CheckedChanged` handler, same as every other child control in this
+  section.
 
 ## IATF 16949 repair-ticket fields
 
@@ -1679,6 +1728,21 @@ development is unaffected either way.
 - Don't default item 7's account picker to `$env:USERNAME` — it must list
   every local account (`Get-LocalAccountsList`) so IT can target a
   disabled or non-current account on a shared/multi-account machine.
+- Don't call `Set-DOConfig` (or any other newer/optional-module cmdlet)
+  in the collector without a fallback — see the `Set-DOConfig` bullet
+  under "PowerShell quirks". It isn't reliably resolvable in every
+  process context the `.exe` runs under, even on a machine where the
+  underlying feature works fine.
+- Don't require/verify `current_password` on the forced first-login
+  password change — see "Web admin password change". Only a voluntary
+  change (not `must_change_password`) should ask for it; the forced path
+  already skips it by design, not by omission.
+- Don't check "new password must differ from the old one" by comparing
+  the new password string against a typed `current_password` string —
+  see "Web admin password change". That breaks on the forced first-login
+  path, which has no `current_password` field at all. Compare against
+  `user.password_hash` via `verify_password()` instead, which works on
+  both paths.
 - Don't move the Bearer session cache back to `%LOCALAPPDATA%` as the
   primary location — see "Authentication model". It's deliberately next to
   the exe now so login follows the USB stick across machines;

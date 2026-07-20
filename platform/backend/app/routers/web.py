@@ -485,7 +485,7 @@ def change_password_form(request: Request, db: Session = Depends(get_db)):
 def change_password_submit(
     request: Request,
     db: Session = Depends(get_db),
-    current_password: str = Form(...),
+    current_password: str = Form(""),
     new_password: str = Form(...),
     confirm_password: str = Form(...),
 ):
@@ -503,14 +503,18 @@ def change_password_submit(
 
     if not user:
         return RedirectResponse("/login", status_code=303)
-    if not verify_password(current_password, user.password_hash):
+    # The mandatory first-login change skips the current-password check --
+    # the user just proved they know it by logging in with the temporary
+    # one, and re-asking it here is friction with no security benefit.
+    # A voluntary change (not forced) still requires it as re-auth.
+    if not forced and not verify_password(current_password, user.password_hash):
         return render_error("รหัสผ่านปัจจุบันไม่ถูกต้อง")
     if new_password != confirm_password:
         return render_error("รหัสผ่านใหม่กับยืนยันไม่ตรงกัน")
     strength_err = validate_password_strength(new_password, user.username)
     if strength_err:
         return render_error(strength_err)
-    if new_password == current_password:
+    if verify_password(new_password, user.password_hash):
         return render_error("รหัสผ่านใหม่ต้องไม่เหมือนของเดิม")
 
     user.password_hash = hash_password(new_password)
