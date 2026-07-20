@@ -95,6 +95,7 @@
         <p class="mb-2">
           ปัจจุบัน: <strong>{{ (ticket.assignee.full_name or ticket.assignee.username) if ticket.assignee else 'ยังไม่มอบหมาย' }}</strong>
         </p>
+        {% if is_supervisor %}
         <form method="post" action="/tickets/{{ ticket.id }}/assign" class="d-flex gap-2">
           <select class="form-select" name="staff_id" required>
             <option value="">-- เลือกแอดมิน --</option>
@@ -109,6 +110,9 @@
             <span class="visually-hidden">มอบหมาย</span>
           </button>
         </form>
+        {% else %}
+        <small class="text-muted">การมอบหมายงานทำได้เฉพาะหัวหน้าเท่านั้น</small>
+        {% endif %}
       </div>
     </div>
 

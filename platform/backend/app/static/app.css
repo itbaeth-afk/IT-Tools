@@ -1404,3 +1404,18 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 @media print {
   .scroll-top-btn { display: none !important; }
 }
+
+/* --- AI Mode provider toggle (Settings > AI Mode) — green when this
+   provider is the active one, red when off, so the two provider cards
+   read as a clear either/or choice instead of a plain checkbox. --- */
+.switch-provider.form-check-input {
+  background-color: #dc2626;
+  border-color: #dc2626;
+}
+.switch-provider.form-check-input:checked {
+  background-color: #16a34a;
+  border-color: #16a34a;
+}
+.switch-provider.form-check-input:focus {
+  box-shadow: 0 0 0 .25rem rgba(22, 163, 74, .25);
+}

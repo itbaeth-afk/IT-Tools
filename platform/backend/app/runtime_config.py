@@ -44,6 +44,12 @@ KEY_SMTP_USE_SSL = "smtp_use_ssl"
 KEY_APP_URL = "app_url"
 KEY_APP_NAME = "app_name"
 
+# Which supervisor's uploaded signature prints as "ผู้ตรวจสอบ" on the F-IT-01
+# -- a single org-wide default rather than a per-ticket picker, since
+# `Ticket.verified_by` stays a free-typed name (unchanged) and this is only
+# about which image appears alongside it.
+KEY_VERIFIER_SIGNATURE_USER_ID = "verifier_signature_user_id"
+
 # AI Mode (similar-case search) — provider restricted to Gemini/OpenAI only,
 # since Claude/Kimi don't expose an embedding API. One provider is "active"
 # at a time and handles both jobs AI Mode needs: embedding text for the
@@ -123,6 +129,11 @@ def smtp_config(db: Session) -> dict[str, Any]:
         "use_ssl":  _as_bool(get_value(db, KEY_SMTP_USE_SSL),
                              _env.smtp_use_ssl),
     }
+
+
+def verifier_signature_user_id(db: Session) -> int | None:
+    raw = get_value(db, KEY_VERIFIER_SIGNATURE_USER_ID)
+    return int(raw) if raw else None
 
 
 def ai_config(db: Session) -> dict[str, Any]:

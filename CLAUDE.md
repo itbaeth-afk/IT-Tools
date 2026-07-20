@@ -1448,6 +1448,74 @@ provider — `ai_{provider}_api_key`, `ai_{provider}_embedding_model_id`,
 "blank submit = keep existing" contract as the Telegram token / SMTP
 password.
 
+## Staff accounts: signatures + manual assignment
+
+### Signature images (F-IT-01 print)
+
+`User.signature` (`LargeBinary`) + `User.signature_mime` — an uploaded
+PNG/JPG, capped at 300KB, stored as raw bytes **in Postgres**, not on
+disk: the app container has no persistent volume for arbitrary uploads
+(only `../docs` is mounted, and that's read-only), so anything saved to
+the container's own filesystem is lost on the next `up -d --build app`.
+Storing it in the same table as everything else also means it's covered
+by the existing `pg_dump` backup with zero extra work.
+
+- Uploaded from the consolidated per-user edit modal on
+  `/settings?tab=staff` (`users_set_signature()` in `web.py`) — any
+  logged-in admin can manage this, same as every other action already on
+  that tab (that page has never been supervisor-gated as a whole).
+- Served via `GET /users/{id}/signature-image` (raw bytes + correct
+  `Content-Type`, 404 if none) — used as an `<img>` src both in the edit
+  modal's preview and on `ticket_print.html`.
+- **"ผู้ซ่อม"** on the print (`ticket.assignee`) shows that user's own
+  signature directly — it's already a real FK, no extra config needed.
+- **"ผู้ตรวจสอบ"** is different: `Ticket.verified_by` is (and stays) a
+  free-typed name, not a FK — see "Ticket result types" above. Converting
+  it into a staff picker was considered and rejected; instead there's a
+  single **org-wide default** — `runtime_config.KEY_VERIFIER_SIGNATURE_USER_ID`
+  — configured on `/settings?tab=staff` (`POST /settings/verifier-signature`,
+  **supervisor-only**), restricted to supervisor-role users only. Every
+  printed ticket shows that one configured supervisor's signature next to
+  whatever name is typed in `verified_by` — it is not a per-ticket choice.
+  If the org needs a different verifier on a specific ticket, the printed
+  name still reflects who actually verified it; only the signature image
+  is the fixed default.
+
+DB migration (run once on each environment):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE users ADD COLUMN IF NOT EXISTS signature BYTEA;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS signature_mime VARCHAR(30);
+"
+```
+
+### Manual ticket assignment (หัวหน้า only)
+
+The "มอบหมาย / เปลี่ยนผู้รับผิดชอบ" card on `ticket_detail.html` (pick any
+staff member from a dropdown, `POST /tickets/{id}/assign`) already existed
+before AI Mode/signatures — it was open to any logged-in admin. It's now
+**supervisor-only**: `ticket_assign()` calls `require_supervisor()`, and
+the template only renders the form for `is_supervisor` (non-supervisors
+still see who's currently assigned, just not the picker). This is
+separate from `/tickets/{id}/claim` ("รับงาน" self-pull), which stays
+open to any admin — claiming an unassigned ticket for yourself and
+reassigning someone else's ticket are different levels of authority.
+
+### โหมดรับงาน — how the two existing modes actually behave
+
+- **ตามลำดับ (`AssignmentMode.ROUND_ROBIN`)**: `assign_new_ticket()` in
+  `assignment.py` auto-assigns every new ticket to the next eligible
+  admin/supervisor in round-robin order (by user id) the moment it's
+  created, and flips status straight to `WORKING` — someone is already
+  responsible, so it never sits in the "งานค้าง" pile.
+- **ดึงเอง (`AssignmentMode.SELF_PULL`)**: new tickets stay `STALLED`
+  (unassigned, in the pool) and every eligible admin gets notified; any
+  of them can claim it via the "รับงาน" quick-claim button on their
+  notification bell (`_topbar.html`) — first to click gets it,
+  `claim_ticket()` raises if someone else beat them to it.
+- Both modes still allow a supervisor to override via the "มอบหมาย" card
+  above at any time, regardless of how the ticket was originally assigned.
+
 ## Dashboard chart carousel
 
 Three-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend / Asset Status donut / Asset Type bar.
@@ -1969,6 +2037,17 @@ development is unaffected either way.
   panel shows retrieved past cases verbatim (with a copy button) instead.
   Re-adding it would also require re-adding Claude/Kimi as chat-only
   providers, which was cut for the same reason.
+- Don't store uploaded signature images on the app container's disk — see
+  "Staff accounts: signatures". There's no persistent volume for
+  arbitrary uploads; anything written there is gone on the next
+  `up -d --build app`. Keep them as `User.signature` bytes in Postgres.
+- Don't convert `Ticket.verified_by` into a staff-picker dropdown to make
+  signatures work — see "Staff accounts: signatures". It stays a free-typed
+  name; the signature shown next to it comes from the separate org-wide
+  `KEY_VERIFIER_SIGNATURE_USER_ID` default, not a per-ticket choice.
+- Don't let a non-supervisor use `/tickets/{id}/assign` (the "มอบหมาย"
+  picker) — it's supervisor-only now, unlike `/claim` which stays open to
+  any admin. See "Manual ticket assignment (หัวหน้า only)".
 
 ## Useful one-liners
 

@@ -104,7 +104,12 @@
     <a href="/reports/tickets" class="text-decoration-none text-reset">
     <div class="kpi" style="--kpi-index: 4">
       <i class="bi bi-stopwatch icon" aria-hidden="true"></i>
-      <div class="label">MTTR เดือนนี้</div>
+      <div class="label">MTTR เดือนนี้
+        <i class="bi bi-info-circle text-muted" style="font-size:.8rem"
+           data-bs-toggle="tooltip" data-bs-placement="top"
+           title="MTTR (Mean Time To Repair) — เวลาเฉลี่ยตั้งแต่แจ้งซ่อมจนปิดงานสำเร็จ ต่อใบแจ้งซ่อม 1 ใบ (ไม่รวมใบงานซ้ำ)"
+           onclick="event.preventDefault()"></i>
+      </div>
       {% if mttr_this_month is not none %}
         {% if mttr_this_month >= 60 %}
           <div class="value" style="font-size:1.6rem">{{ mttr_this_month // 60 }} ชั่วโมง. {{ mttr_this_month % 60 }}น.</div>

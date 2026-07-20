@@ -75,6 +75,39 @@
 
   {# ===== 2. เจ้าหน้าที่ดูแลระบบ (Users) ===== #}
   <div class="tab-pane fade {% if active_tab=='staff' %}show active{% endif %}" id="tab-staff" role="tabpanel">
+
+    {% if is_supervisor %}
+    <div class="card mb-3">
+      <div class="card-body">
+        <h2 class="card-title h5"><i class="bi bi-vector-pen"></i> ลายเซ็นผู้ตรวจสอบสำหรับใบพิมพ์</h2>
+        <p class="text-muted small mb-3">
+          เลือกว่าลายเซ็นของหัวหน้าคนไหนจะแสดงเป็น "ผู้ตรวจสอบ" บนใบพิมพ์ F-IT-01 ทุกใบ
+        </p>
+        <form method="post" action="/settings/verifier-signature" class="d-flex flex-wrap align-items-center gap-3">
+          <select class="form-select" name="user_id" style="max-width:280px" onchange="this.form.submit()">
+            <option value="">-- ไม่ใช้ลายเซ็น --</option>
+            {% for u in users %}
+            {% if u.role == 'supervisor' %}
+            <option value="{{ u.id }}" {% if verifier_signature_user_id == u.id %}selected{% endif %}>
+              {{ u.full_name or u.username }}
+            </option>
+            {% endif %}
+            {% endfor %}
+          </select>
+          {% for u in users %}
+          {% if u.id == verifier_signature_user_id %}
+            {% if u.signature %}
+              <img src="/users/{{ u.id }}/signature-image" alt="ลายเซ็นผู้ตรวจสอบที่เลือกไว้" style="max-height:40px;">
+            {% else %}
+              <small class="text-warning"><i class="bi bi-exclamation-triangle"></i> คนนี้ยังไม่ได้อัปโหลดลายเซ็น (แก้ไขที่รายชื่อด้านล่าง)</small>
+            {% endif %}
+          {% endif %}
+          {% endfor %}
+        </form>
+      </div>
+    </div>
+    {% endif %}
+
     <div class="d-flex justify-content-end mb-3 flex-wrap gap-2">
       <a href="/settings/audit" class="btn btn-outline-secondary">
         <i class="bi bi-shield-shaded" aria-hidden="true"></i> ประวัติเข้าสู่ระบบ
@@ -90,11 +123,8 @@
             <tr>
               <th>ชื่อผู้ใช้ / ชื่อจริง</th>
               <th class="d-none d-md-table-cell">บทบาท</th>
-              <th class="d-none d-lg-table-cell">Telegram</th>
               <th class="text-center">สถานะ</th>
-              <th class="text-center d-none d-md-table-cell">ใช้งาน</th>
-              <th class="text-center d-none d-lg-table-cell">รับแจ้งเตือน Telegram</th>
-              <th class="text-end" style="min-width: 200px">จัดการ</th>
+              <th class="text-end" style="min-width: 160px">จัดการ</th>
             </tr>
           </thead>
           <tbody>
@@ -105,23 +135,7 @@
                 {% if u.full_name %}<small class="text-muted">{{ u.full_name }}</small>{% endif %}
               </td>
               <td class="d-none d-md-table-cell">
-                <form method="post" action="/users/{{ u.id }}/role" class="d-flex gap-1">
-                  <select class="form-select form-select-sm" name="role" onchange="this.form.submit()">
-                    {% for r in ROLES %}
-                    <option value="{{ r }}" {% if u.role==r %}selected{% endif %}>
-                      {% if r=='supervisor' %}หัวหน้า{% else %}แอดมิน{% endif %}
-                    </option>
-                    {% endfor %}
-                  </select>
-                </form>
-              </td>
-              <td class="d-none d-lg-table-cell">
-                {% if u.telegram_chat_id %}<code class="small">{{ u.telegram_chat_id }}</code>
-                {% else %}<span class="text-muted small">—</span>{% endif %}
-                <button class="btn btn-link btn-sm p-0 ms-1" data-bs-toggle="modal"
-                        data-bs-target="#tgModal-{{ u.id }}" title="แก้ไข Telegram ID">
-                  <i class="bi bi-pencil-square"></i>
-                </button>
+                <span class="badge bg-secondary">{% if u.role=='supervisor' %}หัวหน้า{% else %}แอดมิน{% endif %}</span>
               </td>
               <td class="text-center">
                 {% if u.is_locked %}
@@ -130,6 +144,8 @@
                   <span class="badge bg-warning text-dark"><i class="bi bi-clock"></i> ล็อกชั่วคราว</span>
                 {% elif u.must_change_password %}
                   <span class="badge bg-warning text-dark"><i class="bi bi-key"></i> ต้องเปลี่ยนรหัส</span>
+                {% elif not u.is_active %}
+                  <span class="badge bg-secondary">ปิดใช้งาน</span>
                 {% else %}<span class="badge bg-success">ปกติ</span>{% endif %}
                 {% if u.totp_enabled %}
                   <span class="badge bg-info text-dark" title="2FA เปิดอยู่">
@@ -137,43 +153,12 @@
                   </span>
                 {% endif %}
               </td>
-              <td class="text-center d-none d-md-table-cell">
-                <form method="post" action="/users/{{ u.id }}/toggle-active" class="d-inline">
-                  <button class="btn btn-sm {% if u.is_active %}btn-outline-secondary{% else %}btn-outline-success{% endif %}"
-                          {% if u.id == current_user_id %}disabled{% endif %}>
-                    <i class="bi {{ 'bi-toggle-on' if u.is_active else 'bi-toggle-off' }}"></i>
-                  </button>
-                </form>
-              </td>
-              <td class="text-center d-none d-lg-table-cell">
-                <form method="post" action="/users/{{ u.id }}/toggle-notify-telegram" class="d-inline">
-                  <button class="btn btn-sm {% if u.notify_telegram %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
-                          {% if not u.telegram_chat_id %}disabled{% endif %}
-                          title="{% if not u.telegram_chat_id %}ผูก Telegram ID ก่อนจึงจะรับแจ้งเตือนได้{% else %}{% if u.notify_telegram %}ปิดรับแจ้งเตือน{% else %}เปิดรับแจ้งเตือน{% endif %}{% endif %}">
-                    <i class="bi {{ 'bi-toggle-on' if u.notify_telegram else 'bi-toggle-off' }}"></i>
-                  </button>
-                </form>
-              </td>
               <td class="text-end">
                 <div class="btn-group btn-group-sm">
-                  {% if u.is_locked %}
-                  <form method="post" action="/users/{{ u.id }}/unlock" class="d-inline">
-                    <button class="btn btn-outline-success" title="ปลดล็อก"><i class="bi bi-unlock"></i></button>
-                  </form>
-                  {% endif %}
-                  <button class="btn btn-outline-warning" data-bs-toggle="modal"
-                          data-bs-target="#resetModal-{{ u.id }}"
-                          aria-label="รีเซ็ตรหัสผ่าน">
-                    <i class="bi bi-key" aria-hidden="true"></i>
+                  <button class="btn btn-outline-primary" data-bs-toggle="modal"
+                          data-bs-target="#editModal-{{ u.id }}" aria-label="แก้ไข">
+                    <i class="bi bi-pencil" aria-hidden="true"></i> แก้ไข
                   </button>
-                  {% if u.totp_enabled %}
-                  <form method="post" action="/users/{{ u.id }}/disable-totp" class="d-inline"
-                        onsubmit="return confirm('ปิด 2FA ของ {{ u.username }}?');">
-                    <button class="btn btn-outline-info" aria-label="ปิด 2FA">
-                      <i class="bi bi-shield-x" aria-hidden="true"></i>
-                    </button>
-                  </form>
-                  {% endif %}
                   <form method="post" action="/users/{{ u.id }}/delete" class="d-inline"
                         onsubmit="return confirm('ลบ {{ u.username }}?')">
                     <button class="btn btn-outline-danger" title="ลบ"
@@ -185,46 +170,132 @@
               </td>
             </tr>
 
-            {# Reset password modal #}
-            {% set reset_open = (open_modal == 'resetModal-' ~ u.id) %}
-            <div class="modal fade" id="resetModal-{{ u.id }}" tabindex="-1"
-                 data-reopen="{% if reset_open %}true{% endif %}">
-              <div class="modal-dialog"><div class="modal-content"><form method="post" action="/users/{{ u.id }}/reset-password">
-                <div class="modal-header"><h2 class="modal-title">รีเซ็ตรหัสผ่าน — {{ u.username }}</h2>
-                  <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
-                <div class="modal-body">
-                  <p class="text-muted small">รหัสผ่านชั่วคราว — ผู้ใช้จะถูกบังคับเปลี่ยนตอน login</p>
-                  <input class="form-control {% if reset_open and 'new_password' in form_errors %}is-invalid{% endif %}"
-                         type="text" name="new_password"
-                         minlength="{{ MIN_PASSWORD_LENGTH }}" required>
-                  {% if reset_open and 'new_password' in form_errors %}<div class="invalid-feedback">{{ form_errors.new_password }}</div>{% endif %}
-                </div>
-                <div class="modal-footer">
-                  <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
-                  <button type="submit" class="btn btn-warning">รีเซ็ต</button>
-                </div>
-              </form></div></div>
-            </div>
+            {# Consolidated per-user edit modal -- everything about this
+               account in one place instead of separate small modals +
+               scattered inline toggle buttons. #}
+            {% set edit_open = (open_modal == 'editModal-' ~ u.id) %}
+            <div class="modal fade" id="editModal-{{ u.id }}" tabindex="-1"
+                 data-reopen="{% if edit_open %}true{% endif %}">
+              <div class="modal-dialog modal-lg">
+                <div class="modal-content">
+                  <div class="modal-header">
+                    <h2 class="modal-title">แก้ไข — {{ u.username }}</h2>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                  </div>
+                  <div class="modal-body">
 
-            {# Telegram chat id edit modal #}
-            {% set tg_open = (open_modal == 'tgModal-' ~ u.id) %}
-            <div class="modal fade" id="tgModal-{{ u.id }}" tabindex="-1"
-                 data-reopen="{% if tg_open %}true{% endif %}">
-              <div class="modal-dialog"><div class="modal-content"><form method="post" action="/users/{{ u.id }}/telegram">
-                <div class="modal-header"><h2 class="modal-title">Telegram ID — {{ u.username }}</h2>
-                  <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
-                <div class="modal-body">
-                  <input class="form-control {% if tg_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"
-                         name="telegram_chat_id"
-                         value="{{ form_values.telegram_chat_id if (tg_open and form_values) else (u.telegram_chat_id or '') }}"
-                         placeholder="ตัวเลข Telegram ID">
-                  {% if tg_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback">{{ form_errors.telegram_chat_id }}</div>{% endif %}
+                    <h3 class="h6">ข้อมูลพื้นฐาน</h3>
+                    <div class="row g-2 mb-3">
+                      <div class="col-md-7">
+                        <form method="post" action="/users/{{ u.id }}/name" class="d-flex gap-2">
+                          <input class="form-control" name="full_name" value="{{ u.full_name or '' }}" placeholder="ชื่อจริง">
+                          <button class="btn btn-outline-secondary" title="บันทึกชื่อจริง"><i class="bi bi-check2"></i></button>
+                        </form>
+                      </div>
+                      <div class="col-md-5">
+                        <form method="post" action="/users/{{ u.id }}/role">
+                          <select class="form-select" name="role" onchange="this.form.submit()">
+                            {% for r in ROLES %}
+                            <option value="{{ r }}" {% if u.role==r %}selected{% endif %}>
+                              {% if r=='supervisor' %}หัวหน้า{% else %}แอดมิน{% endif %}
+                            </option>
+                            {% endfor %}
+                          </select>
+                        </form>
+                      </div>
+                    </div>
+
+                    <h3 class="h6">Telegram</h3>
+                    <form method="post" action="/users/{{ u.id }}/telegram" class="mb-3">
+                      <div class="d-flex gap-2">
+                        <input class="form-control {% if edit_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"
+                               name="telegram_chat_id"
+                               value="{{ form_values.telegram_chat_id if (edit_open and form_values) else (u.telegram_chat_id or '') }}"
+                               placeholder="ตัวเลข Telegram ID">
+                        <button class="btn btn-outline-secondary"><i class="bi bi-check2"></i></button>
+                      </div>
+                      {% if edit_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.telegram_chat_id }}</div>{% endif %}
+                    </form>
+
+                    <h3 class="h6">สถานะการใช้งาน</h3>
+                    <div class="d-flex flex-wrap gap-4 mb-3">
+                      <form method="post" action="/users/{{ u.id }}/toggle-active" class="d-flex align-items-center gap-2">
+                        <button class="btn btn-sm {% if u.is_active %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
+                                {% if u.id == current_user_id %}disabled{% endif %}>
+                          <i class="bi {{ 'bi-toggle-on' if u.is_active else 'bi-toggle-off' }}"></i>
+                        </button>
+                        <span class="small">ใช้งานบัญชี</span>
+                      </form>
+                      <form method="post" action="/users/{{ u.id }}/toggle-available" class="d-flex align-items-center gap-2">
+                        <button class="btn btn-sm {% if u.is_available %}btn-outline-success{% else %}btn-outline-secondary{% endif %}">
+                          <i class="bi {{ 'bi-toggle-on' if u.is_available else 'bi-toggle-off' }}"></i>
+                        </button>
+                        <span class="small">ว่างรับงาน (โหมดตามลำดับ)</span>
+                      </form>
+                      <form method="post" action="/users/{{ u.id }}/toggle-notify-telegram" class="d-flex align-items-center gap-2">
+                        <button class="btn btn-sm {% if u.notify_telegram %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
+                                {% if not u.telegram_chat_id %}disabled{% endif %}
+                                title="{% if not u.telegram_chat_id %}ผูก Telegram ID ก่อนจึงจะรับแจ้งเตือนได้{% endif %}">
+                          <i class="bi {{ 'bi-toggle-on' if u.notify_telegram else 'bi-toggle-off' }}"></i>
+                        </button>
+                        <span class="small">รับแจ้งเตือน Telegram</span>
+                      </form>
+                    </div>
+
+                    <h3 class="h6">ลายเซ็นสำหรับใบพิมพ์</h3>
+                    <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
+                      {% if u.signature %}
+                        <img src="/users/{{ u.id }}/signature-image" alt="ลายเซ็น"
+                             style="max-height:48px; border:1px solid #e2e8f0; border-radius:4px; padding:2px;">
+                        <form method="post" action="/users/{{ u.id }}/signature/delete" class="d-inline">
+                          <button class="btn btn-sm btn-outline-danger">ลบลายเซ็น</button>
+                        </form>
+                      {% else %}
+                        <span class="small text-muted">ยังไม่มีลายเซ็น</span>
+                      {% endif %}
+                      <form method="post" action="/users/{{ u.id }}/signature" enctype="multipart/form-data" class="d-flex gap-2">
+                        <input class="form-control form-control-sm" type="file" name="file"
+                               accept="image/png,image/jpeg" style="max-width:220px">
+                        <button class="btn btn-sm btn-outline-secondary">อัปโหลด</button>
+                      </form>
+                    </div>
+                    <div class="small text-muted mb-3">ไฟล์ .png หรือ .jpg เท่านั้น ขนาดไม่เกิน 300KB</div>
+
+                    <h3 class="h6">รหัสผ่าน</h3>
+                    <form method="post" action="/users/{{ u.id }}/reset-password" class="mb-3">
+                      <div class="d-flex gap-2">
+                        <input class="form-control {% if edit_open and 'new_password' in form_errors %}is-invalid{% endif %}"
+                               type="text" name="new_password"
+                               placeholder="รหัสผ่านชั่วคราว (บังคับเปลี่ยนตอน login ครั้งถัดไป)"
+                               minlength="{{ MIN_PASSWORD_LENGTH }}">
+                        <button class="btn btn-outline-warning" type="submit">รีเซ็ต</button>
+                      </div>
+                      {% if edit_open and 'new_password' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.new_password }}</div>{% endif %}
+                    </form>
+
+                    {% if u.is_locked or u.totp_enabled %}
+                    <h3 class="h6 text-danger">อื่น ๆ</h3>
+                    <div class="d-flex flex-wrap gap-2">
+                      {% if u.is_locked %}
+                      <form method="post" action="/users/{{ u.id }}/unlock" class="d-inline">
+                        <button class="btn btn-sm btn-outline-success"><i class="bi bi-unlock"></i> ปลดล็อกบัญชี</button>
+                      </form>
+                      {% endif %}
+                      {% if u.totp_enabled %}
+                      <form method="post" action="/users/{{ u.id }}/disable-totp" class="d-inline"
+                            onsubmit="return confirm('ปิด 2FA ของ {{ u.username }}?');">
+                        <button class="btn btn-sm btn-outline-info"><i class="bi bi-shield-x"></i> ปิด 2FA</button>
+                      </form>
+                      {% endif %}
+                    </div>
+                    {% endif %}
+
+                  </div>
+                  <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ปิด</button>
+                  </div>
                 </div>
-                <div class="modal-footer">
-                  <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
-                  <button type="submit" class="btn btn-primary">บันทึก</button>
-                </div>
-              </form></div></div>
+              </div>
             </div>
             {% endfor %}
           </tbody>
@@ -700,10 +771,10 @@
     <div class="row g-3">
       <div class="col-12 col-lg-7">
 
-        {# ── การตั้งค่า AI ── #}
-        <div class="card mb-3 system-card" data-card>
+        {# ── AI Mode: เปิด/ปิดใช้งานรวม + สถานะ ── #}
+        <div class="card mb-3">
           <div class="card-body">
-            <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+            <div class="d-flex justify-content-between align-items-start mb-2 flex-wrap gap-2">
               <div>
                 <h2 class="card-title mb-1"><i class="bi bi-stars"></i> AI Mode — ค้นหาเคสคล้ายกัน</h2>
                 <div class="small">
@@ -718,31 +789,58 @@
                   {% endif %}
                 </div>
               </div>
-              <button type="button" class="btn btn-sm btn-outline-primary" data-edit-toggle aria-label="แก้ไข">
-                <i class="bi bi-pencil" aria-hidden="true"></i> แก้ไข
-              </button>
+              <form method="post" action="/settings/ai/save">
+                <input type="hidden" name="ai_enabled" value="0">
+                <div class="form-check form-switch mb-0">
+                  <input class="form-check-input" type="checkbox" role="switch" id="ai-enabled"
+                         name="ai_enabled" value="1" {% if ai_enabled %}checked{% endif %}
+                         onchange="this.form.submit()">
+                  <label class="form-check-label" for="ai-enabled">เปิดใช้งาน AI Mode</label>
+                </div>
+              </form>
+            </div>
+            <div class="d-flex flex-wrap gap-2 align-items-center">
+              <form method="post" action="/settings/ai/reindex" class="d-inline"
+                    onsubmit="return confirm('สร้าง embedding ใหม่ทั้งหมด? ใช้เวลาสักครู่ตามจำนวนเคสที่มี')">
+                <button class="btn btn-sm btn-outline-warning"><i class="bi bi-arrow-repeat"></i> สร้าง embedding ใหม่ทั้งหมด</button>
+              </form>
+              <span class="small text-muted">
+                มีข้อมูลความรู้สะสมแล้ว {{ ai_knowledge_count }} เคส (จากใบงานจริงที่ปิดแล้ว {{ ai_ticket_knowledge_count }} เคส)
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {# ── Gemini ── #}
+        <div class="card mb-3 system-card" data-card>
+          <div class="card-body">
+            <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+              <div class="d-flex align-items-center gap-2">
+                <h2 class="card-title mb-0 h5">Gemini</h2>
+                {% if ai_provider == 'gemini' %}
+                  <span class="badge bg-success">กำลังใช้งาน</span>
+                {% endif %}
+              </div>
+              <div class="d-flex align-items-center gap-2">
+                <form method="post" action="/settings/ai/save" class="d-inline">
+                  <input type="hidden" name="gemini_active" value="0">
+                  <div class="form-check form-switch mb-0" title="ใช้ Gemini เป็นผู้ให้บริการหลัก">
+                    <input class="form-check-input switch-provider" type="checkbox" role="switch"
+                           id="gemini-active" name="gemini_active" value="1"
+                           {% if ai_provider == 'gemini' %}checked{% endif %}
+                           onchange="this.form.submit()" aria-label="ใช้ Gemini เป็นผู้ให้บริการหลัก">
+                  </div>
+                </form>
+                <button type="button" class="btn btn-sm btn-outline-primary" data-edit-toggle aria-label="แก้ไข"
+                        {% if ai_provider and ai_provider != 'gemini' %}disabled
+                        title="ต้องเปิดสวิตช์ใช้งาน Gemini ก่อนจึงจะแก้ไขได้"{% endif %}>
+                  <i class="bi bi-pencil" aria-hidden="true"></i> แก้ไข
+                </button>
+              </div>
             </div>
 
             <form method="post" action="/settings/ai/save" data-edit-form>
               <fieldset disabled>
-                <div class="form-check form-switch mb-3">
-                  <input class="form-check-input" type="checkbox" role="switch" id="ai-enabled"
-                         name="ai_enabled" value="1" {% if ai_enabled %}checked{% endif %}>
-                  <label class="form-check-label" for="ai-enabled">เปิดใช้งาน AI Mode</label>
-                </div>
-
-                <div class="mb-3">
-                  <label class="form-label" for="ai-provider">ผู้ให้บริการ AI หลัก</label>
-                  <select class="form-select" id="ai-provider" name="ai_provider">
-                    <option value="">-- เลือกผู้ให้บริการ --</option>
-                    <option value="gemini" {% if ai_provider=='gemini' %}selected{% endif %}>Gemini</option>
-                    <option value="openai" {% if ai_provider=='openai' %}selected{% endif %}>OpenAI (ChatGPT)</option>
-                  </select>
-                  <small class="form-help">ใช้ทั้งค้นหาเคสคล้ายกัน และช่วยเดาคอลัมน์ตอนนำเข้าข้อมูลเก่าจาก Excel</small>
-                </div>
-
-                <hr>
-                <h3 class="h6 mb-3">Gemini</h3>
                 <div class="row g-3 mb-3">
                   <div class="col-12">
                     <label class="form-label" for="ai-gemini-key">API key</label>
@@ -767,9 +865,55 @@
                            value="{{ ai_gemini_chat_model or '' }}" placeholder="เช่น gemini-2.5-flash">
                   </div>
                 </div>
+                <div class="edit-actions mt-2 d-none">
+                  <button class="btn btn-primary"><i class="bi bi-check2"></i> บันทึก</button>
+                  <button type="button" class="btn btn-outline-secondary" data-edit-cancel>ยกเลิก</button>
+                </div>
+              </fieldset>
+            </form>
 
-                <hr>
-                <h3 class="h6 mb-3">OpenAI (ChatGPT)</h3>
+            <hr>
+            <form method="post" action="/settings/ai/test-provider" class="d-inline">
+              <input type="hidden" name="provider" value="gemini">
+              <button class="btn btn-sm btn-outline-secondary"
+                      {% if ai_provider and ai_provider != 'gemini' %}disabled{% endif %}>
+                <i class="bi bi-wifi"></i> ทดสอบ Gemini
+              </button>
+            </form>
+            <div class="small text-muted mt-2">ทดสอบด้วยค่าที่บันทึกไว้ล่าสุด (บันทึกก่อนจึงจะทดสอบได้)</div>
+          </div>
+        </div>
+
+        {# ── OpenAI (ChatGPT) ── #}
+        <div class="card mb-3 system-card" data-card>
+          <div class="card-body">
+            <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
+              <div class="d-flex align-items-center gap-2">
+                <h2 class="card-title mb-0 h5">OpenAI (ChatGPT)</h2>
+                {% if ai_provider == 'openai' %}
+                  <span class="badge bg-success">กำลังใช้งาน</span>
+                {% endif %}
+              </div>
+              <div class="d-flex align-items-center gap-2">
+                <form method="post" action="/settings/ai/save" class="d-inline">
+                  <input type="hidden" name="openai_active" value="0">
+                  <div class="form-check form-switch mb-0" title="ใช้ OpenAI เป็นผู้ให้บริการหลัก">
+                    <input class="form-check-input switch-provider" type="checkbox" role="switch"
+                           id="openai-active" name="openai_active" value="1"
+                           {% if ai_provider == 'openai' %}checked{% endif %}
+                           onchange="this.form.submit()" aria-label="ใช้ OpenAI เป็นผู้ให้บริการหลัก">
+                  </div>
+                </form>
+                <button type="button" class="btn btn-sm btn-outline-primary" data-edit-toggle aria-label="แก้ไข"
+                        {% if ai_provider and ai_provider != 'openai' %}disabled
+                        title="ต้องเปิดสวิตช์ใช้งาน OpenAI ก่อนจึงจะแก้ไขได้"{% endif %}>
+                  <i class="bi bi-pencil" aria-hidden="true"></i> แก้ไข
+                </button>
+              </div>
+            </div>
+
+            <form method="post" action="/settings/ai/save" data-edit-form>
+              <fieldset disabled>
                 <div class="row g-3 mb-3">
                   <div class="col-12">
                     <label class="form-label" for="ai-openai-key">API key</label>
@@ -794,7 +938,6 @@
                            value="{{ ai_openai_chat_model or '' }}" placeholder="เช่น gpt-4o-mini">
                   </div>
                 </div>
-
                 <div class="edit-actions mt-2 d-none">
                   <button class="btn btn-primary"><i class="bi bi-check2"></i> บันทึก</button>
                   <button type="button" class="btn btn-outline-secondary" data-edit-cancel>ยกเลิก</button>
@@ -803,24 +946,14 @@
             </form>
 
             <hr>
-            <div class="small text-muted mb-2">ทดสอบการเชื่อมต่อด้วยค่าที่บันทึกไว้ล่าสุด (บันทึกก่อนจึงจะทดสอบได้)</div>
-            <div class="d-flex flex-wrap gap-2">
-              <form method="post" action="/settings/ai/test-provider" class="d-inline">
-                <input type="hidden" name="provider" value="gemini">
-                <button class="btn btn-sm btn-outline-secondary"><i class="bi bi-wifi"></i> ทดสอบ Gemini</button>
-              </form>
-              <form method="post" action="/settings/ai/test-provider" class="d-inline">
-                <input type="hidden" name="provider" value="openai">
-                <button class="btn btn-sm btn-outline-secondary"><i class="bi bi-wifi"></i> ทดสอบ OpenAI</button>
-              </form>
-              <form method="post" action="/settings/ai/reindex" class="d-inline"
-                    onsubmit="return confirm('สร้าง embedding ใหม่ทั้งหมด? ใช้เวลาสักครู่ตามจำนวนเคสที่มี')">
-                <button class="btn btn-sm btn-outline-warning"><i class="bi bi-arrow-repeat"></i> สร้าง embedding ใหม่ทั้งหมด</button>
-              </form>
-            </div>
-            <div class="small text-muted mt-2">
-              มีข้อมูลความรู้สะสมแล้ว {{ ai_knowledge_count }} เคส (จากใบงานจริงที่ปิดแล้ว {{ ai_ticket_knowledge_count }} เคส)
-            </div>
+            <form method="post" action="/settings/ai/test-provider" class="d-inline">
+              <input type="hidden" name="provider" value="openai">
+              <button class="btn btn-sm btn-outline-secondary"
+                      {% if ai_provider and ai_provider != 'openai' %}disabled{% endif %}>
+                <i class="bi bi-wifi"></i> ทดสอบ OpenAI
+              </button>
+            </form>
+            <div class="small text-muted mt-2">ทดสอบด้วยค่าที่บันทึกไว้ล่าสุด (บันทึกก่อนจึงจะทดสอบได้)</div>
           </div>
         </div>
 

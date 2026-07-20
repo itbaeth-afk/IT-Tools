@@ -180,6 +180,14 @@ document.addEventListener('click', (e) => {
   el.addEventListener('shown.bs.modal', () => firstInvalid && firstInvalid.focus(), { once: true });
 })();
 
+// Bootstrap tooltips need an explicit init -- not automatic like modals
+// or collapses. Any element with data-bs-toggle="tooltip" anywhere in the
+// app gets one; reuse this attribute for future tooltips rather than
+// adding a new per-page initializer.
+document.querySelectorAll('[data-bs-toggle="tooltip"]').forEach((el) => {
+  new bootstrap.Tooltip(el);
+});
+
 // Scroll-to-top button: shown once the page has scrolled past one
 // screen, so long lists (e.g. Settings > employees) always have a
 // quick way back up.

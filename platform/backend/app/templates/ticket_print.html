@@ -254,7 +254,12 @@
 
     <div class="sigs" style="margin-top:14mm; grid-template-columns: 1fr 1fr">
       <div class="sig">
-        <div class="line"></div>
+        {% if ticket.assignee and ticket.assignee.signature %}
+          <img src="/users/{{ ticket.assignee.id }}/signature-image" alt="ลายเซ็นผู้ซ่อม"
+               style="max-height:16mm; max-width:100%; display:block; margin:0 auto;">
+        {% else %}
+          <div class="line"></div>
+        {% endif %}
         <div class="role">ผู้ซ่อม ……………………………………</div>
         <div class="small">
           ({{ ticket.assignee.full_name or ticket.assignee.username if ticket.assignee else '' }})<br>
@@ -262,7 +267,12 @@
         </div>
       </div>
       <div class="sig">
-        <div class="line"></div>
+        {% if verifier and verifier.signature %}
+          <img src="/users/{{ verifier.id }}/signature-image" alt="ลายเซ็นผู้ตรวจสอบ"
+               style="max-height:16mm; max-width:100%; display:block; margin:0 auto;">
+        {% else %}
+          <div class="line"></div>
+        {% endif %}
         <div class="role">ผู้ตรวจสอบ …………………………….</div>
         <div class="small">
           ({{ ticket.verified_by or '' }})<br>

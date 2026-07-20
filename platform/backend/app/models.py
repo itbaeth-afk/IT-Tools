@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     func,
@@ -657,6 +658,12 @@ class User(Base):
     # neither of which this flag gates. Defaults True so a freshly created
     # account behaves like every account did before this flag existed.
     notify_telegram = Column(Boolean, default=True, nullable=False)
+    # Uploaded signature image (for the F-IT-01 print) -- stored as raw
+    # bytes in the DB rather than on disk, since app containers have no
+    # persistent volume for arbitrary uploads (only ../docs is mounted,
+    # read-only) and this table is already covered by the pg_dump backup.
+    signature = Column(LargeBinary)
+    signature_mime = Column(String(30))
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 

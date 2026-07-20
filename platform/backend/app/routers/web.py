@@ -908,7 +908,7 @@ def users_reset_password(
         return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
     err = validate_password_strength(new_password, user.username)
     if err:
-        return _settings_error(request, db, "staff", open_modal=f"resetModal-{user_id}",
+        return _settings_error(request, db, "staff", open_modal=f"editModal-{user_id}",
                                errors={"new_password": err})
     user.password_hash = hash_password(new_password)
     user.must_change_password = True
@@ -1003,12 +1003,88 @@ def users_set_telegram(user_id: int, request: Request, db: Session = Depends(get
     if tg:
         clash = db.query(User).filter(User.telegram_chat_id == tg, User.id != user.id).first()
         if clash:
-            return _settings_error(request, db, "staff", open_modal=f"tgModal-{user_id}",
+            return _settings_error(request, db, "staff", open_modal=f"editModal-{user_id}",
                                    values={"telegram_chat_id": telegram_chat_id},
                                    errors={"telegram_chat_id": "Telegram ID นี้มีผู้ใช้งานแล้ว"})
     user.telegram_chat_id = tg
     db.commit()
     return flash(_USERS_FLASH_URL, "บันทึก Telegram ID แล้ว")
+
+
+@router.post("/users/{user_id}/name")
+def users_set_name(user_id: int, request: Request, db: Session = Depends(get_db),
+                   full_name: str = Form("")):
+    user = db.get(User, user_id)
+    if not user:
+        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
+    user.full_name = full_name.strip() or None
+    db.commit()
+    return flash(_USERS_FLASH_URL, "บันทึกชื่อจริงแล้ว")
+
+
+_SIGNATURE_MAX_BYTES = 300 * 1024  # 300KB -- a signature crop, not a photo
+_SIGNATURE_ALLOWED_MIME = {"image/png", "image/jpeg"}
+
+
+@router.post("/users/{user_id}/signature")
+async def users_set_signature(user_id: int, request: Request, db: Session = Depends(get_db)):
+    """Uploaded once per staff account, shown on the F-IT-01 print instead
+    of a blank signature line -- see 'ผู้ซ่อม'/'ผู้ตรวจสอบ' in ticket_print.html.
+    Stored as raw bytes in the DB (not on disk): the app container has no
+    persistent volume for arbitrary uploads, and this way it's automatically
+    covered by the existing pg_dump backup."""
+    user = db.get(User, user_id)
+    if not user:
+        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "file"):
+        return flash(_USERS_FLASH_URL, "ไม่ได้แนบไฟล์", "danger")
+    content_type = getattr(upload, "content_type", "") or ""
+    if content_type not in _SIGNATURE_ALLOWED_MIME:
+        return flash(_USERS_FLASH_URL, "รองรับเฉพาะไฟล์ .png หรือ .jpg เท่านั้น", "danger")
+    data = await upload.read()
+    if len(data) > _SIGNATURE_MAX_BYTES:
+        return flash(_USERS_FLASH_URL, "ไฟล์ใหญ่เกินไป (จำกัดไม่เกิน 300KB)", "danger")
+    user.signature = data
+    user.signature_mime = content_type
+    db.commit()
+    return flash(_USERS_FLASH_URL, f"บันทึกลายเซ็นของ '{user.username}' แล้ว")
+
+
+@router.post("/users/{user_id}/signature/delete")
+def users_delete_signature(user_id: int, db: Session = Depends(get_db)):
+    user = db.get(User, user_id)
+    if user:
+        user.signature = None
+        user.signature_mime = None
+        db.commit()
+    return flash(_USERS_FLASH_URL, "ลบลายเซ็นแล้ว")
+
+
+@router.get("/users/{user_id}/signature-image")
+def users_signature_image(user_id: int, db: Session = Depends(get_db)):
+    user = db.get(User, user_id)
+    if not user or not user.signature:
+        return Response(status_code=404)
+    return Response(content=user.signature, media_type=user.signature_mime or "image/png")
+
+
+@router.post("/settings/verifier-signature")
+def settings_verifier_signature(request: Request, db: Session = Depends(get_db),
+                                user_id: str = Form("")):
+    """Which supervisor's signature prints as 'ผู้ตรวจสอบ' on every F-IT-01
+    -- an org-wide default (see runtime_config.KEY_VERIFIER_SIGNATURE_USER_ID),
+    not a per-ticket picker, since Ticket.verified_by stays a free-typed name."""
+    require_supervisor(request, db)
+    uid = user_id.strip()
+    if uid:
+        target = db.get(User, int(uid))
+        if not target or target.role != UserRole.SUPERVISOR:
+            return flash(_USERS_FLASH_URL, "เลือกได้เฉพาะผู้ใช้ที่เป็นหัวหน้า", "danger")
+    runtime_config.set_value(db, runtime_config.KEY_VERIFIER_SIGNATURE_USER_ID, uid)
+    db.commit()
+    return flash(_USERS_FLASH_URL, "บันทึกลายเซ็นผู้ตรวจสอบแล้ว")
 
 
 @router.post("/users/{user_id}/delete")
@@ -1854,10 +1930,12 @@ def ticket_print(ticket_id: int, request: Request, db: Session = Depends(get_db)
     ticket = db.get(Ticket, ticket_id)
     if not ticket:
         return RedirectResponse("/tickets?msg=ไม่พบใบงาน&kind=danger", status_code=303)
+    verifier_id = runtime_config.verifier_signature_user_id(db)
+    verifier = db.get(User, verifier_id) if verifier_id else None
     return templates.TemplateResponse(
         "ticket_print.html",
         ctx(request, db, ticket=ticket, form_effective_date="6 มกราคม 2564",
-            TICKET_RESULT_LABELS=TicketResult.LABELS),
+            TICKET_RESULT_LABELS=TicketResult.LABELS, verifier=verifier),
     )
 
 
@@ -1866,6 +1944,10 @@ def ticket_assign(
     ticket_id: int, request: Request, db: Session = Depends(get_db),
     staff_id: int = Form(...),
 ):
+    # Manually picking who handles a ticket is a หัวหน้า-only action (unlike
+    # /claim, which any admin can use to self-pull from the pool) -- see
+    # CLAUDE.md "Manual ticket assignment (หัวหน้า only)".
+    require_supervisor(request, db)
     ticket = db.get(Ticket, ticket_id)
     target = db.get(User, staff_id)
     if not ticket or not target:
@@ -2324,58 +2406,87 @@ _AI_FLASH = "/settings?tab=ai"
 
 
 @router.post("/settings/ai/save")
-def settings_ai_save(
-    request: Request,
-    db: Session = Depends(get_db),
-    ai_enabled: str = Form(""),
-    ai_provider: str = Form(""),
-    gemini_key: str = Form(""),
-    gemini_embed_model: str = Form(""),
-    gemini_chat_model: str = Form(""),
-    openai_key: str = Form(""),
-    openai_embed_model: str = Form(""),
-    openai_chat_model: str = Form(""),
-):
+async def settings_ai_save(request: Request, db: Session = Depends(get_db)):
+    """Backs 3 independent forms on the AI Mode tab (the enable strip, the
+    Gemini card, the OpenAI card) that all POST here separately — each
+    submits only its own fields, so this reads the raw form dict and only
+    touches a runtime_config key when its field was actually present,
+    rather than typed Form(...) params (which default to "" for a field
+    that simply isn't part of THIS particular submission, and would
+    silently blank out the other card's stored settings).
+
+    The provider-active checkboxes (`gemini_active`/`openai_active`) are
+    always outside their card's `fieldset disabled`, each paired with a
+    same-named hidden fallback input so an unchecked toggle still submits
+    (checkbox-before-hidden ordering — first value wins) instead of being
+    silently absent like a bare checkbox would be.
+    """
     require_supervisor(request, db)
+    form = await request.form()
     cur = runtime_config.ai_config(db)
 
-    new_gemini_key = _sensitive(gemini_key.strip(), bool(cur["gemini"]["key"]))
-    if new_gemini_key is not None:
-        runtime_config.set_value(db, runtime_config.KEY_AI_GEMINI_KEY, new_gemini_key)
-    runtime_config.set_value(db, runtime_config.KEY_AI_GEMINI_EMBED_MODEL, gemini_embed_model.strip())
-    runtime_config.set_value(db, runtime_config.KEY_AI_GEMINI_CHAT_MODEL, gemini_chat_model.strip())
+    if "gemini_key" in form:
+        new_key = _sensitive(form.get("gemini_key", "").strip(), bool(cur["gemini"]["key"]))
+        if new_key is not None:
+            runtime_config.set_value(db, runtime_config.KEY_AI_GEMINI_KEY, new_key)
+    if "gemini_embed_model" in form:
+        runtime_config.set_value(db, runtime_config.KEY_AI_GEMINI_EMBED_MODEL,
+                                 form.get("gemini_embed_model", "").strip())
+    if "gemini_chat_model" in form:
+        runtime_config.set_value(db, runtime_config.KEY_AI_GEMINI_CHAT_MODEL,
+                                 form.get("gemini_chat_model", "").strip())
 
-    new_openai_key = _sensitive(openai_key.strip(), bool(cur["openai"]["key"]))
-    if new_openai_key is not None:
-        runtime_config.set_value(db, runtime_config.KEY_AI_OPENAI_KEY, new_openai_key)
-    runtime_config.set_value(db, runtime_config.KEY_AI_OPENAI_EMBED_MODEL, openai_embed_model.strip())
-    runtime_config.set_value(db, runtime_config.KEY_AI_OPENAI_CHAT_MODEL, openai_chat_model.strip())
+    if "openai_key" in form:
+        new_key = _sensitive(form.get("openai_key", "").strip(), bool(cur["openai"]["key"]))
+        if new_key is not None:
+            runtime_config.set_value(db, runtime_config.KEY_AI_OPENAI_KEY, new_key)
+    if "openai_embed_model" in form:
+        runtime_config.set_value(db, runtime_config.KEY_AI_OPENAI_EMBED_MODEL,
+                                 form.get("openai_embed_model", "").strip())
+    if "openai_chat_model" in form:
+        runtime_config.set_value(db, runtime_config.KEY_AI_OPENAI_CHAT_MODEL,
+                                 form.get("openai_chat_model", "").strip())
 
-    provider = ai_provider if ai_provider in ("gemini", "openai") else ""
-    runtime_config.set_value(db, runtime_config.KEY_AI_PROVIDER, provider)
+    # Active provider: a toggle turning ON always wins outright (the other
+    # provider is implicitly no longer active, since ai_provider is a
+    # single value) -- a toggle turning OFF only clears ai_provider if it
+    # was the one currently active, so submitting the other card's form
+    # (which never includes this field at all) can't accidentally clear it.
+    if "gemini_active" in form:
+        if form.get("gemini_active") == "1":
+            runtime_config.set_value(db, runtime_config.KEY_AI_PROVIDER, "gemini")
+        elif cur["provider"] == "gemini":
+            runtime_config.set_value(db, runtime_config.KEY_AI_PROVIDER, "")
+    if "openai_active" in form:
+        if form.get("openai_active") == "1":
+            runtime_config.set_value(db, runtime_config.KEY_AI_PROVIDER, "openai")
+        elif cur["provider"] == "openai":
+            runtime_config.set_value(db, runtime_config.KEY_AI_PROVIDER, "")
     db.commit()
 
     # Enable is only ever allowed to stick if the active provider is
     # actually usable — a free-text model-id field has no other safety
     # net, so this check is what stops "enabled" from silently meaning
     # "half-configured" the moment someone opens ticket_new.html.
-    enabled_requested = ai_enabled == "1"
-    if enabled_requested:
-        refreshed = runtime_config.ai_config(db)
-        provider_cfg = refreshed.get(provider) if provider else None
-        ready = bool(provider_cfg and provider_cfg["key"]
-                     and provider_cfg["embed_model"] and provider_cfg["chat_model"])
-        if not ready:
-            runtime_config.set_value(db, runtime_config.KEY_AI_ENABLED, "false")
-            db.commit()
-            return flash(
-                _AI_FLASH,
-                "บันทึกค่าตั้งต้นแล้ว แต่เปิดใช้งาน AI Mode ไม่ได้ — "
-                "ต้องกรอก API key และชื่อโมเดลทั้งสองช่องของผู้ให้บริการที่เลือกให้ครบก่อน",
-                "warning",
-            )
-    runtime_config.set_value(db, runtime_config.KEY_AI_ENABLED, "true" if enabled_requested else "false")
-    db.commit()
+    if "ai_enabled" in form:
+        enabled_requested = form.get("ai_enabled") == "1"
+        if enabled_requested:
+            refreshed = runtime_config.ai_config(db)
+            provider = refreshed["provider"]
+            provider_cfg = refreshed.get(provider) if provider else None
+            ready = bool(provider_cfg and provider_cfg["key"]
+                         and provider_cfg["embed_model"] and provider_cfg["chat_model"])
+            if not ready:
+                runtime_config.set_value(db, runtime_config.KEY_AI_ENABLED, "false")
+                db.commit()
+                return flash(
+                    _AI_FLASH,
+                    "บันทึกค่าตั้งต้นแล้ว แต่เปิดใช้งาน AI Mode ไม่ได้ — "
+                    "ต้องเลือกผู้ให้บริการ 1 ตัว และกรอก API key + ชื่อโมเดลทั้งสองช่องให้ครบก่อน",
+                    "warning",
+                )
+        runtime_config.set_value(db, runtime_config.KEY_AI_ENABLED, "true" if enabled_requested else "false")
+        db.commit()
     return flash(_AI_FLASH, "บันทึกการตั้งค่า AI Mode แล้ว", "success")
 
 
@@ -3560,6 +3671,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH,
         active_tab=active_tab,
         current_user_id=request.session.get("user_id"),
+        verifier_signature_user_id=runtime_config.verifier_signature_user_id(db),
         **purge_ctx,
         **ai_ctx,
     )
