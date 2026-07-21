@@ -121,7 +121,7 @@
         <table class="table align-middle mb-0">
           <thead>
             <tr>
-              <th>ชื่อผู้ใช้ / ชื่อจริง</th>
+              <th>User ID</th>
               <th class="d-none d-md-table-cell">บทบาท</th>
               <th class="text-center">สถานะ</th>
               <th class="text-end" style="min-width: 160px">จัดการ</th>
@@ -184,109 +184,125 @@
                   </div>
                   <div class="modal-body">
 
-                    <h3 class="h6">ข้อมูลพื้นฐาน</h3>
-                    <div class="row g-2 mb-3">
-                      <div class="col-md-7">
-                        <form method="post" action="/users/{{ u.id }}/name" class="d-flex gap-2">
-                          <input class="form-control" name="full_name" value="{{ u.full_name or '' }}" placeholder="ชื่อจริง">
-                          <button class="btn btn-outline-secondary" title="บันทึกชื่อจริง"><i class="bi bi-check2"></i></button>
-                        </form>
+                    <div class="border rounded p-3 mb-3">
+                      <h3 class="h6 mb-3">ข้อมูลพื้นฐาน</h3>
+                      <div class="row g-3">
+                        <div class="col-md-7">
+                          <label class="form-label" for="fullname-{{ u.id }}">ชื่อจริง</label>
+                          <form method="post" action="/users/{{ u.id }}/name" class="d-flex gap-2">
+                            <input class="form-control" id="fullname-{{ u.id }}" name="full_name" value="{{ u.full_name or '' }}">
+                            <button class="btn btn-outline-secondary text-nowrap"><i class="bi bi-check2"></i> บันทึก</button>
+                          </form>
+                        </div>
+                        <div class="col-md-5">
+                          <label class="form-label" for="role-{{ u.id }}">บทบาท</label>
+                          <form method="post" action="/users/{{ u.id }}/role">
+                            <select class="form-select" id="role-{{ u.id }}" name="role" onchange="this.form.submit()">
+                              {% for r in ROLES %}
+                              <option value="{{ r }}" {% if u.role==r %}selected{% endif %}>
+                                {% if r=='supervisor' %}หัวหน้า{% else %}แอดมิน{% endif %}
+                              </option>
+                              {% endfor %}
+                            </select>
+                          </form>
+                        </div>
                       </div>
-                      <div class="col-md-5">
-                        <form method="post" action="/users/{{ u.id }}/role">
-                          <select class="form-select" name="role" onchange="this.form.submit()">
-                            {% for r in ROLES %}
-                            <option value="{{ r }}" {% if u.role==r %}selected{% endif %}>
-                              {% if r=='supervisor' %}หัวหน้า{% else %}แอดมิน{% endif %}
-                            </option>
-                            {% endfor %}
-                          </select>
+                    </div>
+
+                    <div class="border rounded p-3 mb-3">
+                      <h3 class="h6 mb-3">Telegram</h3>
+                      <label class="form-label" for="tg-{{ u.id }}">Telegram ID</label>
+                      <form method="post" action="/users/{{ u.id }}/telegram">
+                        <div class="d-flex gap-2">
+                          <input class="form-control {% if edit_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"
+                                 id="tg-{{ u.id }}" name="telegram_chat_id"
+                                 value="{{ form_values.telegram_chat_id if (edit_open and form_values) else (u.telegram_chat_id or '') }}"
+                                 placeholder="ตัวเลข Telegram ID">
+                          <button class="btn btn-outline-secondary text-nowrap"><i class="bi bi-check2"></i> บันทึก</button>
+                        </div>
+                        {% if edit_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.telegram_chat_id }}</div>{% endif %}
+                      </form>
+                    </div>
+
+                    <div class="border rounded p-3 mb-3">
+                      <h3 class="h6 mb-3">สถานะการใช้งาน</h3>
+                      <div class="d-flex flex-wrap gap-4">
+                        <form method="post" action="/users/{{ u.id }}/toggle-active" class="d-flex align-items-center gap-2">
+                          <button class="btn btn-sm {% if u.is_active %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
+                                  {% if u.id == current_user_id %}disabled{% endif %}>
+                            <i class="bi {{ 'bi-toggle-on' if u.is_active else 'bi-toggle-off' }}"></i>
+                          </button>
+                          <span class="small">ใช้งานบัญชี</span>
+                        </form>
+                        <form method="post" action="/users/{{ u.id }}/toggle-available" class="d-flex align-items-center gap-2">
+                          <button class="btn btn-sm {% if u.is_available %}btn-outline-success{% else %}btn-outline-secondary{% endif %}">
+                            <i class="bi {{ 'bi-toggle-on' if u.is_available else 'bi-toggle-off' }}"></i>
+                          </button>
+                          <span class="small">ว่างรับงาน (โหมดตามลำดับ)</span>
+                        </form>
+                        <form method="post" action="/users/{{ u.id }}/toggle-notify-telegram" class="d-flex align-items-center gap-2">
+                          <button class="btn btn-sm {% if u.notify_telegram %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
+                                  {% if not u.telegram_chat_id %}disabled{% endif %}
+                                  title="{% if not u.telegram_chat_id %}ผูก Telegram ID ก่อนจึงจะรับแจ้งเตือนได้{% endif %}">
+                            <i class="bi {{ 'bi-toggle-on' if u.notify_telegram else 'bi-toggle-off' }}"></i>
+                          </button>
+                          <span class="small">รับแจ้งเตือน Telegram</span>
                         </form>
                       </div>
                     </div>
 
-                    <h3 class="h6">Telegram</h3>
-                    <form method="post" action="/users/{{ u.id }}/telegram" class="mb-3">
-                      <div class="d-flex gap-2">
-                        <input class="form-control {% if edit_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"
-                               name="telegram_chat_id"
-                               value="{{ form_values.telegram_chat_id if (edit_open and form_values) else (u.telegram_chat_id or '') }}"
-                               placeholder="ตัวเลข Telegram ID">
-                        <button class="btn btn-outline-secondary"><i class="bi bi-check2"></i></button>
+                    <div class="border rounded p-3 mb-3">
+                      <h3 class="h6 mb-3">ลายเซ็นสำหรับใบพิมพ์</h3>
+                      <div class="d-flex align-items-center gap-3 mb-2 flex-wrap">
+                        {% if u.signature %}
+                          <img src="/users/{{ u.id }}/signature-image" alt="ลายเซ็น"
+                               style="max-height:48px; border:1px solid #e2e8f0; border-radius:4px; padding:2px;">
+                          <form method="post" action="/users/{{ u.id }}/signature/delete" class="d-inline">
+                            <button class="btn btn-sm btn-outline-danger">ลบลายเซ็น</button>
+                          </form>
+                        {% else %}
+                          <span class="small text-muted">ยังไม่มีลายเซ็น</span>
+                        {% endif %}
                       </div>
-                      {% if edit_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.telegram_chat_id }}</div>{% endif %}
-                    </form>
-
-                    <h3 class="h6">สถานะการใช้งาน</h3>
-                    <div class="d-flex flex-wrap gap-4 mb-3">
-                      <form method="post" action="/users/{{ u.id }}/toggle-active" class="d-flex align-items-center gap-2">
-                        <button class="btn btn-sm {% if u.is_active %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
-                                {% if u.id == current_user_id %}disabled{% endif %}>
-                          <i class="bi {{ 'bi-toggle-on' if u.is_active else 'bi-toggle-off' }}"></i>
-                        </button>
-                        <span class="small">ใช้งานบัญชี</span>
-                      </form>
-                      <form method="post" action="/users/{{ u.id }}/toggle-available" class="d-flex align-items-center gap-2">
-                        <button class="btn btn-sm {% if u.is_available %}btn-outline-success{% else %}btn-outline-secondary{% endif %}">
-                          <i class="bi {{ 'bi-toggle-on' if u.is_available else 'bi-toggle-off' }}"></i>
-                        </button>
-                        <span class="small">ว่างรับงาน (โหมดตามลำดับ)</span>
-                      </form>
-                      <form method="post" action="/users/{{ u.id }}/toggle-notify-telegram" class="d-flex align-items-center gap-2">
-                        <button class="btn btn-sm {% if u.notify_telegram %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
-                                {% if not u.telegram_chat_id %}disabled{% endif %}
-                                title="{% if not u.telegram_chat_id %}ผูก Telegram ID ก่อนจึงจะรับแจ้งเตือนได้{% endif %}">
-                          <i class="bi {{ 'bi-toggle-on' if u.notify_telegram else 'bi-toggle-off' }}"></i>
-                        </button>
-                        <span class="small">รับแจ้งเตือน Telegram</span>
-                      </form>
-                    </div>
-
-                    <h3 class="h6">ลายเซ็นสำหรับใบพิมพ์</h3>
-                    <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
-                      {% if u.signature %}
-                        <img src="/users/{{ u.id }}/signature-image" alt="ลายเซ็น"
-                             style="max-height:48px; border:1px solid #e2e8f0; border-radius:4px; padding:2px;">
-                        <form method="post" action="/users/{{ u.id }}/signature/delete" class="d-inline">
-                          <button class="btn btn-sm btn-outline-danger">ลบลายเซ็น</button>
-                        </form>
-                      {% else %}
-                        <span class="small text-muted">ยังไม่มีลายเซ็น</span>
-                      {% endif %}
                       <form method="post" action="/users/{{ u.id }}/signature" enctype="multipart/form-data" class="d-flex gap-2">
                         <input class="form-control form-control-sm" type="file" name="file"
                                accept="image/png,image/jpeg" style="max-width:220px">
-                        <button class="btn btn-sm btn-outline-secondary">อัปโหลด</button>
+                        <button class="btn btn-sm btn-outline-secondary text-nowrap">อัปโหลด</button>
+                      </form>
+                      <div class="small text-muted mt-2">ไฟล์ .png หรือ .jpg เท่านั้น ขนาดไม่เกิน 300KB</div>
+                    </div>
+
+                    <div class="border rounded p-3 mb-3">
+                      <h3 class="h6 mb-3">รหัสผ่าน</h3>
+                      <label class="form-label" for="pw-{{ u.id }}">รหัสผ่านชั่วคราว</label>
+                      <form method="post" action="/users/{{ u.id }}/reset-password">
+                        <div class="d-flex gap-2">
+                          <input class="form-control {% if edit_open and 'new_password' in form_errors %}is-invalid{% endif %}"
+                                 id="pw-{{ u.id }}" type="text" name="new_password"
+                                 placeholder="บังคับเปลี่ยนตอน login ครั้งถัดไป"
+                                 minlength="{{ MIN_PASSWORD_LENGTH }}">
+                          <button class="btn btn-outline-warning text-nowrap" type="submit">รีเซ็ต</button>
+                        </div>
+                        {% if edit_open and 'new_password' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.new_password }}</div>{% endif %}
                       </form>
                     </div>
-                    <div class="small text-muted mb-3">ไฟล์ .png หรือ .jpg เท่านั้น ขนาดไม่เกิน 300KB</div>
-
-                    <h3 class="h6">รหัสผ่าน</h3>
-                    <form method="post" action="/users/{{ u.id }}/reset-password" class="mb-3">
-                      <div class="d-flex gap-2">
-                        <input class="form-control {% if edit_open and 'new_password' in form_errors %}is-invalid{% endif %}"
-                               type="text" name="new_password"
-                               placeholder="รหัสผ่านชั่วคราว (บังคับเปลี่ยนตอน login ครั้งถัดไป)"
-                               minlength="{{ MIN_PASSWORD_LENGTH }}">
-                        <button class="btn btn-outline-warning" type="submit">รีเซ็ต</button>
-                      </div>
-                      {% if edit_open and 'new_password' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.new_password }}</div>{% endif %}
-                    </form>
 
                     {% if u.is_locked or u.totp_enabled %}
-                    <h3 class="h6 text-danger">อื่น ๆ</h3>
-                    <div class="d-flex flex-wrap gap-2">
-                      {% if u.is_locked %}
-                      <form method="post" action="/users/{{ u.id }}/unlock" class="d-inline">
-                        <button class="btn btn-sm btn-outline-success"><i class="bi bi-unlock"></i> ปลดล็อกบัญชี</button>
-                      </form>
-                      {% endif %}
-                      {% if u.totp_enabled %}
-                      <form method="post" action="/users/{{ u.id }}/disable-totp" class="d-inline"
-                            onsubmit="return confirm('ปิด 2FA ของ {{ u.username }}?');">
-                        <button class="btn btn-sm btn-outline-info"><i class="bi bi-shield-x"></i> ปิด 2FA</button>
-                      </form>
-                      {% endif %}
+                    <div class="border border-danger-subtle rounded p-3 mb-3">
+                      <h3 class="h6 mb-3 text-danger">อื่น ๆ</h3>
+                      <div class="d-flex flex-wrap gap-2">
+                        {% if u.is_locked %}
+                        <form method="post" action="/users/{{ u.id }}/unlock" class="d-inline">
+                          <button class="btn btn-sm btn-outline-success"><i class="bi bi-unlock"></i> ปลดล็อกบัญชี</button>
+                        </form>
+                        {% endif %}
+                        {% if u.totp_enabled %}
+                        <form method="post" action="/users/{{ u.id }}/disable-totp" class="d-inline"
+                              onsubmit="return confirm('ปิด 2FA ของ {{ u.username }}?');">
+                          <button class="btn btn-sm btn-outline-info"><i class="bi bi-shield-x"></i> ปิด 2FA</button>
+                        </form>
+                        {% endif %}
+                      </div>
                     </div>
                     {% endif %}
 
@@ -617,6 +633,10 @@
             <input class="form-control" id="tg-token" name="token" type="password"
                    autocomplete="off"
                    placeholder="{% if system.telegram_token_set %}••••••••• (เว้นว่าง = ไม่เปลี่ยน){% else %}ใส่ token จาก @BotFather{% endif %}">
+            <label class="form-label mt-3" for="tg-username">Bot username (ไม่ต้องมี @)</label>
+            <input class="form-control" id="tg-username" name="bot_username"
+                   value="{{ system.telegram_bot_username or '' }}" placeholder="เช่น ITAssetBot">
+            <small class="form-help">ใช้สร้างลิงก์ QR สำหรับหน้า "Smart Login" ของพนักงาน</small>
           </fieldset>
           <div class="edit-actions mt-3 d-none">
             <button class="btn btn-primary">
@@ -1366,7 +1386,7 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">
-        <div class="mb-3"><label class="form-label">ชื่อผู้ใช้ *</label>
+        <div class="mb-3"><label class="form-label">User ID *</label>
           <input class="form-control {% if new_user_open and 'username' in form_errors %}is-invalid{% endif %}"
                  name="username" required pattern="[A-Za-z0-9._-]+"
                  value="{{ form_values.username if (new_user_open and form_values) else '' }}">
@@ -1387,11 +1407,36 @@
                  value="{{ form_values.telegram_chat_id if (new_user_open and form_values) else '' }}">
           {% if new_user_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback">{{ form_errors.telegram_chat_id }}</div>{% endif %}
         </div>
-        <div class="mb-3"><label class="form-label">รหัสผ่านชั่วคราว (≥ {{ MIN_PASSWORD_LENGTH }} ตัว)</label>
-          <input class="form-control {% if new_user_open and 'password' in form_errors %}is-invalid{% endif %}"
-                 type="text" name="password" minlength="{{ MIN_PASSWORD_LENGTH }}" required>
-          {% if new_user_open and 'password' in form_errors %}<div class="invalid-feedback">{{ form_errors.password }}</div>{% endif %}
-          <small class="text-muted">ผู้ใช้จะถูกบังคับให้เปลี่ยนตอนเข้าใช้งานครั้งแรก</small></div>
+        <div class="mb-3">
+          <label class="form-label" for="new-user-password">รหัสผ่าน (≥ {{ MIN_PASSWORD_LENGTH }} ตัว)</label>
+          <div class="input-group">
+            <input class="form-control {% if new_user_open and 'password' in form_errors %}is-invalid{% endif %}"
+                   id="new-user-password" type="password" name="password"
+                   minlength="{{ MIN_PASSWORD_LENGTH }}" required>
+            <button class="btn btn-outline-secondary" type="button"
+                    data-toggle-password="new-user-password" aria-label="แสดง/ซ่อนรหัสผ่าน">
+              <i class="bi bi-eye"></i>
+            </button>
+          </div>
+          {% if new_user_open and 'password' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.password }}</div>{% endif %}
+        </div>
+        <div class="mb-3">
+          <label class="form-label" for="new-user-password-confirm">ยืนยันรหัสผ่าน</label>
+          <div class="input-group">
+            <input class="form-control {% if new_user_open and 'confirm_password' in form_errors %}is-invalid{% endif %}"
+                   id="new-user-password-confirm" type="password" name="confirm_password"
+                   minlength="{{ MIN_PASSWORD_LENGTH }}" required>
+            <button class="btn btn-outline-secondary" type="button"
+                    data-toggle-password="new-user-password-confirm" aria-label="แสดง/ซ่อนรหัสผ่าน">
+              <i class="bi bi-eye"></i>
+            </button>
+          </div>
+          {% if new_user_open and 'confirm_password' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.confirm_password }}</div>{% endif %}
+        </div>
+        <div class="form-check">
+          <input class="form-check-input" type="checkbox" id="new-user-force-change" name="force_change" value="1" checked>
+          <label class="form-check-label" for="new-user-force-change">บังคับให้เปลี่ยนรหัสผ่านตอนเข้าใช้งานครั้งแรก</label>
+        </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>

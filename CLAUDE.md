@@ -1448,6 +1448,100 @@ provider — `ai_{provider}_api_key`, `ai_{provider}_embedding_model_id`,
 "blank submit = keep existing" contract as the Telegram token / SMTP
 password.
 
+## Employee self-service login (QR)
+
+Lets a regular employee (no `User` account, no password) log in from
+`/login-qr` ("Smart Login") to reach **only** the ticket-creation page —
+no sidebar, no other route reachable. Deliberately does not extend to
+admins/supervisors: an admin's Telegram account being borrowed/compromised
+must never grant dashboard access on its own, so `User` accounts always
+still require password (+2FA if enabled) — this was a explicit tradeoff
+decision, not an oversight. See "Things to NOT do" for the exact rule.
+
+**Flow** (reuses the existing bot + `Employee.telegram_chat_id` link,
+no new auth mechanism):
+1. `GET /login-qr` generates a random single-use token (`LoginQrToken`,
+   same "store only the SHA-256 hash" precedent as `PasswordResetToken`),
+   renders it as a QR code (segno, same inline-SVG pattern as
+   `/totp-setup`) encoding a Telegram deep-link:
+   `t.me/<bot username>?start=<raw token>`.
+2. Employee scans with their phone → opens Telegram → sends
+   `/start <token>` to the bot automatically. Telegram appends the
+   deep-link payload as a second space-separated argument on the same
+   `/start` message — `_dispatch()` in `telegram_bot.py` branches on
+   `len(parts) > 1` to tell this apart from an ordinary `/start` first
+   contact.
+3. `handle_start_with_token()` resolves the *scanning device's* chat_id
+   against the pending token (`auth.confirm_login_qr_token()`) and
+   replies success/failure in Telegram — it never knows or cares who the
+   token belongs to, only that this specific chat_id confirmed it.
+4. Meanwhile the browser tab that generated the QR polls
+   `GET /login-qr/status?token=...` every ~2s. Once confirmed, that route:
+   - chat_id matches a `User` (admin/supervisor) → `{"status": "admin"}`,
+     **not logged in**, left unconsumed (expires naturally) — the
+     frontend just tells them to use the normal password form.
+   - chat_id matches an `Employee` → consumes the token, sets
+     `session["employee_session"] = True` + `employee_id` +
+     `employee_name`, returns a redirect to `/tickets/new`.
+   - matches neither → `{"status": "unregistered"}`.
+5. `AuthGuardMiddleware` (`main.py`) checks `employee_session` **before**
+   the normal `session["user"]` check (an employee session never sets
+   `user`) and allow-lists exactly `/tickets/new` + `/logout` — anything
+   else redirects back to `/tickets/new`. Same idle-timeout policy as a
+   real session, just redirecting to `/login-qr` instead of `/login`.
+6. `base.html` renders a third, minimal layout for `employee_session`
+   (top strip with the employee's name + logout, no sidebar) instead of
+   either the full authenticated layout or the guest block — it reuses
+   ticket_new.html's own `content` block verbatim via `{{ self.content() }}`
+   rather than duplicating a template.
+7. `ticket_new_form()`/`ticket_new_submit()`: reporter identity is
+   **always re-derived from the session's `Employee` row**, never trusted
+   from the submitted form — the visible "ผู้แจ้ง" input is `disabled`
+   (display only) and the actual hidden `reporter_name`/
+   `reporter_employee_id` fields get overwritten server-side from
+   `session["employee_id"]` regardless of what a tampered request sends.
+   This is the actual security boundary, not the `disabled` HTML attribute
+   (which a modified request can trivially ignore). The employee's own
+   assets are rendered straight into the "อุปกรณ์ที่มีปัญหา" `<select>` at
+   render time (no "pick a reporter first" step exists in this flow to
+   trigger the normal `/api/employees/{id}/assets` fetch) — same label
+   format as that endpoint, kept in sync by hand since there's no shared
+   helper. Free-text "อื่น ๆ (ระบุเอง)" device entry still works, same as
+   the admin form. On submit, always redirects back to a blank
+   `/tickets/new` with a success flash — never to `/tickets/{id}` (an
+   admin-facing page outside the allow-list).
+8. AI Mode's similar-cases panel never renders for an employee session —
+   it's an admin/supervisor triage aid and would otherwise leak other
+   people's ticket history to a random employee.
+
+**Config**: `runtime_config.KEY_TELEGRAM_BOT_USERNAME` (Settings → ระบบ,
+next to the bot token) — the bot's own `@username`, needed to build the
+deep-link. Not derivable from the token without an extra live
+`getMe` API call, so it's a plain admin-entered field.
+
+DB migration (run once on each environment):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+CREATE TABLE IF NOT EXISTS login_qr_tokens (
+  id SERIAL PRIMARY KEY,
+  token_hash VARCHAR(64) NOT NULL UNIQUE,
+  expires_at TIMESTAMP NOT NULL,
+  confirmed_at TIMESTAMP,
+  confirmed_chat_id VARCHAR(50),
+  consumed_at TIMESTAMP,
+  created_at TIMESTAMP DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_login_qr_tokens_token_hash ON login_qr_tokens (token_hash);
+CREATE INDEX IF NOT EXISTS ix_login_qr_tokens_expires_at ON login_qr_tokens (expires_at);
+"
+```
+(`Base.metadata.create_all()` will actually create this table
+automatically on next app boot since it's a plain table with no
+Postgres-specific type — this block is only useful if you want it to
+exist before that, e.g. to run the app briefly to confirm the route
+works. Unlike the AI Mode `ticket_knowledge.embedding` column, there is
+no `create_all()` ordering hazard here.)
+
 ## Staff accounts: signatures + manual assignment
 
 ### Signature images (F-IT-01 print)
@@ -2048,6 +2142,25 @@ development is unaffected either way.
 - Don't let a non-supervisor use `/tickets/{id}/assign` (the "มอบหมาย"
   picker) — it's supervisor-only now, unlike `/claim` which stays open to
   any admin. See "Manual ticket assignment (หัวหน้า only)".
+- Don't let a QR "Smart Login" scan (`/login-qr`) log in a `User`
+  (admin/supervisor) account — see "Employee self-service login (QR)".
+  Only `Employee` chat_ids get a session this way; a matched `User`
+  chat_id gets `{"status": "admin"}` and must still use password (+2FA).
+  This was an explicit security tradeoff, not something to "simplify" by
+  logging admins in the same lightweight way.
+- Don't trust the submitted `reporter_name`/`reporter_employee_id`/
+  `department`/`branch` fields in `ticket_new_submit()` when
+  `session["employee_session"]` is set — always re-derive them from the
+  session's `Employee` row instead. The visible reporter `<input>` being
+  `disabled` client-side is cosmetic only; the server-side overwrite is
+  the actual security boundary that stops one employee from filing a
+  ticket under someone else's name.
+- Don't add `/login-qr` / `/login-qr/status` / `/tickets/new` to
+  `AuthGuardMiddleware.SUPERVISOR_PREFIXES` or otherwise gate them on
+  `session["user"]` — an employee session never sets `user`, only
+  `employee_session`/`employee_id`/`employee_name`, and checking for
+  `user` there would lock every employee out of the page they're
+  supposed to reach.
 
 ## Useful one-liners
 

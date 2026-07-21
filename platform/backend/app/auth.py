@@ -33,7 +33,7 @@ from fastapi import Header, HTTPException
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .models import AuthAttempt, PasswordResetToken, User
+from .models import AuthAttempt, LoginQrToken, PasswordResetToken, User
 
 settings = get_settings()
 
@@ -313,6 +313,49 @@ def consume_password_reset_token(db: Session, raw: str) -> User | None:
         return None
     row.used_at = datetime.utcnow()
     return row.user
+
+
+# === QR "Smart Login" tokens (employee self-service, see CLAUDE.md) ======
+# 3 minutes -- short enough that a photographed/screen-shared QR is
+# useless by the time anyone else could act on it. Not admin-configurable;
+# this is a security parameter, not a preference.
+LOGIN_QR_TOKEN_MINUTES = 3
+
+
+def create_login_qr_token(db: Session) -> str:
+    """Issue a fresh single-use token. Returns the raw token string — the
+    caller encodes it into the Telegram deep-link QR, never persists it."""
+    raw = secrets.token_urlsafe(32)
+    expires = datetime.utcnow() + timedelta(minutes=LOGIN_QR_TOKEN_MINUTES)
+    db.add(LoginQrToken(token_hash=_hash_token(raw), expires_at=expires))
+    return raw
+
+
+def confirm_login_qr_token(db: Session, raw: str, chat_id: str) -> bool:
+    """Called from the bot's `/start <token>` handler once it knows the
+    scanning device's chat_id. Returns False (silently — no reason to leak
+    *why* to whoever is messaging the bot) for an unknown/expired/already-
+    confirmed token. Caller commits."""
+    if not raw:
+        return False
+    row = (db.query(LoginQrToken)
+           .filter(LoginQrToken.token_hash == _hash_token(raw))
+           .first())
+    if not row or row.confirmed_at or row.expires_at <= datetime.utcnow():
+        return False
+    row.confirmed_at = datetime.utcnow()
+    row.confirmed_chat_id = chat_id
+    return True
+
+
+def resolve_login_qr_token(db: Session, raw: str) -> LoginQrToken | None:
+    """Read-only lookup for the browser's polling endpoint -- does not
+    consume the token; the caller decides what to do with the result."""
+    if not raw:
+        return None
+    return (db.query(LoginQrToken)
+            .filter(LoginQrToken.token_hash == _hash_token(raw))
+            .first())
 
 
 # === /exec + /api token auth (still used by legacy collector) =============

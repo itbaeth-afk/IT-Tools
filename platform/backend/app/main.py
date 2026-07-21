@@ -292,6 +292,7 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
     PUBLIC_PATHS = {
         "/login", "/logout", "/forgot-password", "/reset-password",
         "/totp-challenge", "/robots.txt", "/favicon.ico",
+        "/login-qr", "/login-qr/status",
     }
     # Anything under these URL prefixes requires role=supervisor. Admins
     # who try to hit these get the 403 branded error page. The Settings
@@ -307,6 +308,27 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
             path in self.PUBLIC_PATHS
             or any(path.startswith(p) for p in self.PUBLIC_PREFIXES)
         ):
+            return await call_next(request)
+
+        # Employee self-service session (see auth.py's LoginQrToken /
+        # web.py's /login-qr) -- granted without ever touching a real User
+        # row, so it must never fall into the User-session checks below.
+        # Allow-list, not block-list: only the ticket-creation page and
+        # logout, everything else bounces back there.
+        if request.session.get("employee_session"):
+            if path not in ("/tickets/new", "/logout"):
+                return RedirectResponse(url="/tickets/new", status_code=303)
+            last_iso = request.session.get("last_activity")
+            now = datetime.utcnow()
+            if last_iso:
+                try:
+                    last = datetime.fromisoformat(last_iso)
+                except ValueError:
+                    last = None
+                if last and (now - last) > timedelta(minutes=settings.session_idle_minutes):
+                    request.session.clear()
+                    return RedirectResponse(url="/login-qr", status_code=303)
+            request.session["last_activity"] = now.isoformat()
             return await call_next(request)
 
         # Half-logged-in: passed password, owes TOTP. Anything other than

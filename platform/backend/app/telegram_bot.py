@@ -28,6 +28,7 @@ from sqlalchemy import func
 
 from . import assignment as asn
 from .assignment import web_notify
+from .auth import confirm_login_qr_token
 from .database import SessionLocal
 from .models import (
     Asset,
@@ -246,6 +247,23 @@ def handle_start(token, chat_id):
         "  (แอดมินจะดำเนินการให้)\n\n"
         "หลังผูกแล้ว พิมพ์ /start อีกครั้งเพื่อยืนยัน"
     ))
+
+
+def handle_start_with_token(token, chat_id, qr_token):
+    """Deep-link payload from the web "Smart Login" QR page
+    (t.me/<bot>?start=<qr_token>) -- Telegram appends the payload as a
+    plain argument to /start. Confirms the *scanning device's* chat_id
+    against the pending LoginQrToken row so the waiting browser tab can
+    pick it up via /login-qr/status polling. See CLAUDE.md "Employee
+    self-service login (QR)"."""
+    with SessionLocal() as db:
+        ok = confirm_login_qr_token(db, qr_token, chat_id)
+        db.commit()
+    if ok:
+        send(token, chat_id, "✅ ยืนยันตัวตนสำเร็จ — กลับไปที่หน้าเว็บที่เปิดไว้ได้เลย")
+    else:
+        send(token, chat_id,
+             "⚠️ ลิงก์นี้หมดอายุหรือถูกใช้ไปแล้ว กรุณากลับไปสแกน QR ใหม่จากหน้าเว็บ")
 
 
 def handle_register_email(token, chat_id, text):
@@ -1045,9 +1063,17 @@ def _dispatch(token, update):
         text = msg.get("text", "")
         if not text:
             return
-        cmd = text.split()[0].lower()
+        parts = text.split()
+        cmd = parts[0].lower()
         if cmd.startswith("/start"):
-            handle_start(token, chat_id)
+            # A deep-link payload (t.me/<bot>?start=<token>) arrives as a
+            # second space-separated argument on the same /start message --
+            # that's the "Smart Login" QR flow, not the normal first-contact
+            # greeting.
+            if len(parts) > 1:
+                handle_start_with_token(token, chat_id, parts[1])
+            else:
+                handle_start(token, chat_id)
         elif cmd.startswith("/help"):
             handle_help(token, chat_id)
         elif cmd.startswith("/status"):

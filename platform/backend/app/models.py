@@ -706,3 +706,27 @@ class PasswordResetToken(Base):
     created_at = Column(DateTime, server_default=func.now())
 
     user = relationship("User")
+
+
+class LoginQrToken(Base):
+    """Short-lived, single-use token for the "Smart Login" QR flow.
+
+    The QR code encodes a Telegram deep-link (t.me/<bot>?start=<raw
+    token>) rather than any identity directly -- scanning it opens
+    Telegram and sends `/start <token>` to our own bot, which resolves
+    the *scanning device's* chat_id and stamps it here. The browser tab
+    that generated the QR polls `/login-qr/status` and picks up the
+    result. Same "never store the raw value" precedent as
+    PasswordResetToken. Employee-only by design (see CLAUDE.md
+    "Employee self-service login (QR)") -- a chat_id that resolves to a
+    User (admin/supervisor) is deliberately NOT logged in this way, so
+    admin access always still requires password + 2FA.
+    """
+    __tablename__ = "login_qr_tokens"
+    id = Column(Integer, primary_key=True)
+    token_hash = Column(String(64), nullable=False, unique=True, index=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    confirmed_at = Column(DateTime)
+    confirmed_chat_id = Column(String(50))
+    consumed_at = Column(DateTime)
+    created_at = Column(DateTime, server_default=func.now())

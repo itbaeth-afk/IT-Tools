@@ -79,6 +79,26 @@
 <button type="button" id="scrollTopBtn" class="scroll-top-btn" aria-label="เลื่อนขึ้นบนสุด" title="เลื่อนขึ้นบนสุด">
   <i class="bi bi-arrow-up" aria-hidden="true"></i>
 </button>
+{% elif employee_session %}
+{# Employee self-service (QR "Smart Login") session -- deliberately no
+   sidebar/nav at all, since the AuthGuard allow-list only ever lets this
+   session reach /tickets/new anyway. A stripped-down top strip instead
+   of the full authenticated layout above. #}
+<nav class="mobile-topbar justify-content-between">
+  <span class="text-light"><i class="bi bi-person-circle"></i> {{ employee_name }}</span>
+  <a href="/logout" class="text-light text-decoration-none small"><i class="bi bi-box-arrow-right"></i> ออกจากระบบ</a>
+</nav>
+<main class="content">
+  {% set msg = request.query_params.get('msg') %}
+  {% set kind = request.query_params.get('kind', 'success') %}
+  {% if msg %}
+  <div class="alert alert-{{ kind }} alert-dismissible fade show" role="alert">
+    {{ msg }}
+    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+  </div>
+  {% endif %}
+  {{ self.content() }}
+</main>
 {% else %}
   {% block guest %}{% endblock %}
 {% endif %}

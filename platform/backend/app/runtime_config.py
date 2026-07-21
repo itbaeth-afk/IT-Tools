@@ -32,6 +32,7 @@ _env = get_settings()
 # Keys stored in the Setting table. Keep flat (no prefix) for forward-compat
 # with the existing assignment_mode / *_seeded entries.
 KEY_TELEGRAM_TOKEN = "telegram_bot_token"
+KEY_TELEGRAM_BOT_USERNAME = "telegram_bot_username"
 
 KEY_SMTP_HOST = "smtp_host"
 KEY_SMTP_PORT = "smtp_port"
@@ -102,6 +103,14 @@ def _as_int(s: str, default: int) -> int:
 # === typed getters: DB-first, env-fallback =================================
 def telegram_token(db: Session) -> str:
     return get_value(db, KEY_TELEGRAM_TOKEN) or _env.telegram_bot_token
+
+
+def telegram_bot_username(db: Session) -> str:
+    """@username of the bot (no leading @), needed to build the
+    t.me/<username>?start=<token> deep-link for the QR "Smart Login" page.
+    Free-text, set once in Settings -> ระบบ next to the bot token -- not
+    derivable from the token itself without an extra live API call."""
+    return get_value(db, KEY_TELEGRAM_BOT_USERNAME)
 
 
 def app_url(db: Session) -> str:

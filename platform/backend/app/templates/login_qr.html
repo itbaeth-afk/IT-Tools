@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block guest %}
+<div class="login-shell">
+  <div class="login-card">
+    <div class="brand"><i class="bi bi-qr-code-scan"></i> {{ app_name }}</div>
+    <div class="subtitle">Smart Login — สแกนเพื่อแจ้งซ่อม</div>
+
+    {% if not_configured %}
+      <div class="alert alert-warning py-2" role="alert">
+        ระบบยังไม่ได้ตั้งค่า Bot username — แจ้งแอดมินให้ตั้งค่าที่ Settings → ระบบ ก่อน
+      </div>
+      <a href="/login" class="btn btn-outline-secondary w-100">
+        <i class="bi bi-box-arrow-in-right"></i> เข้าสู่ระบบด้วยรหัสผ่านแทน
+      </a>
+    {% else %}
+      <div class="text-center my-3" id="qr-box">
+        {{ qr_svg | safe }}
+      </div>
+      <p class="text-center small text-muted mb-2">
+        เปิดกล้อง/สแกน QR ด้วยมือถือที่ลงทะเบียน Telegram ไว้กับระบบ
+      </p>
+      <div id="qr-status" class="text-center small" aria-live="polite"></div>
+
+      <div class="mt-3 text-center">
+        <a href="/login" class="text-decoration-none small">เข้าสู่ระบบด้วยรหัสผ่านแทน</a>
+      </div>
+    {% endif %}
+  </div>
+</div>
+
+{% if not not_configured %}
+<script>
+(function () {
+  const token = {{ token | tojson }};
+  const statusBox = document.getElementById('qr-status');
+  const qrBox = document.getElementById('qr-box');
+  let stopped = false;
+
+  function setStatus(text, cls) {
+    statusBox.innerHTML = `<span class="text-${cls}">${text}</span>`;
+  }
+
+  async function poll() {
+    if (stopped) return;
+    try {
+      const r = await fetch('/login-qr/status?token=' + encodeURIComponent(token));
+      const data = await r.json();
+      if (data.status === 'ok') {
+        stopped = true;
+        setStatus('ยืนยันตัวตนสำเร็จ กำลังเข้าสู่ระบบ…', 'success');
+        window.location.href = data.redirect || '/tickets/new';
+        return;
+      }
+      if (data.status === 'admin') {
+        stopped = true;
+        setStatus('บัญชีนี้เป็นแอดมิน/หัวหน้า — กรุณาเข้าสู่ระบบด้วยรหัสผ่านตามปกติ', 'warning');
+        qrBox.style.opacity = '0.3';
+        return;
+      }
+      if (data.status === 'unregistered') {
+        stopped = true;
+        setStatus('ยังไม่พบ Telegram นี้ในระบบ — ติดต่อ IT เพื่อลงทะเบียนก่อน', 'danger');
+        qrBox.style.opacity = '0.3';
+        return;
+      }
+      if (data.status === 'expired') {
+        stopped = true;
+        setStatus('QR หมดอายุแล้ว — รีเฟรชหน้านี้เพื่อขอ QR ใหม่', 'muted');
+        qrBox.style.opacity = '0.3';
+        return;
+      }
+      // "pending" -- keep waiting
+      setTimeout(poll, 2000);
+    } catch (_) {
+      setTimeout(poll, 2000);
+    }
+  }
+  poll();
+})();
+</script>
+{% endif %}
+{% endblock %}

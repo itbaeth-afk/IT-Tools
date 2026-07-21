@@ -27,9 +27,11 @@ from ..auth import (
     authenticate,
     authenticate_totp,
     consume_password_reset_token,
+    create_login_qr_token,
     create_password_reset_token,
     generate_totp_secret,
     hash_password,
+    resolve_login_qr_token,
     totp_provisioning_uri,
     validate_password_strength,
     verify_password,
@@ -94,6 +96,8 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
         "app_name": settings.app_name,
         "user": request.session.get("user"),
         "user_id": user_id,
+        "employee_session": bool(request.session.get("employee_session")),
+        "employee_name": request.session.get("employee_name"),
         "user_role": request.session.get("role"),
         "is_supervisor": request.session.get("role") == UserRole.SUPERVISOR,
         "now": datetime.now(),
@@ -295,6 +299,74 @@ def login_submit(
     return RedirectResponse("/", status_code=303)
 
 
+@router.get("/login-qr", response_class=HTMLResponse)
+def login_qr_form(request: Request, db: Session = Depends(get_db)):
+    """"Smart Login" -- lets an employee scan a QR with their phone to
+    reach the ticket-creation page without ever typing a username/
+    password. Deliberately employee-only (see CLAUDE.md "Employee
+    self-service login (QR)") -- an admin/supervisor account scanning
+    this same code is never logged in this way, only told to use the
+    normal password+2FA form instead."""
+    if request.session.get("user"):
+        return RedirectResponse("/", status_code=303)
+    if request.session.get("employee_session"):
+        return RedirectResponse("/tickets/new", status_code=303)
+    bot_username = runtime_config.telegram_bot_username(db)
+    if not bot_username:
+        return templates.TemplateResponse(
+            "login_qr.html",
+            ctx(request, not_configured=True),
+        )
+    raw_token = create_login_qr_token(db)
+    db.commit()
+    deep_link = f"https://t.me/{bot_username}?start={raw_token}"
+    import io
+    import segno
+    buf = io.BytesIO()
+    segno.make(deep_link, error="m").save(buf, kind="svg", scale=5, border=2, dark="#0f172a")
+    qr_svg = buf.getvalue().decode("utf-8")
+    return templates.TemplateResponse(
+        "login_qr.html",
+        ctx(request, not_configured=False, qr_svg=qr_svg, token=raw_token,
+            deep_link=deep_link),
+    )
+
+
+@router.get("/login-qr/status")
+def login_qr_status(request: Request, db: Session = Depends(get_db), token: str = ""):
+    """Polled every ~2s by login_qr.html while the QR is on screen. Never
+    raises/404s on a bad token -- an expired or already-used token just
+    reads as {"status": "expired"} so the frontend can offer a fresh QR."""
+    row = resolve_login_qr_token(db, token)
+    if not row or row.consumed_at:
+        return {"status": "expired"}
+    if row.expires_at <= datetime.utcnow():
+        return {"status": "expired"}
+    if not row.confirmed_at:
+        return {"status": "pending"}
+
+    chat_id = row.confirmed_chat_id
+    admin = db.query(User).filter(User.telegram_chat_id == chat_id, User.is_active == True).first()  # noqa: E712
+    if admin:
+        # Deliberately not logged in via this path -- see the module
+        # docstring on LoginQrToken. Left unconsumed; it just expires
+        # naturally in a few minutes like any other unused token.
+        return {"status": "admin"}
+
+    emp = (db.query(Employee)
+           .filter(Employee.telegram_chat_id == chat_id, Employee.is_active == True)
+           .first())
+    if not emp:
+        return {"status": "unregistered"}
+
+    row.consumed_at = datetime.utcnow()
+    db.commit()
+    request.session["employee_session"] = True
+    request.session["employee_id"] = emp.id
+    request.session["employee_name"] = emp.name
+    return {"status": "ok", "redirect": "/tickets/new"}
+
+
 @router.get("/totp-challenge", response_class=HTMLResponse)
 def totp_challenge_form(request: Request):
     if not request.session.get("totp_pending"):
@@ -334,8 +406,9 @@ def totp_challenge_submit(
 
 @router.get("/logout")
 def logout(request: Request):
+    was_employee = bool(request.session.get("employee_session"))
     request.session.clear()
-    return RedirectResponse("/login", status_code=303)
+    return RedirectResponse("/login-qr" if was_employee else "/login", status_code=303)
 
 
 # --- forgot password -------------------------------------------------------
@@ -724,6 +797,7 @@ def _sensitive(value: str, current_present: bool) -> str | None:
 def system_save_telegram(
     db: Session = Depends(get_db),
     token: str = Form(""),
+    bot_username: str = Form(""),
     apply_now: str = Form(""),
 ):
     token = (token or "").strip()
@@ -731,7 +805,9 @@ def system_save_telegram(
     new = _sensitive(token, bool(current))
     if new is not None:
         runtime_config.set_value(db, runtime_config.KEY_TELEGRAM_TOKEN, new)
-        db.commit()
+    runtime_config.set_value(db, runtime_config.KEY_TELEGRAM_BOT_USERNAME,
+                             bot_username.strip().lstrip("@"))
+    db.commit()
     # Hot-apply: stop the old worker (if any) and start with the new token.
     effective = runtime_config.telegram_token(db)
     try:
@@ -858,6 +934,8 @@ def users_new(
     username: str = Form(""),
     full_name: str = Form(""),
     password: str = Form(""),
+    confirm_password: str = Form(""),
+    force_change: str = Form(""),
     role: str = Form(UserRole.ADMIN),
     telegram_chat_id: str = Form(""),
 ):
@@ -871,6 +949,9 @@ def users_new(
     if err:
         return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
                                errors={"password": err})
+    if password != confirm_password:
+        return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
+                               errors={"confirm_password": "รหัสผ่านทั้งสองช่องไม่ตรงกัน"})
     if db.query(User).filter(User.username == u).first():
         return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
                                errors={"username": f"มีผู้ใช้ '{u}' อยู่แล้ว"})
@@ -880,6 +961,7 @@ def users_new(
     if tg and db.query(User).filter(User.telegram_chat_id == tg).first():
         return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
                                errors={"telegram_chat_id": "Telegram ID นี้มีผู้ใช้งานแล้ว"})
+    force_change_requested = force_change == "1"
     db.add(User(
         username=u,
         password_hash=hash_password(password),
@@ -889,11 +971,13 @@ def users_new(
         is_active=True,
         is_locked=False,
         is_available=True,
-        must_change_password=True,   # force a real password on first login
+        must_change_password=force_change_requested,
     ))
     db.commit()
-    return flash(_USERS_FLASH_URL,
-                 f"เพิ่ม '{u}' แล้ว (จะถูกบังคับเปลี่ยนรหัสผ่านครั้งแรก)")
+    msg = f"เพิ่ม '{u}' แล้ว"
+    if force_change_requested:
+        msg += " (จะถูกบังคับเปลี่ยนรหัสผ่านครั้งแรก)"
+    return flash(_USERS_FLASH_URL, msg)
 
 
 @router.post("/users/{user_id}/reset-password")
@@ -1653,15 +1737,49 @@ def tickets_list(
 def ticket_new_form(request: Request, db: Session = Depends(get_db)):
     departments = db.query(Department).order_by(Department.name).all()
     branches = db.query(Branch).filter(Branch.enabled == True).order_by(Branch.name).all()
-    # The similar-cases panel is only worth rendering (and only fires its
-    # JS) when AI Mode is actually usable — everyone who can reach this
-    # page is already admin/supervisor (the only two web-login roles), so
-    # no extra role check is needed beyond the existing session auth.
-    ai_mode_available = runtime_config.ai_config(db)["enabled"] and knowledge.is_postgres()
+    is_employee_session = bool(request.session.get("employee_session"))
+    # The similar-cases panel is an admin/supervisor triage aid -- an
+    # employee reporting their own problem has no use for "here's how
+    # someone else's ticket like this was solved", and it'd be the only
+    # thing on this page that leaks other people's ticket history to them.
+    ai_mode_available = (
+        not is_employee_session
+        and runtime_config.ai_config(db)["enabled"]
+        and knowledge.is_postgres()
+    )
+    form_values = {}
+    employee_assets = []
+    if is_employee_session:
+        emp = db.get(Employee, request.session.get("employee_id"))
+        if not emp:
+            # Row was deleted/deactivated after the QR was scanned --
+            # can't self-report as someone who no longer exists.
+            request.session.clear()
+            return RedirectResponse("/login-qr", status_code=303)
+        form_values = {
+            "reporter_employee_id": emp.id, "reporter_name": emp.name,
+            "department": emp.department or "", "branch": emp.branch or "",
+        }
+        # Rendered straight into <select id="asset-select"> instead of
+        # going through the JS /api/employees/{id}/assets fetch that
+        # normally fires only after an admin picks a reporter — there's no
+        # "picking" step here, the reporter is already fixed. Label
+        # format mirrors api_employee_assets() exactly.
+        for a in (db.query(Asset).filter(Asset.employee_id == emp.id)
+                  .order_by(Asset.device_code, Asset.pc_name).all()):
+            label = a.device_code or a.pc_name or a.serial_number or f"#{a.id}"
+            if a.brand or a.model:
+                label += f" · {(a.brand or '').strip()} {(a.model or '').strip()}".rstrip()
+            if a.serial_number and a.device_code:
+                label += f" · S/N {a.serial_number}"
+            employee_assets.append({"id": a.id, "label": label})
     return templates.TemplateResponse(
         "ticket_new.html",
         ctx(request, db, departments=departments, branches=branches,
-            form_values={}, form_errors={}, ai_mode_available=ai_mode_available),
+            form_values=form_values, form_errors={},
+            ai_mode_available=ai_mode_available,
+            employee_session=is_employee_session,
+            employee_assets=employee_assets),
     )
 
 
@@ -1777,6 +1895,31 @@ def ticket_new_submit(
     department: str = Form(""),
     action: str = Form("save"),  # "save" | "save_and_new"
 ):
+    # Employee self-service session: the reporter identity is NEVER taken
+    # from the submitted form (that input is only `disabled` client-side,
+    # which doesn't stop a tampered request) -- always re-derived from the
+    # session's Employee row instead, so there's no way to file a ticket
+    # under someone else's name via this path.
+    is_employee_session = bool(request.session.get("employee_session"))
+    employee_assets: list[dict] = []
+    if is_employee_session:
+        emp = db.get(Employee, request.session.get("employee_id"))
+        if not emp:
+            request.session.clear()
+            return RedirectResponse("/login-qr", status_code=303)
+        reporter_name = emp.name
+        reporter_employee_id = str(emp.id)
+        department = emp.department or ""
+        branch = emp.branch or ""
+        for a in (db.query(Asset).filter(Asset.employee_id == emp.id)
+                  .order_by(Asset.device_code, Asset.pc_name).all()):
+            label = a.device_code or a.pc_name or a.serial_number or f"#{a.id}"
+            if a.brand or a.model:
+                label += f" · {(a.brand or '').strip()} {(a.model or '').strip()}".rstrip()
+            if a.serial_number and a.device_code:
+                label += f" · S/N {a.serial_number}"
+            employee_assets.append({"id": a.id, "label": label})
+
     # Server-side validation — defence-in-depth. Client-side `required` +
     # `minlength` catches typical usage, but requests crafted without them
     # (curl, JS-off, bot) shouldn't create a phantom ticket.
@@ -1786,7 +1929,12 @@ def ticket_new_submit(
     if len(description.strip()) < 10:
         errors["description"] = "กรุณาอธิบายปัญหา (อย่างน้อย 10 ตัวอักษร)"
     parsed_due = parse_date(due_date)
-    if parsed_due and parsed_due < date.today():
+    if priority == Priority.HIGH and not parsed_due:
+        # Mandatory for ด่วน, matching the Telegram bot's due-date picker
+        # (also no skip button there) -- the web form used to let "ด่วน"
+        # through with no deadline at all.
+        errors["due_date"] = "กรุณาระบุวันที่ต้องการให้เสร็จสำหรับงานด่วน"
+    elif parsed_due and parsed_due < date.today():
         errors["due_date"] = "วันที่ต้องการให้เสร็จต้องไม่ใช่อดีต"
     if errors:
         departments = db.query(Department).order_by(Department.name).all()
@@ -1802,7 +1950,14 @@ def ticket_new_submit(
                     "category": category, "priority": priority,
                     "due_date": due_date, "description": description,
                 },
-                form_errors=errors),
+                form_errors=errors,
+                employee_session=is_employee_session,
+                employee_assets=employee_assets,
+                ai_mode_available=(
+                    not is_employee_session
+                    and runtime_config.ai_config(db)["enabled"]
+                    and knowledge.is_postgres()
+                )),
             status_code=400,
         )
 
@@ -1845,8 +2000,9 @@ def ticket_new_submit(
     )
     db.add(ticket)
     db.flush()
+    actor = request.session.get("user") or (f"{reporter_name} (self-service)" if is_employee_session else "web")
     assignment.add_event(db, ticket, EventType.CREATED,
-                         actor=request.session.get("user", "web"),
+                         actor=actor,
                          note=f"Ticket created via dashboard ({ticket.code})")
     assigned = assignment.assign_new_ticket(db, ticket)   # apply intake policy
     # Mirror notifications across web + Telegram (per user request):
@@ -1856,6 +2012,15 @@ def ticket_new_submit(
     from .. import telegram_bot
     telegram_bot._enqueue_new_ticket_admin_pings(db, ticket, assigned)
     db.commit()
+    # Employee self-service can't land on /tickets/{id} (outside its
+    # allow-list, and it's an admin-facing detail page anyway) -- always
+    # bounces back to a blank /tickets/new with a success banner, same
+    # shape as the admin "บันทึก + เปิดใบใหม่" path below.
+    if is_employee_session:
+        return RedirectResponse(
+            f"/tickets/new?msg=แจ้งปัญหา {ticket.code} เรียบร้อยแล้ว ทีม IT จะดำเนินการต่อไป&kind=success",
+            status_code=303,
+        )
     # "บันทึก + เปิดใบใหม่" path — bursty intake (admin filing 5 calls
     # back-to-back) gets to skip the detail page + back-button bounce.
     if action == "save_and_new":
@@ -3584,6 +3749,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
     smtp_cfg = runtime_config.smtp_config(db)
     system_ctx = {
         "telegram_token_set": bool(runtime_config.telegram_token(db)),
+        "telegram_bot_username": runtime_config.telegram_bot_username(db),
         "telegram_bot_running": telegram_bot.is_running(),
         "smtp_host": smtp_cfg["host"],
         "smtp_port": smtp_cfg["port"],
