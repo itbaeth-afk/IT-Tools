@@ -5,6 +5,12 @@
     <div class="brand"><i class="bi bi-qr-code-scan"></i> {{ app_name }}</div>
     <div class="subtitle">Smart Login — สแกนเพื่อแจ้งซ่อม</div>
 
+    {% set msg = request.query_params.get('msg') %}
+    {% set kind = request.query_params.get('kind', 'success') %}
+    {% if msg %}
+      <div class="alert alert-{{ kind }} py-2" role="alert">{{ msg }}</div>
+    {% endif %}
+
     {% if not_configured %}
       <div class="alert alert-warning py-2" role="alert">
         ระบบยังไม่ได้ตั้งค่า Bot username — แจ้งแอดมินให้ตั้งค่าที่ Settings → ระบบ ก่อน

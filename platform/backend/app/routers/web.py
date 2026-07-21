@@ -2025,13 +2025,18 @@ def ticket_new_submit(
     from .. import telegram_bot
     telegram_bot._enqueue_new_ticket_admin_pings(db, ticket, assigned)
     db.commit()
-    # Employee self-service can't land on /tickets/{id} (outside its
-    # allow-list, and it's an admin-facing detail page anyway) -- always
-    # bounces back to a blank /tickets/new with a success banner, same
-    # shape as the admin "บันทึก + เปิดใบใหม่" path below.
+    # Employee self-service: log out immediately after a successful submit
+    # (not just bounce back to a blank /tickets/new still logged in) --
+    # this is very often a shared/walk-up device, not a personal phone, so
+    # the session shouldn't outlive the one report it was scanned in for.
+    # Without this, the next person to use the same device can't even
+    # reach a fresh QR screen until this session times out or someone
+    # remembers to tap "ออกจากระบบ" (see /login-qr's own redirect-away
+    # when an employee_session is already active).
     if is_employee_session:
+        request.session.clear()
         return RedirectResponse(
-            f"/tickets/new?msg=แจ้งปัญหา {ticket.code} เรียบร้อยแล้ว ทีม IT จะดำเนินการต่อไป&kind=success",
+            f"/login-qr?msg=แจ้งปัญหา {ticket.code} เรียบร้อยแล้ว ทีม IT จะดำเนินการต่อไป&kind=success",
             status_code=303,
         )
     # "บันทึก + เปิดใบใหม่" path — bursty intake (admin filing 5 calls
