@@ -805,8 +805,21 @@ def system_save_telegram(
     new = _sensitive(token, bool(current))
     if new is not None:
         runtime_config.set_value(db, runtime_config.KEY_TELEGRAM_TOKEN, new)
-    runtime_config.set_value(db, runtime_config.KEY_TELEGRAM_BOT_USERNAME,
-                             bot_username.strip().lstrip("@"))
+
+    cleaned_username = bot_username.strip().lstrip("@")
+    # A real Telegram username is always plain ASCII letters/digits/
+    # underscore, 5-32 chars -- reject anything else up front (typo,
+    # pasted the wrong value, stray emoji from a mobile keyboard) instead
+    # of silently saving a value that will only fail later, invisibly,
+    # when the QR deep-link is built from it.
+    if cleaned_username and not re.fullmatch(r"[A-Za-z0-9_]{5,32}", cleaned_username):
+        return flash(
+            _SYS_FLASH,
+            "Bot username รูปแบบไม่ถูกต้อง — ต้องเป็นตัวอักษร A-Z, ตัวเลข, หรือ _ เท่านั้น "
+            "ยาว 5-32 ตัวอักษร (ไม่ต้องมี @) ดูชื่อที่ถูกต้องได้จากโปรไฟล์บอทใน Telegram",
+            "danger",
+        )
+    runtime_config.set_value(db, runtime_config.KEY_TELEGRAM_BOT_USERNAME, cleaned_username)
     db.commit()
     # Hot-apply: stop the old worker (if any) and start with the new token.
     effective = runtime_config.telegram_token(db)

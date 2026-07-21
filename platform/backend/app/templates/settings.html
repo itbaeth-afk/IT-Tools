@@ -633,7 +633,12 @@
             <input class="form-control" id="tg-token" name="token" type="password"
                    autocomplete="off"
                    placeholder="{% if system.telegram_token_set %}••••••••• (เว้นว่าง = ไม่เปลี่ยน){% else %}ใส่ token จาก @BotFather{% endif %}">
-            <label class="form-label mt-3" for="tg-username">Bot username (ไม่ต้องมี @)</label>
+            <label class="form-label mt-3" for="tg-username">
+              Bot username (ไม่ต้องมี @)
+              <i class="bi bi-info-circle text-muted" style="font-size:.8rem"
+                 data-bs-toggle="tooltip" data-bs-placement="top"
+                 title="ชื่อผู้ใช้ (username) ของบอทที่ตั้งไว้ตอนสร้างกับ BotFather เป็นตัวอักษร ไม่ใช่ตัวเลข ID หรือ Bot Token — หากไม่ทราบชื่อผู้ใช้ ให้เปิดแชทที่เคยคุยกับ BotFather ใน Telegram แล้วพิมพ์คำสั่ง /mybots เพื่อดูชื่อผู้ใช้ของบอท"></i>
+            </label>
             <input class="form-control" id="tg-username" name="bot_username"
                    value="{{ system.telegram_bot_username or '' }}" placeholder="เช่น ITAssetBot">
             <small class="form-help">ใช้สร้างลิงก์ QR สำหรับหน้า "Smart Login" ของพนักงาน</small>
