@@ -2456,17 +2456,21 @@ if (-not $env:ITASSET_LIBRARY_MODE) {
         }
         # Step 2: Bearer login. Reuses any cached session next to the exe
         # (see Get-SessionPath) so it follows the USB stick across machines.
-        # If user cancels, fall through to the main window with no Bearer --
-        # Invoke-WebApp will use legacy ?token= auth (deprecated; production
-        # deployments should always use Bearer).
-        Ensure-LoggedIn | Out-Null
+        # Login is mandatory -- if the user cancels or closes the dialog
+        # (Cancel button, "เปลี่ยน URL" abandoned partway, or the window's own
+        # X), Ensure-LoggedIn returns $false and the app exits instead of
+        # falling through to the main window. Previously the return value
+        # was discarded (`Ensure-LoggedIn | Out-Null`), so canceling login
+        # silently still opened the fully-working main window -- confirmed
+        # in production as "no login required, app still works."
+        if (-not (Ensure-LoggedIn)) { exit 0 }
         $script:LogoutRequested = $false
         while ($true) {
             # Step 3: main application window
             Show-MainWindow (Get-SystemInfo)
             if (-not $script:LogoutRequested) { break }
             $script:LogoutRequested = $false
-            Ensure-LoggedIn | Out-Null
+            if (-not (Ensure-LoggedIn)) { break }
         }
     } catch {
         [System.Windows.Forms.MessageBox]::Show("Fatal error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null

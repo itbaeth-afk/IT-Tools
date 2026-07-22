@@ -659,9 +659,31 @@ the 4 category labels).
   (wipes `session.json` and nulls `$script:Session`) then sets
   `$script:LogoutRequested = $true` before closing the form. The
   entry-point `while ($true)` loop re-runs `Ensure-LoggedIn` (shows
-  login dialog — including the "เปลี่ยน URL" link for URL changes) then
-  reopens the main window. Closing via "ปิด" leaves `LogoutRequested =
+  login dialog — including the "เปลี่ยน URL" link for URL changes); if
+  that login succeeds the loop reopens the main window, if the user
+  cancels/closes it instead the loop `break`s and the app exits — see
+  "Login is mandatory" below. Closing via "ปิด" leaves `LogoutRequested =
   $false` and exits the loop normally.
+- **Login is mandatory — canceling or closing the login dialog exits the
+  app, it never falls through to the main window.** The entry point does
+  `if (-not (Ensure-LoggedIn)) { exit 0 }`, and the post-logout re-login
+  in the `while ($true)` loop does the same (`break` instead of
+  continuing). This was previously `Ensure-LoggedIn | Out-Null` — the
+  boolean result was discarded, so canceling login (Cancel button, the
+  window's own X, or abandoning "เปลี่ยน URL" partway) still silently
+  opened the fully-working main window. Confirmed as a real-world bug: a
+  tech closing the login dialog (thinking that closes the whole app) saw
+  the main window open anyway with no login performed. The main window
+  was reachable without logging in because `Invoke-WebApp` *always* sends
+  the static `Config.token` (Phase A, baked into the `.exe`, independent
+  of login) on every request regardless of whether a Bearer session
+  exists — the server accepts that token on its own (see "Authentication
+  model"), so an unauthenticated collector could still fully operate.
+  Gating entry to the main window on a successful `Ensure-LoggedIn` is
+  what actually closes this off; `Invoke-WebApp` still sends both the
+  static token and the Bearer header together when logged in, unchanged
+  — that dual-send is fine (harmless, server-documented) once nothing can
+  reach it without logging in first.
 
 ## Windows Config dialog (`Show-SystemSettingsDialog`, collector)
 
@@ -2023,6 +2045,11 @@ development is unaffected either way.
 - Don't remove the `while ($true)` loop around `Show-MainWindow` in the
   collector entry point — it's what makes logout + re-login work without
   restarting the `.exe`.
+- Don't discard `Ensure-LoggedIn`'s return value (`Ensure-LoggedIn | Out-Null`)
+  at either call site in the collector entry point — see "Login is
+  mandatory". Login must gate entry to `Show-MainWindow`; silently
+  falling through on a canceled/closed login dialog is the exact bug that
+  let the collector be used with no login at all.
 - Don't put `.table-wrap.scrollable`'s `max-height`/`overflow-y` on `.table-wrap`
   itself — it has to go on the nested `.table-responsive`, or the sticky
   `thead th` resolves against the wrong scroll ancestor and scrolls away with
