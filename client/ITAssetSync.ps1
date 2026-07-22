@@ -1815,7 +1815,7 @@ function Start-WingetJob {
         $OutputBox.Text = "เรียก winget ไม่สำเร็จ: $($_.Exception.Message)"
         $StatusLabel.Text = 'ล้มเหลว'
         foreach ($c in $ButtonsToDisable) { $c.Enabled = $true }
-        return
+        return $null
     }
 
     $queue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
@@ -1831,6 +1831,11 @@ function Start-WingetJob {
     $psErr.Runspace = $rsErr
     [void]$psErr.AddScript($script:WingetStreamReaderScript).AddArgument($proc.StandardError).AddArgument($queue).AddArgument('[stderr] ')
     $handleErr = $psErr.BeginInvoke()
+
+    # Returned to the caller so it can force-clean this job if the dialog
+    # closes before winget finishes -- see the Cleanup note below. IsDone
+    # flips true once the Tick handler's own natural-completion branch runs.
+    $jobHandle = [pscustomobject]@{ IsDone = $false }
 
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 300
@@ -1848,10 +1853,31 @@ function Start-WingetJob {
             $psOut.Dispose(); $rsOut.Close()
             $psErr.Dispose(); $rsErr.Close()
             $timer.Dispose()
+            $jobHandle.IsDone = $true
         }
     }.GetNewClosure()
     $timer.Add_Tick($tick)
     $timer.Start()
+
+    # Confirmed by testing: closing the dialog while winget is still running
+    # (before this reaches the natural-completion branch above) left both
+    # the winget.exe child process AND this function's two reader Runspaces
+    # running orphaned in the background -- the Runspaces' worker threads
+    # even kept the whole .exe process from exiting. Show-SystemSettingsDialog
+    # calls this via its FormClosing handler whenever a job's IsDone is
+    # still false when the dialog closes.
+    $cleanup = {
+        try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
+        try { $psOut.Stop() } catch {}
+        try { $psErr.Stop() } catch {}
+        try { $psOut.Dispose() } catch {}
+        try { $psErr.Dispose() } catch {}
+        try { $rsOut.Close() } catch {}
+        try { $rsErr.Close() } catch {}
+    }.GetNewClosure()
+    Add-Member -InputObject $jobHandle -MemberType NoteProperty -Name Cleanup -Value $cleanup
+
+    return $jobHandle
 }
 
 # --- The dialog ------------------------------------------------------------
@@ -2210,12 +2236,17 @@ function Show-SystemSettingsDialog {
         $tbOutput8.Text = 'ไม่พบ winget บนเครื่องนี้ — ต้องติดตั้ง "App Installer" จาก Microsoft Store ก่อน'
     }
 
+    # Tracks the currently-running Start-WingetJob (if any) so the dialog's
+    # FormClosing handler below can force-clean it if the dialog closes
+    # before winget finishes -- see Start-WingetJob's $cleanup comment.
+    $script:CurrentWingetJob = $null
+
     $btnCheck8.Add_Click({
-        Start-WingetJob -ArgumentList @('upgrade', '--include-unknown') `
+        $script:CurrentWingetJob = Start-WingetJob -ArgumentList @('upgrade', '--include-unknown') `
             -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable @($btnCheck8, $btnUpgrade8)
     })
     $btnUpgrade8.Add_Click({
-        Start-WingetJob -ArgumentList @(
+        $script:CurrentWingetJob = Start-WingetJob -ArgumentList @(
             'upgrade', '--all', '--include-unknown', '--silent',
             '--accept-package-agreements', '--accept-source-agreements'
         ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable @($btnCheck8, $btnUpgrade8)
@@ -2334,6 +2365,21 @@ function Show-SystemSettingsDialog {
         }
         $form.Tag = @{ Applied=$applied; Errors=$errors; NeedsRestart=$needsRestart }
         $form.Close()
+    })
+
+    # Cancel, ตกลง (Apply), and the window's own X all call $form.Close()
+    # (or trigger it natively) -- FormClosing fires uniformly for all three,
+    # so one handler here covers every way this dialog can close. Without
+    # this, closing the dialog while a winget job (item 8) is still running
+    # left both the winget.exe child process and its two reader Runspaces
+    # running orphaned in the background -- confirmed by testing; the
+    # Runspaces' worker threads even kept the whole .exe process from
+    # exiting. Item 8's Apply-less design (see Start-WingetJob) means a job
+    # can genuinely still be running when the user clicks any of these.
+    $form.Add_FormClosing({
+        if ($script:CurrentWingetJob -and -not $script:CurrentWingetJob.IsDone) {
+            & $script:CurrentWingetJob.Cleanup
+        }
     })
 
     [void]$form.ShowDialog()

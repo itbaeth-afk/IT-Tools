@@ -804,6 +804,19 @@ helper rather than adding a new ad-hoc test script.
     (or vice versa), the child process stalls waiting for someone to
     drain the full pipe, and never reaches the EOF the reader is waiting
     on either. Two readers can't deadlock each other this way.
+  - **`Start-WingetJob` returns a job handle (`IsDone` + a `Cleanup`
+    scriptblock)** that `Show-SystemSettingsDialog` stores in
+    `$script:CurrentWingetJob` and wires to the dialog's own
+    `Add_FormClosing` handler. Confirmed by testing: since item 8 has no
+    shared Apply button gating it, a job can genuinely still be running
+    when the user clicks "ยกเลิก", "ตกลง (Apply)", or the window's own X
+    (all three call/trigger `$form.Close()`, so one `FormClosing` handler
+    covers all of them) — without this, closing the dialog mid-run left
+    both the `winget.exe` child process *and* this job's two reader
+    Runspaces running orphaned in the background, and the Runspaces' own
+    worker threads even kept the whole `.exe` process from exiting
+    afterward. `Cleanup` kills the process (if not already exited) and
+    stops/disposes both `[powershell]` instances and their Runspaces.
   - `client/test-syssettings.ps1` only checks `Test-WingetAvailable` (the
     read-only `Get-*`-equivalent for this item) — never calls
     `Start-WingetJob`, consistent with that script being read-only.
@@ -2228,6 +2241,14 @@ development is unaffected either way.
 - Don't drop `--include-unknown` from the winget upgrade commands in item
   8 — without it, winget silently skips any package whose installed
   version it can't determine, undercutting "update everything supported."
+- Don't let `Show-SystemSettingsDialog` close without checking
+  `$script:CurrentWingetJob` first — see item 8's job-handle bullet under
+  "Windows Config dialog". Confirmed by testing: closing the dialog
+  (Cancel, Apply, or the window's X) while a winget job is still running
+  orphans both the `winget.exe` process and its reader Runspaces in the
+  background, and can keep the whole `.exe` process from exiting. Any new
+  long-running background job added to this dialog needs the same
+  job-handle-plus-`FormClosing`-cleanup treatment, not just item 8.
 - Don't require/verify `current_password` on the forced first-login
   password change — see "Web admin password change". Only a voluntary
   change (not `must_change_password`) should ask for it; the forced path
