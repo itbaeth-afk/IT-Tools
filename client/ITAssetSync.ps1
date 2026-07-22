@@ -1754,15 +1754,42 @@ function Test-WingetAvailable {
     return [bool](Get-Command winget -ErrorAction SilentlyContinue)
 }
 
+# Read one of winget's redirected streams to completion, line by line. Runs
+# inside its own Runspace (see Start-WingetJob) -- never call this directly
+# on a raw System.Threading.Thread. A bare PowerShell scriptblock invoked on
+# a thread with no Runspace of its own crashes the *entire host process*
+# (confirmed: even something as simple as Start-Sleep inside a raw
+# [System.Threading.Thread]::new([System.Threading.ThreadStart]{...}) took
+# down the whole .exe silently, with no error dialog, some moments after
+# the call -- exactly the "clicked the button, nothing showed, then the
+# whole program just closed" report this fixed). A Runspace is a fully
+# separate, properly-initialized PowerShell engine instance, so cmdlets and
+# language features work correctly on it.
+$script:WingetStreamReaderScript = {
+    param($StreamReader, $Queue, $Prefix)
+    while (-not $StreamReader.EndOfStream) {
+        $Queue.Enqueue($Prefix + $StreamReader.ReadLine())
+    }
+}
+
 function Start-WingetJob {
-    # Reads winget's output via two background reader threads + a WinForms
-    # Timer instead of Register-ObjectEvent. Register-ObjectEvent's action
-    # only runs when the PowerShell engine's event queue is drained, which
-    # happens between pipeline commands -- but $form.ShowDialog() blocks the
-    # pipeline thread inside the WinForms message pump for as long as the
-    # dialog is open, so those callbacks would never fire until the dialog
-    # already closed. A System.Windows.Forms.Timer ticks through that same
-    # message pump, so it keeps firing while ShowDialog is still blocking.
+    # Streams winget's output live via two background Runspaces (one per
+    # stream) + a WinForms Timer draining a shared ConcurrentQueue.
+    #
+    # Two independent readers, not one thread reading both streams in turn
+    # -- if winget fills the stderr pipe buffer while the reader is still
+    # blocked reading stdout (or vice versa), the child stalls waiting for
+    # someone to drain the full pipe, and never reaches the EOF the reader
+    # is waiting on either. Two readers can't deadlock each other this way.
+    #
+    # Register-ObjectEvent (OutputDataReceived/ErrorDataReceived) was tried
+    # first and does NOT crash, but empirically its queued actions only run
+    # in one big burst right around when the process exits, not
+    # incrementally while $form.ShowDialog() is blocking the message pump --
+    # confirmed by tick-by-tick logging (dequeued=0, 0, 0 for several ticks,
+    # then all lines at once). That defeats "live output for a long-running
+    # command," so this uses actual background Runspaces instead, which are
+    # not subject to that engine-idle-dispatch delay.
     param(
         [string[]]$ArgumentList,
         [System.Windows.Forms.TextBox]$OutputBox,
@@ -1793,26 +1820,17 @@ function Start-WingetJob {
 
     $queue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
 
-    # Two independent reader threads, not one thread reading both streams in
-    # turn -- if winget fills the stderr pipe buffer while this thread is
-    # still blocked reading stdout (or vice versa), the child stalls waiting
-    # for someone to drain the full pipe, and never reaches the EOF this
-    # thread is waiting on either. Two readers can't deadlock each other.
-    $stdoutThread = [System.Threading.Thread]::new([System.Threading.ThreadStart]{
-        while (-not $proc.StandardOutput.EndOfStream) {
-            $queue.Enqueue($proc.StandardOutput.ReadLine())
-        }
-    })
-    $stdoutThread.IsBackground = $true
-    $stdoutThread.Start()
+    $rsOut = [runspacefactory]::CreateRunspace(); $rsOut.Open()
+    $psOut = [powershell]::Create()
+    $psOut.Runspace = $rsOut
+    [void]$psOut.AddScript($script:WingetStreamReaderScript).AddArgument($proc.StandardOutput).AddArgument($queue).AddArgument('')
+    $handleOut = $psOut.BeginInvoke()
 
-    $stderrThread = [System.Threading.Thread]::new([System.Threading.ThreadStart]{
-        while (-not $proc.StandardError.EndOfStream) {
-            $queue.Enqueue('[stderr] ' + $proc.StandardError.ReadLine())
-        }
-    })
-    $stderrThread.IsBackground = $true
-    $stderrThread.Start()
+    $rsErr = [runspacefactory]::CreateRunspace(); $rsErr.Open()
+    $psErr = [powershell]::Create()
+    $psErr.Runspace = $rsErr
+    [void]$psErr.AddScript($script:WingetStreamReaderScript).AddArgument($proc.StandardError).AddArgument($queue).AddArgument('[stderr] ')
+    $handleErr = $psErr.BeginInvoke()
 
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 300
@@ -1821,10 +1839,14 @@ function Start-WingetJob {
         while ($queue.TryDequeue([ref]$line)) {
             $OutputBox.AppendText($line + "`r`n")
         }
-        if ($proc.HasExited -and $queue.IsEmpty) {
+        if ($proc.HasExited -and $handleOut.IsCompleted -and $handleErr.IsCompleted -and $queue.IsEmpty) {
             $timer.Stop()
             $StatusLabel.Text = if ($proc.ExitCode -eq 0) { 'เสร็จสิ้น' } else { "เสร็จสิ้น (exit code $($proc.ExitCode))" }
             foreach ($c in $ButtonsToDisable) { $c.Enabled = $true }
+            try { $psOut.EndInvoke($handleOut) } catch {}
+            try { $psErr.EndInvoke($handleErr) } catch {}
+            $psOut.Dispose(); $rsOut.Close()
+            $psErr.Dispose(); $rsErr.Close()
             $timer.Dispose()
         }
     }.GetNewClosure()

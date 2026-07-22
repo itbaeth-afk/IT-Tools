@@ -768,24 +768,42 @@ helper rather than adding a new ad-hoc test script.
     disabled with an explanatory message in the output box if winget isn't
     present (older/stripped-down images may lack "App Installer").
   - `Start-WingetJob` reads winget's stdout/stderr via **two independent
-    background `System.Threading.Thread` readers + a
-    `System.Windows.Forms.Timer`** polling a `ConcurrentQueue`, not
-    `Register-ObjectEvent`. `Register-ObjectEvent`'s action only runs when
-    the PowerShell engine's event queue is drained, which happens between
-    pipeline commands — but `$form.ShowDialog()` blocks the pipeline thread
-    inside the WinForms message pump for as long as the dialog stays open,
-    so those callbacks would never fire until the dialog already closed. A
-    WinForms `Timer` ticks through that same message pump instead, so it
-    keeps firing while `ShowDialog` is still blocking — this is what lets
-    the output box update live instead of dumping everything at once when
-    the dialog closes.
-  - The two reader threads are independent (one for stdout, one for
-    stderr) rather than one thread reading both streams in turn — if
-    winget fills the stderr pipe buffer while the single thread is still
-    blocked reading stdout (or vice versa), the child process stalls
-    waiting for someone to drain the full pipe, and never reaches the EOF
-    the thread is waiting on either. Two readers can't deadlock each other
-    this way.
+    background PowerShell `Runspace`s** (one per stream, each running
+    `$script:WingetStreamReaderScript` via `[powershell]::Create()` +
+    `.BeginInvoke()`) that enqueue lines into a shared `ConcurrentQueue`,
+    plus a `System.Windows.Forms.Timer` that drains the queue into the
+    output box and polls for completion. Two other approaches were tried
+    first and both failed in ways only caught by actually running the
+    compiled `.exe`, not by reading the code:
+    - **A raw `[System.Threading.Thread]::new([System.Threading.ThreadStart]{...})`
+      running a bare scriptblock crashes the entire host process.**
+      Confirmed by isolated test: even a trivial scriptblock (just
+      `Start-Sleep` + a queue enqueue) silently took down the whole
+      process some moments after being invoked on a hand-created thread
+      with no PowerShell `Runspace` of its own — no error dialog, no
+      message, matching a real production report of "clicked ตรวจสอบอัปเดต,
+      nothing showed, then after a while the whole program just closed."
+      A `Runspace` is a fully separate, properly-initialized engine
+      instance; a raw thread is not, and PowerShell scriptblocks need one
+      to execute at all. **Never invoke a PowerShell scriptblock on a raw
+      `System.Threading.Thread`** — use `[runspacefactory]::CreateRunspace()`
+      + `[powershell]::Create()` + `.BeginInvoke()` for any real background
+      execution.
+    - **`Register-ObjectEvent` on `OutputDataReceived`/`ErrorDataReceived`
+      does *not* crash, but its queued action only runs in one big burst
+      around when the child process exits, not incrementally while
+      `$form.ShowDialog()` is blocking the message pump** — confirmed by
+      tick-by-tick logging showing `dequeued=0` for several ticks in a
+      row, then all lines at once right as the process finished. That
+      defeats "live output for a long-running command," so it was
+      replaced with the Runspace approach above, which isn't subject to
+      that engine-idle dispatch delay.
+  - The two readers are independent Runspaces (one per stream) rather
+    than one reader handling both streams in turn — if winget fills the
+    stderr pipe buffer while the reader is still blocked reading stdout
+    (or vice versa), the child process stalls waiting for someone to
+    drain the full pipe, and never reaches the EOF the reader is waiting
+    on either. Two readers can't deadlock each other this way.
   - `client/test-syssettings.ps1` only checks `Test-WingetAvailable` (the
     read-only `Get-*`-equivalent for this item) — never calls
     `Start-WingetJob`, consistent with that script being read-only.
@@ -2186,19 +2204,27 @@ development is unaffected either way.
   pattern the other 7 items use — see "Windows Config dialog", item 8. It's
   a long-running action with streaming output, not an instant value to
   set; it needs its own immediate buttons.
+- Don't invoke a PowerShell scriptblock on a raw
+  `[System.Threading.Thread]::new([System.Threading.ThreadStart]{...})`
+  anywhere in the collector — see item 8 under "Windows Config dialog".
+  Confirmed to crash the entire host process silently (no error dialog)
+  some moments after being invoked, because a hand-created thread has no
+  PowerShell `Runspace` of its own. Use
+  `[runspacefactory]::CreateRunspace()` + `[powershell]::Create()` +
+  `.BeginInvoke()` for real background execution instead.
 - Don't use `Register-ObjectEvent` to stream winget's output in
-  `Start-WingetJob` — see item 8 under "Windows Config dialog". Its action
-  only runs when the PowerShell engine's event queue drains, which
-  `$form.ShowDialog()` blocks for as long as the dialog is open, so the
-  callback would never fire until the dialog already closed. Use the
-  `System.Windows.Forms.Timer` + `ConcurrentQueue` pattern already there
-  instead, which ticks through the same WinForms message pump ShowDialog
-  is already pumping.
-- Don't read winget's stdout and stderr with a single thread in
+  `Start-WingetJob` either — see item 8 under "Windows Config dialog". It
+  doesn't crash, but its queued action only fires in one big burst around
+  when the child process exits, not incrementally while
+  `$form.ShowDialog()` is blocking the message pump (confirmed by
+  tick-by-tick logging) — defeats "live output for a long-running
+  command." Use the background-Runspace + `System.Windows.Forms.Timer` +
+  `ConcurrentQueue` pattern already there instead.
+- Don't read winget's stdout and stderr with a single reader in
   `Start-WingetJob` — see item 8 under "Windows Config dialog". If one
-  stream's OS pipe buffer fills while that thread is blocked reading the
+  stream's OS pipe buffer fills while that reader is blocked reading the
   other stream, the child process stalls and the read that's being waited
-  on never completes either. Use two independent reader threads.
+  on never completes either. Use two independent reader Runspaces.
 - Don't drop `--include-unknown` from the winget upgrade commands in item
   8 — without it, winget silently skips any package whose installed
   version it can't determine, undercutting "update everything supported."
