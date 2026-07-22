@@ -7,7 +7,9 @@ human-facing intro is in `README.md`; this file is the codebase tour + the
 ## What this is
 
 Self-hosted IT asset + repair-ticket platform for ~300-employee orgs. Three
-surfaces share one PostgreSQL DB:
+surfaces share one SQL database (MySQL in production — see "Database
+dialect support"; SQLite by default for local dev; PostgreSQL still
+supported too):
 
 ```
 Web dashboard (Jinja+Bootstrap)  ─┐
@@ -21,27 +23,44 @@ could be retargeted without rewriting it.
 
 ## Production deployment
 
-Running on TrueNAS Scale at **192.168.0.177:47821** via Docker Compose.
+**Moved off TrueNAS** (was `192.168.0.177:47821`, local Postgres) to a new
+EC2/Lightsail host, reached via SSH the same way as before — the exact new
+host address and repo path are **not yet documented here** (confirm with
+the team before assuming a path; the old TrueNAS path
+`/mnt/BAE_Network/it-tools/` and pool `BAE_Network` no longer apply,
+that box is retired for this app). Fill this in once confirmed:
 
 | Item | Value |
 |---|---|
-| TrueNAS pool | `BAE_Network` |
-| Files | `/mnt/BAE_Network/it-tools/` |
-| Compose file | `/mnt/BAE_Network/it-tools/platform/docker-compose.yml` |
-| DB data | `/mnt/BAE_Network/it-tools/platform/data/pgdata/` |
-| Auto-start | systemd service `itasset.service` |
+| Host | *(TBD — new EC2/Lightsail instance)* |
+| Files | *(TBD — new repo path)* |
+| Compose file | `platform/docker-compose.yml` (path relative to repo root, unchanged) |
+| External URL | `https://it-tools.bitsoft.app` (via Cloudflare Tunnel, see below) |
 
-TrueNAS shell commands:
+Two things changed together in the move:
+- **Database**: no more local `db:` container — production now points at
+  a **shared MySQL server** (`192.168.40.109:3306`, also used by another
+  project, `demo-lolane/wms`) via `DATABASE_URL` in `.env`. See "Database
+  dialect support".
+- **External access**: no more direct port-forward to the host — a
+  `cloudflared` service (Cloudflare Tunnel, remotely-managed via
+  `TUNNEL_TOKEN` in `.env`) exposes the dashboard at
+  `https://it-tools.bitsoft.app`. Ingress routing (which hostname maps to
+  `http://app:8000`) is configured in the Cloudflare Zero Trust dashboard,
+  not in this repo.
+
+Deploy commands are the same shape as the old TrueNAS ones, just a
+different host/path once confirmed:
 ```bash
 # Update to latest code — run from the REPO ROOT (not platform/), since
 # git pull needs the repo root but docker compose needs the compose file
 # path, hence the -f flag instead of cd-ing into platform/ first.
-cd /mnt/BAE_Network/it-tools
+cd <repo-root-on-new-host>
 git pull
 docker compose -f platform/docker-compose.yml up -d --build app   # rebuild image + restart (required after code changes)
 
 # Day-to-day checks — these run from platform/ instead, so no -f needed
-cd /mnt/BAE_Network/it-tools/platform
+cd <repo-root-on-new-host>/platform
 docker compose ps                         # check status
 docker compose logs app --tail=50         # view app logs
 ```
@@ -49,6 +68,39 @@ docker compose logs app --tail=50         # view app logs
 > **Important**: the `app` service uses `build: ./backend` — code is baked into the Docker
 > image, NOT bind-mounted. `docker compose restart app` alone does NOT pick up new Python
 > files. Always use `up -d --build app` after a `git pull`.
+
+## Database dialect support (MySQL production, SQLite dev, Postgres still works)
+
+The codebase supports all three, dispatching on `engine.dialect.name` /
+the `DATABASE_URL` scheme wherever the SQL isn't portable across them —
+don't assume Postgres-only syntax is safe anywhere new:
+
+- **MTTR** (`/reports/tickets`, dashboard) — see "Report page" for the
+  `EXTRACT(EPOCH ...)` vs `TIMESTAMPDIFF(SECOND, ...)` split.
+- **Database backup** (`/settings/backup-database`) — see "Database
+  backup" for the `mysqldump` vs `pg_dump` split.
+- **AI Mode** (pgvector similarity search) is **Postgres-only** and
+  silently self-disables via `knowledge.is_postgres()` when the DB isn't
+  Postgres — see "AI Mode knowledge base". This includes the current
+  MySQL production deployment: AI Mode is **not usable in production
+  right now**, even if a provider is configured in Settings.
+- `pool_recycle=3600` was added to the `create_engine()` call in
+  `database.py` for MySQL — MySQL's `wait_timeout` closes idle
+  connections server-side, and without recycling, a pooled SQLAlchemy
+  connection that's been idle long enough hands back a connection the
+  server already dropped, erroring on next use.
+- `Base.metadata.create_all()` still runs unconditionally at every app
+  boot regardless of dialect — this is why `TicketKnowledge.embedding`
+  still can't be a declared ORM column (see "AI Mode knowledge base");
+  switching production to MySQL didn't remove that constraint.
+- **Known gap**: every `ALTER TABLE ... ADD COLUMN` / `DROP INDEX` /
+  `CREATE INDEX` one-liner elsewhere in this file (under each feature's
+  "DB migration" heading) was written and run against **Postgres**, before
+  this migration. They're historical records of what was already applied,
+  not re-verified against MySQL syntax — some (e.g. `DROP INDEX name` needs
+  `DROP INDEX name ON table` on MySQL) may need adjusting if any of them
+  ever need to be re-run fresh against a brand-new MySQL instance. Not
+  reconciled yet; flag this rather than silently applying unverified fixes.
 
 ## Code map
 
@@ -997,8 +1049,15 @@ Monthly (or date-range) summary for IATF audits. Key design notes:
   NOT revert to loading all ORM objects into Python and looping.
   The helper `_report_period()` computes `(period_start, period_end, label,
   month, year)` from either month/year or date_from/date_to params.
-- **MTTR** is computed with `func.extract("epoch", resolved_at - created_at)`
-  (PostgreSQL interval arithmetic) — returns seconds, divide by 60.
+- **MTTR** is computed from `avg(resolved_at - created_at)` in seconds,
+  divide by 60 — but the interval-arithmetic expression is
+  **dialect-specific** (see "Database dialect support"): Postgres
+  `func.extract("epoch", resolved_at - created_at)` vs MySQL
+  `func.timestampdiff(text("SECOND"), created_at, resolved_at)`.
+  `report_tickets()` branches on `engine.dialect.name == "mysql"` to pick
+  the right one — don't collapse this back to a single hardcoded
+  `func.extract(...)` call, it silently breaks on MySQL (current
+  production DB — see "Production deployment").
   **DUPLICATE tickets are excluded from MTTR** (no real repair time).
 - **Branch filter**: GET param `branch=<name>` appends `Ticket.branch == branch`
   to all SQL filters. The filter bar dropdown uses all branches (not just active ones)
@@ -1355,25 +1414,29 @@ Supervisor-only, same tab as data purge (`/settings?tab=purge`) but at the
 top of the page as the "do this first" action — it's read-only, not
 destructive.
 
-- Streams a real `pg_dump` (plain SQL, `--no-owner --no-privileges`, gzip'd)
-  of the whole database — every table, relationship, and runtime setting —
-  as `itasset-backup-<timestamp>.sql.gz`. This is the safe/complete option
-  for disaster recovery or moving to a new machine; the per-page Excel
-  exports (assets/employees/consumables) only ever cover their own table
-  and are for quick day-to-day record-keeping, not a real backup.
-- Restores via `gunzip -c file.sql.gz | docker compose exec -T db psql -U itasset -d itasset`
-  on the new machine.
-- **Requires `postgresql-client-16` in the app image** (added to
-  `platform/backend/Dockerfile` via the official PGDG apt repo, since
-  Debian bookworm's own repo only ships client v15). `pg_dump` refuses to
-  dump a server *newer* than itself, and the compose `db` service runs
-  `postgres:16-alpine` — if that image tag is ever bumped to a new major
-  version, bump `postgresql-client-16` in the Dockerfile to match, or
-  backups will start failing outright on the next rebuild.
-- Only works when `DATABASE_URL` is a `postgresql` URL — local dev's
-  SQLite default flashes "รองรับเฉพาะฐานข้อมูล PostgreSQL เท่านั้น" instead of
-  attempting a dump. There is nothing to fix here; SQLite dev DBs are
-  disposable by design.
+- Streams a real SQL dump (gzip'd) of the whole database — every table,
+  relationship, and runtime setting — as `itasset-backup-<timestamp>.sql.gz`.
+  This is the safe/complete option for disaster recovery or moving to a
+  new machine; the per-page Excel exports (assets/employees/consumables)
+  only ever cover their own table and are for quick day-to-day
+  record-keeping, not a real backup.
+- **Dispatches on the `DATABASE_URL` scheme** (see "Database dialect
+  support") — `mysqldump` (`--single-transaction --no-tablespaces`) for
+  `mysql://` (current production DB), `pg_dump` (`--no-owner
+  --no-privileges`) for `postgresql://`. Rejected for `sqlite://` (local
+  dev default) — flashes "รองรับเฉพาะฐานข้อมูล MySQL หรือ PostgreSQL เท่านั้น"
+  instead of attempting a dump; SQLite dev DBs are disposable by design,
+  nothing to fix here.
+- Restores via `gunzip -c file.sql.gz | mysql -h <host> -u <user> -p <db>`
+  (MySQL) or `... | docker compose exec -T db psql -U itasset -d itasset`
+  (Postgres, if ever moved back) on the target machine.
+- **`platform/backend/Dockerfile` installs `default-mysql-client`**
+  (provides `mysqldump`) + the pure-Python `PyMySQL` driver — no longer
+  installs `postgresql-client-16`/the PGDG apt repo, since that was
+  Postgres-only plumbing for `pg_dump` version-matching. If this
+  deployment ever moves back to Postgres, that PGDG install step (version
+  must match the `postgres:*` server image tag, since `pg_dump` refuses to
+  dump a server newer than itself) would need reinstating.
 - `subprocess.CalledProcessError` / `FileNotFoundError` (pg_dump missing or
   the DB unreachable) are caught and logged via `logging.getLogger("uvicorn.error")`
   — the user sees a generic Thai failure message, never the raw stderr,
@@ -1433,6 +1496,13 @@ Settings → **AI Mode** tab (`?tab=ai`), supervisor-only (same gate as
 description, and lets legacy case data from a previous system be imported
 via Excel. This is an early prototype: scope was deliberately kept small
 (see "Things to NOT do" below for what was cut and why).
+
+**Currently inactive in production** — this feature is Postgres-only
+(pgvector) and self-disables via `knowledge.is_postgres()` (see "Database
+dialect support"), and production moved to a shared MySQL server. The
+Settings UI still lets a supervisor configure/enable it, but nothing will
+actually happen (no similar-cases panel, no indexing) until this
+deployment is back on Postgres or `is_postgres()`'s guard is revisited.
 
 - **Provider restricted to Gemini or OpenAI only** — Claude and Kimi
   don't expose a public embedding API, and the whole feature is
@@ -2218,10 +2288,19 @@ development is unaffected either way.
   (`NotificationOutbox → Notification → TicketEvent → Ticket →
   ConsumableIssue → Consumable → AssetHistory → Asset → Employee`) is the
   only one where every row is deleted before anything still points at it.
-- Don't downgrade `postgresql-client-16` in `platform/backend/Dockerfile`
-  back to the Debian-default `postgresql-client` package — `pg_dump`
-  refuses to dump a server newer than itself, and the compose `db` service
-  runs `postgres:16-alpine`. See "Database backup".
+- Don't assume Postgres-only SQL syntax is safe anywhere new — production
+  runs MySQL now (see "Database dialect support"). Anything doing interval/
+  date arithmetic, or relying on a Postgres-specific function, needs a
+  dialect branch on `engine.dialect.name`, same shape as MTTR and the
+  backup route.
+- Don't remove `default-mysql-client` from `platform/backend/Dockerfile`
+  — it provides `mysqldump`, which `/settings/backup-database` shells out
+  to for the current MySQL production DB. See "Database backup".
+- Don't expect AI Mode to work against the current production DB just
+  because it's enabled in Settings — it's Postgres-only and silently
+  no-ops via `knowledge.is_postgres()` on MySQL. See "AI Mode knowledge
+  base". This isn't a bug to "fix" by relaxing the guard; pgvector
+  genuinely isn't available on MySQL.
 - Don't add an "Apply" button per item inside `Show-SystemSettingsDialog`
   (the Windows Config dialog) — see "Windows Config dialog". Every item
   ticked applies together from the one shared "ตกลง (Apply)" button; that's
