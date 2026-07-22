@@ -58,3 +58,7 @@ if ($localAccounts.Count -eq 0) {
         Write-Host ('   {0}  ({1})' -f $_.Name, (@{$true='Enabled';$false='Disabled'}[[bool]$_.Enabled]))
     }
 }
+
+Write-Host ''
+Write-Host '8) Update Programs (winget)'
+Write-Host ('   winget available? : {0}' -f (@{$true='YES';$false='NO'}[(Test-WingetAvailable)]))

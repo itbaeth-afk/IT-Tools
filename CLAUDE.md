@@ -93,6 +93,38 @@ Two paths, both supported:
 
 The `/exec` endpoint checks Bearer first, then falls back to `?token=`.
 
+## Web session cookie security (`https_only`, `APP_URL`)
+
+`SessionMiddleware` in `main.py` sets `https_only=settings.app_url.startswith("https://")`
+and `same_site="strict"` — **`https_only` is derived from `APP_URL`, not a
+separate flag.** `APP_URL` was already the documented dev/prod signal
+(`http://127.0.0.1:8765` default for local/LAN use with no TLS in front,
+`https://your-real-host` once real TLS terminates in front of the app —
+Cloudflare, a reverse proxy, an ALB, whatever), so reusing it here means
+there's nothing new to keep in sync, and the default is safe: leave
+`APP_URL` as `http://...` and nothing changes from before this existed.
+
+- This only reads the **env-configured** `Settings.app_url` (checked once
+  at process startup), not the **DB-backed** `runtime_config.app_url()` an
+  admin can edit live from Settings → ระบบ. Middleware is wired up once at
+  import time, before there's a request (or a natural moment to open a DB
+  session) to read a runtime setting from — flipping `https_only` needs a
+  container restart regardless of which source it reads, so there's no
+  real benefit to a live-editable source here, only the cost of adding a
+  startup-time DB dependency to what's really just deployment config.
+- `APP_URL` must be listed under `docker-compose.yml`'s `app:` service
+  `environment:` block to actually reach the container — compose does
+  **not** auto-forward every host `.env` var, same gotcha already hit once
+  with `SERVER_SIGNING_PRIVATE_KEY_B64` (see "Server-authenticity
+  signing"). It's already there; don't remove it.
+- **Rollout order matters, same shape as the signing-key rollout**: only
+  set `APP_URL=https://...` in the real `.env` *after* confirming HTTPS
+  actually works end-to-end (browser loads the real domain over `https://`
+  with a valid cert, no warnings) — flipping it before that makes the
+  browser refuse to store the now-`Secure` session cookie at all over a
+  plain `http://` connection, which silently breaks login for every user
+  until `APP_URL` is reverted.
+
 ## Web admin password change (`/change-password`)
 
 Two distinct paths through the same route, both gated on
@@ -691,6 +723,50 @@ helper rather than adding a new ad-hoc test script.
   and disabled together with the rest of item 7's controls via `$cb7`'s
   `CheckedChanged` handler, same as every other child control in this
   section.
+- **Item 8 (`อัปเดตโปรแกรม` — winget) breaks the checkbox+shared-Apply
+  pattern every other item follows, on purpose.** `winget upgrade --all` is
+  a long-running action (can take several minutes) with streaming,
+  per-package output, not a single instant value to set — it doesn't fit
+  "tick a box, pick a value, everything applies together from one Apply
+  click." Instead it gets its own two buttons (`ตรวจสอบอัปเดต` /
+  `อัปเดตทั้งหมด`) that run immediately when clicked, independent of `$btnOK`.
+  Not gated on `$elevated` either — user-scope package upgrades work fine
+  unelevated; winget itself just skips whatever system-scope package it
+  can't touch without admin, same "best effort" shape as every other item.
+  - `ตรวจสอบอัปเดต` runs `winget upgrade --include-unknown` (list only,
+    nothing changes) so the tech can see what would update before
+    committing. `อัปเดตทั้งหมด` runs `winget upgrade --all --include-unknown
+    --silent --accept-package-agreements --accept-source-agreements`.
+    `--include-unknown` is included on purpose — without it winget skips
+    any package whose installed version it can't determine (shown as
+    "Unknown" in `winget list`), which silently under-covers "update
+    everything supported." The only downside is an occasional redundant
+    reinstall of something already current, not corruption.
+  - `Test-WingetAvailable` (`Get-Command winget`) gates both buttons —
+    disabled with an explanatory message in the output box if winget isn't
+    present (older/stripped-down images may lack "App Installer").
+  - `Start-WingetJob` reads winget's stdout/stderr via **two independent
+    background `System.Threading.Thread` readers + a
+    `System.Windows.Forms.Timer`** polling a `ConcurrentQueue`, not
+    `Register-ObjectEvent`. `Register-ObjectEvent`'s action only runs when
+    the PowerShell engine's event queue is drained, which happens between
+    pipeline commands — but `$form.ShowDialog()` blocks the pipeline thread
+    inside the WinForms message pump for as long as the dialog stays open,
+    so those callbacks would never fire until the dialog already closed. A
+    WinForms `Timer` ticks through that same message pump instead, so it
+    keeps firing while `ShowDialog` is still blocking — this is what lets
+    the output box update live instead of dumping everything at once when
+    the dialog closes.
+  - The two reader threads are independent (one for stdout, one for
+    stderr) rather than one thread reading both streams in turn — if
+    winget fills the stderr pipe buffer while the single thread is still
+    blocked reading stdout (or vice versa), the child process stalls
+    waiting for someone to drain the full pipe, and never reaches the EOF
+    the thread is waiting on either. Two readers can't deadlock each other
+    this way.
+  - `client/test-syssettings.ps1` only checks `Test-WingetAvailable` (the
+    read-only `Get-*`-equivalent for this item) — never calls
+    `Start-WingetJob`, consistent with that script being read-only.
 
 ## IATF 16949 repair-ticket fields
 
@@ -2079,6 +2155,26 @@ development is unaffected either way.
   under "PowerShell quirks". It isn't reliably resolvable in every
   process context the `.exe` runs under, even on a machine where the
   underlying feature works fine.
+- Don't fold item 8 (winget update) into the checkbox+shared-`ตกลง (Apply)`
+  pattern the other 7 items use — see "Windows Config dialog", item 8. It's
+  a long-running action with streaming output, not an instant value to
+  set; it needs its own immediate buttons.
+- Don't use `Register-ObjectEvent` to stream winget's output in
+  `Start-WingetJob` — see item 8 under "Windows Config dialog". Its action
+  only runs when the PowerShell engine's event queue drains, which
+  `$form.ShowDialog()` blocks for as long as the dialog is open, so the
+  callback would never fire until the dialog already closed. Use the
+  `System.Windows.Forms.Timer` + `ConcurrentQueue` pattern already there
+  instead, which ticks through the same WinForms message pump ShowDialog
+  is already pumping.
+- Don't read winget's stdout and stderr with a single thread in
+  `Start-WingetJob` — see item 8 under "Windows Config dialog". If one
+  stream's OS pipe buffer fills while that thread is blocked reading the
+  other stream, the child process stalls and the read that's being waited
+  on never completes either. Use two independent reader threads.
+- Don't drop `--include-unknown` from the winget upgrade commands in item
+  8 — without it, winget silently skips any package whose installed
+  version it can't determine, undercutting "update everything supported."
 - Don't require/verify `current_password` on the forced first-login
   password change — see "Web admin password change". Only a voluntary
   change (not `must_change_password`) should ask for it; the forced path
@@ -2093,6 +2189,22 @@ development is unaffected either way.
   primary location — see "Authentication model". It's deliberately next to
   the exe now so login follows the USB stick across machines;
   `%LOCALAPPDATA%` is only the fallback for a non-writable exe folder.
+- Don't hardcode `https_only=True` (or any permanently-true value) on
+  `SessionMiddleware` — see "Web session cookie security". It must keep
+  deriving from `APP_URL` so local dev (plain `http://127.0.0.1:8765`, no
+  TLS) and any LAN-only deployment with no reverse proxy in front keep
+  working unchanged. A hardcoded `True` breaks login the instant the app
+  isn't reached over real HTTPS.
+- Don't set `APP_URL=https://...` in a real `.env` before HTTPS is actually
+  confirmed working end-to-end — see "Web session cookie security". Same
+  rollout-order hazard as the server-signing key pair: doing it backwards
+  makes the browser refuse to store the session cookie at all, silently
+  locking out every user until it's reverted.
+- Don't add a new env var to `.env.example` without also adding it to
+  `docker-compose.yml`'s `app:` service `environment:` block — compose
+  does not auto-forward every host `.env` value into the container. This
+  already bit `SERVER_SIGNING_PRIVATE_KEY_B64` once and would silently
+  make `APP_URL` inert the same way.
 - Don't reveal *why* `Test-ServerAuthentic` refused a connection anywhere
   in the collector UI — see "Server-authenticity signing". A signature
   failure must look identical to a plain network failure, or a fake

@@ -1742,6 +1742,96 @@ function Set-LocalAccountPassword {
     }
 }
 
+# --- Update installed programs (winget) -------------------------------------
+# Not gated on $elevated like items 1/2/3/6/7 above -- user-scope package
+# upgrades work fine unelevated; winget itself just skips any system-scope
+# package it can't touch without admin, same "best effort" shape as
+# everything else in this dialog. Doesn't fit the checkbox+shared-Apply
+# pattern the other 7 items use: this is a long-running action (can take
+# several minutes) with streaming, per-package output, not a single
+# instant value to set, so it gets its own buttons that run immediately.
+function Test-WingetAvailable {
+    return [bool](Get-Command winget -ErrorAction SilentlyContinue)
+}
+
+function Start-WingetJob {
+    # Reads winget's output via two background reader threads + a WinForms
+    # Timer instead of Register-ObjectEvent. Register-ObjectEvent's action
+    # only runs when the PowerShell engine's event queue is drained, which
+    # happens between pipeline commands -- but $form.ShowDialog() blocks the
+    # pipeline thread inside the WinForms message pump for as long as the
+    # dialog is open, so those callbacks would never fire until the dialog
+    # already closed. A System.Windows.Forms.Timer ticks through that same
+    # message pump, so it keeps firing while ShowDialog is still blocking.
+    param(
+        [string[]]$ArgumentList,
+        [System.Windows.Forms.TextBox]$OutputBox,
+        [System.Windows.Forms.Label]$StatusLabel,
+        [System.Windows.Forms.Control[]]$ButtonsToDisable
+    )
+
+    $OutputBox.Clear()
+    $StatusLabel.Text = 'กำลังทำงาน... (อาจใช้เวลาหลายนาที)'
+    foreach ($c in $ButtonsToDisable) { $c.Enabled = $false }
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'winget'
+    $psi.Arguments = ($ArgumentList -join ' ')
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+
+    try {
+        $proc = [System.Diagnostics.Process]::Start($psi)
+    } catch {
+        $OutputBox.Text = "เรียก winget ไม่สำเร็จ: $($_.Exception.Message)"
+        $StatusLabel.Text = 'ล้มเหลว'
+        foreach ($c in $ButtonsToDisable) { $c.Enabled = $true }
+        return
+    }
+
+    $queue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
+
+    # Two independent reader threads, not one thread reading both streams in
+    # turn -- if winget fills the stderr pipe buffer while this thread is
+    # still blocked reading stdout (or vice versa), the child stalls waiting
+    # for someone to drain the full pipe, and never reaches the EOF this
+    # thread is waiting on either. Two readers can't deadlock each other.
+    $stdoutThread = [System.Threading.Thread]::new([System.Threading.ThreadStart]{
+        while (-not $proc.StandardOutput.EndOfStream) {
+            $queue.Enqueue($proc.StandardOutput.ReadLine())
+        }
+    })
+    $stdoutThread.IsBackground = $true
+    $stdoutThread.Start()
+
+    $stderrThread = [System.Threading.Thread]::new([System.Threading.ThreadStart]{
+        while (-not $proc.StandardError.EndOfStream) {
+            $queue.Enqueue('[stderr] ' + $proc.StandardError.ReadLine())
+        }
+    })
+    $stderrThread.IsBackground = $true
+    $stderrThread.Start()
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 300
+    $tick = {
+        $line = $null
+        while ($queue.TryDequeue([ref]$line)) {
+            $OutputBox.AppendText($line + "`r`n")
+        }
+        if ($proc.HasExited -and $queue.IsEmpty) {
+            $timer.Stop()
+            $StatusLabel.Text = if ($proc.ExitCode -eq 0) { 'เสร็จสิ้น' } else { "เสร็จสิ้น (exit code $($proc.ExitCode))" }
+            foreach ($c in $ButtonsToDisable) { $c.Enabled = $true }
+            $timer.Dispose()
+        }
+    }.GetNewClosure()
+    $timer.Add_Tick($tick)
+    $timer.Start()
+}
+
 # --- The dialog ------------------------------------------------------------
 function Show-SystemSettingsDialog {
     # Replacement design: each section has a master CheckBox ("ทำข้อนี้").
@@ -2054,6 +2144,61 @@ function Show-SystemSettingsDialog {
         $btnShowPw1.Enabled = $en; $btnShowPw2.Enabled = $en
     })
     $y += 130 + 14
+
+    # ----- 8. Update Programs (winget) -----
+    # No shared "ตกลง (Apply)" here -- see the comment above Start-WingetJob:
+    # this runs immediately when clicked, not queued for the batch Apply.
+    $wingetOk = Test-WingetAvailable
+    $gb8 = New-Object System.Windows.Forms.GroupBox
+    $gb8.Location = New-Object System.Drawing.Point(15, $y); $gb8.Size = New-Object System.Drawing.Size($bw, 240)
+    $gb8.Text = ''
+    $form.Controls.Add($gb8)
+
+    $lbl8 = New-Object System.Windows.Forms.Label
+    $lbl8.Text = '8. อัปเดตโปรแกรม (winget) — ทำงานทันทีเมื่อกด ไม่ต้องกด "ตกลง"'
+    $lbl8.Location = New-Object System.Drawing.Point(10, 0); $lbl8.Size = New-Object System.Drawing.Size(640, 22)
+    $lbl8.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $gb8.Controls.Add($lbl8)
+
+    $btnCheck8 = New-Object System.Windows.Forms.Button
+    $btnCheck8.Text = 'ตรวจสอบอัปเดต'
+    $btnCheck8.Location = New-Object System.Drawing.Point(30, 30); $btnCheck8.Size = New-Object System.Drawing.Size(140, 30)
+    $gb8.Controls.Add($btnCheck8)
+
+    $btnUpgrade8 = New-Object System.Windows.Forms.Button
+    $btnUpgrade8.Text = 'อัปเดตทั้งหมด'
+    $btnUpgrade8.Location = New-Object System.Drawing.Point(180, 30); $btnUpgrade8.Size = New-Object System.Drawing.Size(140, 30)
+    $gb8.Controls.Add($btnUpgrade8)
+
+    $lblStatus8 = New-Object System.Windows.Forms.Label
+    $lblStatus8.Location = New-Object System.Drawing.Point(335, 35); $lblStatus8.Size = New-Object System.Drawing.Size(300, 20)
+    $lblStatus8.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
+    $gb8.Controls.Add($lblStatus8)
+
+    $tbOutput8 = New-Object System.Windows.Forms.TextBox
+    $tbOutput8.Location = New-Object System.Drawing.Point(30, 68); $tbOutput8.Size = New-Object System.Drawing.Size(600, 160)
+    $tbOutput8.Multiline = $true
+    $tbOutput8.ReadOnly = $true
+    $tbOutput8.ScrollBars = 'Vertical'
+    $tbOutput8.Font = New-Object System.Drawing.Font('Consolas', 8.5)
+    $gb8.Controls.Add($tbOutput8)
+
+    if (-not $wingetOk) {
+        $btnCheck8.Enabled = $false; $btnUpgrade8.Enabled = $false
+        $tbOutput8.Text = 'ไม่พบ winget บนเครื่องนี้ — ต้องติดตั้ง "App Installer" จาก Microsoft Store ก่อน'
+    }
+
+    $btnCheck8.Add_Click({
+        Start-WingetJob -ArgumentList @('upgrade', '--include-unknown') `
+            -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable @($btnCheck8, $btnUpgrade8)
+    })
+    $btnUpgrade8.Add_Click({
+        Start-WingetJob -ArgumentList @(
+            'upgrade', '--all', '--include-unknown', '--silent',
+            '--accept-package-agreements', '--accept-source-agreements'
+        ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable @($btnCheck8, $btnUpgrade8)
+    })
+    $y += 240 + 14
 
     # ----- Bottom row -----
     $btnElev = New-Object System.Windows.Forms.Button

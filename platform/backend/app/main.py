@@ -412,7 +412,22 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 # go on every response, including error ones, so they sit at the outermost
 # tier of our stack.
 app.add_middleware(AuthGuardMiddleware)
-app.add_middleware(SessionMiddleware, secret_key=settings.session_secret)
+# https_only derives from app_url rather than a separate flag -- app_url
+# already is the documented dev/prod signal ("http://127.0.0.1:8765" for
+# local dev, "https://your-host" once real TLS is in front of the app), so
+# reusing it here means there's nothing new to keep in sync. This only reads
+# the env-configured Settings.app_url (checked once at startup), not the
+# DB-backed runtime_config.app_url() an admin can edit from Settings -> ระบบ
+# -- flipping this needs a container restart either way, so there's no
+# benefit to a live-editable source, and reading the DB here would add a
+# startup-time DB dependency to a decision that's really just deployment
+# config.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.session_secret,
+    https_only=settings.app_url.startswith("https://"),
+    same_site="strict",
+)
 app.add_middleware(SecurityHeadersMiddleware)
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
