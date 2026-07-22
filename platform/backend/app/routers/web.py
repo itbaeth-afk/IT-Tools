@@ -19,8 +19,10 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, nullslast, or_
+from sqlalchemy import func, nullslast, or_, text
 from sqlalchemy.orm import Session
+
+from ..database import engine
 
 from .. import ai_providers, assignment, knowledge, runtime_config, telegram_bot
 from ..auth import (
@@ -2304,12 +2306,15 @@ def report_tickets(
         db.query(func.count(Ticket.id))
     ).filter(Ticket.status == TicketStatus.DONE).scalar() or 0
 
-    # MTTR via PostgreSQL EXTRACT(EPOCH FROM interval) — returns seconds.
-    # Duplicate tickets are excluded: they're not real incidents.
+    # MTTR = avg(resolved_at - created_at) in seconds. Interval arithmetic is
+    # dialect-specific: Postgres EXTRACT(EPOCH FROM interval), MySQL
+    # TIMESTAMPDIFF(SECOND, start, end). Duplicate tickets are excluded.
+    if engine.dialect.name == "mysql":
+        _elapsed_seconds = func.timestampdiff(text("SECOND"), Ticket.created_at, Ticket.resolved_at)
+    else:
+        _elapsed_seconds = func.extract("epoch", Ticket.resolved_at - Ticket.created_at)
     mttr_seconds = _period_filter(
-        db.query(func.avg(
-            func.extract("epoch", Ticket.resolved_at - Ticket.created_at)
-        ))
+        db.query(func.avg(_elapsed_seconds))
     ).filter(
         Ticket.status == TicketStatus.DONE,
         Ticket.resolved_at.isnot(None),
@@ -2958,26 +2963,34 @@ def auto_purge_toggle(
 
 @router.get("/settings/backup-database")
 def backup_database(request: Request, db: Session = Depends(get_db)):
-    """Stream a full `pg_dump` of the live database as a downloadable
+    """Stream a full SQL dump of the live database as a downloadable
     .sql.gz — the safe/complete option for disaster recovery or moving to a
     new machine (restores every table, relationship, and setting, unlike
     the per-page Excel exports which only cover their own table).
+
+    Works for both MySQL (mysqldump) and PostgreSQL (pg_dump); SQLite dev
+    databases are disposable by design, so they're rejected here.
     """
     require_supervisor(request, db)
     url = urllib.parse.urlparse(get_settings().database_url)
-    if not url.scheme.startswith("postgresql"):
-        return flash("/settings?tab=purge",
-                     "รองรับเฉพาะฐานข้อมูล PostgreSQL เท่านั้น (ไม่ใช่บนเครื่อง dev ที่ใช้ SQLite)",
-                     "danger")
     log = logging.getLogger("uvicorn.error")
-    env = {**os.environ, "PGPASSWORD": url.password or ""}
+    if url.scheme.startswith("mysql"):
+        env = {**os.environ, "MYSQL_PWD": url.password or ""}
+        cmd = ["mysqldump", "-h", url.hostname or "127.0.0.1",
+               "-P", str(url.port or 3306), "-u", url.username or "root",
+               "--single-transaction", "--no-tablespaces",
+               url.path.lstrip("/")]
+    elif url.scheme.startswith("postgresql"):
+        env = {**os.environ, "PGPASSWORD": url.password or ""}
+        cmd = ["pg_dump", "-h", url.hostname, "-p", str(url.port or 5432),
+               "-U", url.username, "--no-owner", "--no-privileges",
+               url.path.lstrip("/")]
+    else:
+        return flash("/settings?tab=purge",
+                     "รองรับเฉพาะฐานข้อมูล MySQL หรือ PostgreSQL เท่านั้น (ไม่ใช่บนเครื่อง dev ที่ใช้ SQLite)",
+                     "danger")
     try:
-        result = subprocess.run(
-            ["pg_dump", "-h", url.hostname, "-p", str(url.port or 5432),
-             "-U", url.username, "--no-owner", "--no-privileges",
-             url.path.lstrip("/")],
-            env=env, capture_output=True, check=True,
-        )
+        result = subprocess.run(cmd, env=env, capture_output=True, check=True)
     except (subprocess.CalledProcessError, FileNotFoundError) as exc:
         detail = exc.stderr.decode(errors="replace") if isinstance(exc, subprocess.CalledProcessError) else str(exc)
         log.error("backup_database failed: %s", detail)
