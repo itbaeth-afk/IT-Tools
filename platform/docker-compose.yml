@@ -1,34 +1,14 @@
 services:
-  db:
-    # pgvector/pgvector:pg16 is a drop-in replacement for postgres:16-alpine
-    # (same Postgres 16, same volume format) with the pgvector extension
-    # precompiled in -- needed for AI Mode's similar-case search
-    # (CREATE EXTENSION vector). See CLAUDE.md "AI Mode knowledge base".
-    image: pgvector/pgvector:pg16
-    container_name: itasset-db
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-itasset}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
-      POSTGRES_DB: ${POSTGRES_DB:-itasset}
-    volumes:
-      - ./data/pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-itasset} -d ${POSTGRES_DB:-itasset}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
+  # No local database service — this deployment uses the shared MySQL server
+  # running on the host (192.168.40.109:3306), same as demo-lolane/wms. The
+  # connection string lives in .env as DATABASE_URL. AI Mode (pgvector) is
+  # not available on MySQL and self-disables (knowledge.is_postgres()).
   app:
     build: ./backend
-    container_name: itasset-app
+    container_name: it-tools-app
     restart: unless-stopped
-    depends_on:
-      db:
-        condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-itasset}:${POSTGRES_PASSWORD:-changeme}@db:5432/${POSTGRES_DB:-itasset}
-      APP_URL: ${APP_URL:-http://127.0.0.1:8765}
+      DATABASE_URL: ${DATABASE_URL}
       API_TOKEN: ${API_TOKEN}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
@@ -36,6 +16,7 @@ services:
       TICKET_PREFIX: ${TICKET_PREFIX:-RT}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       APP_NAME: "IT Asset & Repair Platform"
+      APP_URL: ${APP_URL:-http://127.0.0.1:8409}
       SERVER_SIGNING_PRIVATE_KEY_B64: ${SERVER_SIGNING_PRIVATE_KEY_B64:-}
     ports:
       - "${APP_PORT:-8000}:8000"
@@ -43,3 +24,17 @@ services:
       # Mount docs/ read-only so `docker compose exec app python import_xlsx.py /docs`
       # can read the user's existing spreadsheets for the initial import.
       - ../docs:/docs:ro
+
+  # Cloudflare Tunnel — exposes the dashboard at https://it-tools.bitsoft.app.
+  # Remotely-managed (token) tunnel; ingress route is set in the Cloudflare
+  # Zero Trust dashboard and should point at http://app:8000 (this service
+  # shares the compose network with `app`, so no host port is needed).
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: it-tools-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    depends_on:
+      - app

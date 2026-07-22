@@ -339,7 +339,7 @@ class Branch(Base):
     __tablename__ = "branches"
     id = Column(Integer, primary_key=True)
     name = Column(String(50), unique=True, nullable=False)
-    enabled = Column(Boolean, default=True, nullable=False, server_default="true")
+    enabled = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, server_default=func.now())
 
 
