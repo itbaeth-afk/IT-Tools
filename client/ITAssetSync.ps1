@@ -2503,6 +2503,27 @@ if ($env:ITASSET_DIAG_MODE -eq '1') {
 # can dot-source this file and call functions like Get-SystemInfo headlessly.
 if (-not $env:ITASSET_LIBRARY_MODE) {
     try {
+        # Single-instance guard. A `Global\` named Mutex is machine-wide (not
+        # per-session), so two copies launched under different Windows logins
+        # (e.g. one local, one over RDP) still block each other -- two copies
+        # racing the same session.json cache file, or two winget jobs firing
+        # at once, produced confusing errors, not corruption, but there's no
+        # reason to allow it. Creating a Global mutex can fail on a locked-down
+        # machine (permissions); fail OPEN (let the app launch normally) in
+        # that case rather than block every launch over an unrelated quirk --
+        # missing this check occasionally is far cheaper than the app
+        # refusing to start at all.
+        try {
+            $createdNew = $false
+            $script:AppMutex = New-Object System.Threading.Mutex($true, 'Global\ITAssetSync_SingleInstance', [ref]$createdNew)
+            if (-not $createdNew) {
+                [System.Windows.Forms.MessageBox]::Show(
+                    'โปรแกรม IT Asset Sync กำลังทำงานอยู่แล้ว กรุณาใช้หน้าต่างที่เปิดอยู่',
+                    'กำลังทำงานอยู่แล้ว', 'OK', 'Information') | Out-Null
+                exit 0
+            }
+        } catch {}
+
         $script:Config = Read-Config
         $script:Session = $null
         # Step 1: ensure we have a server URL. First-run installations have no

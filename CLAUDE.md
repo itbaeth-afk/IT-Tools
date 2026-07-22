@@ -684,6 +684,24 @@ the 4 category labels).
   static token and the Bearer header together when logged in, unchanged
   — that dual-send is fine (harmless, server-documented) once nothing can
   reach it without logging in first.
+- **Single-instance guard**: a `Global\ITAssetSync_SingleInstance` named
+  `System.Threading.Mutex`, acquired right at the top of the entry point
+  (before even `Read-Config`), refuses a second launch with a MessageBox
+  and `exit 0` instead of opening a second copy. `Global\` (not a plain
+  session-local name) so it blocks across different Windows logins on the
+  same machine too (e.g. one local session, one over RDP) — two copies
+  racing the same `session.json` cache file, or two winget jobs (item 8)
+  firing at once, produced confusing errors rather than corruption, but
+  there was no reason to allow it. Mutex creation is wrapped in its own
+  `try {} catch {}` that **fails open** (lets the app launch normally) if
+  acquiring a `Global` mutex itself errors (can happen on a locked-down
+  machine) — missing this check occasionally is far cheaper than the app
+  refusing to start at all over an unrelated permission quirk. Held via
+  `$script:AppMutex` for the process's lifetime; released automatically
+  by Windows when the process exits, no explicit `ReleaseMutex()` needed.
+  Verified with two real processes: second launch while the first holds
+  the mutex correctly fails to acquire it; a third launch after the first
+  exits correctly acquires it again.
 
 ## Windows Config dialog (`Show-SystemSettingsDialog`, collector)
 
@@ -2081,6 +2099,13 @@ development is unaffected either way.
   mandatory". Login must gate entry to `Show-MainWindow`; silently
   falling through on a canceled/closed login dialog is the exact bug that
   let the collector be used with no login at all.
+- Don't remove or block-on-error the single-instance `Global\
+  ITAssetSync_SingleInstance` Mutex check in the collector entry point —
+  see "Single-instance guard". It must stay wrapped in its own
+  fail-open `try {} catch {}`; a permission quirk acquiring a `Global`
+  mutex on some locked-down machine must never prevent the app from
+  launching at all, it should just silently skip the duplicate-instance
+  check that one time.
 - Don't put `.table-wrap.scrollable`'s `max-height`/`overflow-y` on `.table-wrap`
   itself — it has to go on the nested `.table-responsive`, or the sticky
   `thead th` resolves against the wrong scroll ancestor and scrolls away with
