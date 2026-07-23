@@ -23,17 +23,16 @@ could be retargeted without rewriting it.
 
 ## Production deployment
 
-**Moved off TrueNAS** (was `192.168.0.177:47821`, local Postgres) to a new
-EC2/Lightsail host, reached via SSH the same way as before — the exact new
-host address and repo path are **not yet documented here** (confirm with
-the team before assuming a path; the old TrueNAS path
-`/mnt/BAE_Network/it-tools/` and pool `BAE_Network` no longer apply,
-that box is retired for this app). Fill this in once confirmed:
+**Moved off the old TrueNAS box** (was `192.168.0.177:47821`, local
+Postgres). The new production host address and repo path are **not yet
+documented here** — confirm with the team before assuming either (the old
+TrueNAS path `/mnt/BAE_Network/it-tools/` and pool `BAE_Network` no longer
+apply, that box is retired for this app). Fill this in once confirmed:
 
 | Item | Value |
 |---|---|
-| Host | *(TBD — new EC2/Lightsail instance)* |
-| Files | *(TBD — new repo path)* |
+| Host | *(TBD — confirm with team)* |
+| Files | *(TBD — confirm with team)* |
 | Compose file | `platform/docker-compose.yml` (path relative to repo root, unchanged) |
 | External URL | `https://it-tools.bitsoft.app` (via Cloudflare Tunnel, see below) |
 
@@ -50,7 +49,7 @@ Two things changed together in the move:
   not in this repo.
 
 Deploy commands are the same shape as the old TrueNAS ones, just a
-different host/path once confirmed:
+different host/path once the production host is confirmed:
 ```bash
 # Update to latest code — run from the REPO ROOT (not platform/), since
 # git pull needs the repo root but docker compose needs the compose file
