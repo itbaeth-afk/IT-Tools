@@ -3071,6 +3071,18 @@ def restore_database(
     else:
         sql = raw
 
+    # Guard against a wrong/garbage upload before touching the DB: a real
+    # dump always carries DDL or data statements. Without this, feeding an
+    # unrelated file to the client yields a cryptic low-level error (a stray
+    # line can even be read as a \connect directive — hence the confusing
+    # "Unknown server host ..."), and the scary "restored partially" message
+    # fires although nothing actually ran.
+    lowered = sql.lower()
+    if b"create table" not in lowered and b"insert into" not in lowered:
+        return flash("/settings?tab=purge",
+                     "ไฟล์นี้ไม่ใช่ไฟล์สำรองข้อมูลที่ถูกต้อง (ไม่พบคำสั่ง SQL เช่น CREATE TABLE) "
+                     "— กรุณาเลือกไฟล์ที่ได้จากปุ่ม “ดาวน์โหลดไฟล์สำรองข้อมูล”", "danger")
+
     # Release our own DB transaction BEFORE the restore runs. The queries
     # above (require_supervisor, verify_password) opened a transaction that
     # holds a shared metadata lock on `users`; the dump's `DROP TABLE users`
