@@ -899,12 +899,11 @@
             </form>
 
             <hr>
-            <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-test data-provider="gemini"
-                    {% if ai_provider and ai_provider != 'gemini' %}disabled{% endif %}>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-test data-provider="gemini" disabled>
               <i class="bi bi-wifi"></i> ทดสอบ &amp; โหลดรายการโมเดล
             </button>
             <span class="small ms-2" data-ai-test-result="gemini"></span>
-            <div class="small text-muted mt-2">ทดสอบด้วย API key ที่บันทึกไว้ (บันทึกก่อน) แล้วจะดึงรายชื่อโมเดลที่ใช้ได้มาให้เลือกในช่องด้านบน</div>
+            <div class="small text-muted mt-2">กด “แก้ไข” ก่อนจึงจะกดทดสอบได้ — ทดสอบด้วย API key ที่บันทึกไว้ แล้วจะดึงรายชื่อโมเดลที่ใช้ได้มาให้เลือกในช่องด้านบน</div>
           </div>
         </div>
 
@@ -974,12 +973,11 @@
             </form>
 
             <hr>
-            <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-test data-provider="openai"
-                    {% if ai_provider and ai_provider != 'openai' %}disabled{% endif %}>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-test data-provider="openai" disabled>
               <i class="bi bi-wifi"></i> ทดสอบ &amp; โหลดรายการโมเดล
             </button>
             <span class="small ms-2" data-ai-test-result="openai"></span>
-            <div class="small text-muted mt-2">ทดสอบด้วย API key ที่บันทึกไว้ (บันทึกก่อน) แล้วจะดึงรายชื่อโมเดลที่ใช้ได้มาให้เลือกในช่องด้านบน</div>
+            <div class="small text-muted mt-2">กด “แก้ไข” ก่อนจึงจะกดทดสอบได้ — ทดสอบด้วย API key ที่บันทึกไว้ แล้วจะดึงรายชื่อโมเดลที่ใช้ได้มาให้เลือกในช่องด้านบน</div>
           </div>
         </div>
 
@@ -1649,6 +1647,9 @@ document.querySelectorAll('[data-edit-toggle]').forEach((btn) => {
     card.classList.add('is-editing');
     card.querySelectorAll('fieldset').forEach(f => f.disabled = false);
     card.querySelectorAll('.edit-actions').forEach(el => el.classList.remove('d-none'));
+    // The AI "ทดสอบ & โหลดรายการโมเดล" button lives outside the fieldset but
+    // is only meaningful while editing — unlock it together with the fields.
+    card.querySelectorAll('[data-ai-test]').forEach(b => b.disabled = false);
     btn.style.display = 'none';
     // Focus the first input for immediate typing.
     const first = card.querySelector('fieldset input, fieldset select, fieldset textarea');

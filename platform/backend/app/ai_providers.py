@@ -131,7 +131,10 @@ def _list_models_gemini(api_key: str, timeout: float) -> dict[str, list[str]]:
             embed.append(name)
         if "generateContent" in methods:
             chat.append(name)
-    return {"embed": sorted(set(embed)), "chat": sorted(set(chat))}
+    # Gemini's list API has no creation date; reverse the name sort so higher
+    # version numbers (e.g. gemini-2.5 before 1.5, embedding-004 before 003)
+    # surface first — a best-effort "newest first".
+    return {"embed": sorted(set(embed), reverse=True), "chat": sorted(set(chat), reverse=True)}
 
 
 def _list_models_openai(api_key: str, timeout: float) -> dict[str, list[str]]:
@@ -142,11 +145,13 @@ def _list_models_openai(api_key: str, timeout: float) -> dict[str, list[str]]:
     except httpx.HTTPError as e:
         raise AiProviderError(f"เชื่อมต่อ OpenAI ไม่สำเร็จ: {e}") from e
     _require(resp.status_code == 200, f"OpenAI ตอบกลับผิดพลาด ({resp.status_code}): {resp.text[:300]}")
-    ids = [m.get("id", "") for m in resp.json().get("data", [])]
-    # OpenAI's /models isn't tagged by capability, so classify by id.
+    # Newest first: OpenAI returns a `created` unix timestamp per model.
+    data = sorted(resp.json().get("data", []), key=lambda m: m.get("created", 0), reverse=True)
+    ids = [m.get("id", "") for m in data]
+    # /models isn't tagged by capability, so classify by id (order preserved).
     embed = [i for i in ids if "embedding" in i]
     chat = [i for i in ids if i.startswith(("gpt", "o1", "o3", "o4", "chatgpt"))]
-    return {"embed": sorted(set(embed)), "chat": sorted(set(chat))}
+    return {"embed": embed, "chat": chat}
 
 
 # === chat completion (import column-mapping guess only) =====================
