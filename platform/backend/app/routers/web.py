@@ -16,7 +16,7 @@ from typing import Iterable
 
 import openpyxl
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, nullslast, or_, text
@@ -3002,6 +3002,112 @@ def backup_database(request: Request, db: Session = Depends(get_db)):
         media_type="application/gzip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# Generous ceiling for an uploaded backup — this app's DB is tiny (dozens of
+# assets), so anything above this is almost certainly a wrong/corrupt file,
+# and we read the whole upload into memory before piping it to the client.
+_RESTORE_MAX_BYTES = 100 * 1024 * 1024  # 100 MB
+
+
+@router.post("/settings/restore-database")
+def restore_database(
+    request: Request, db: Session = Depends(get_db),
+    file: UploadFile | None = File(None),
+    password: str = Form(""),
+):
+    """Restore the entire database from an uploaded .sql.gz (or .sql) backup
+    produced by /settings/backup-database.
+
+    DESTRUCTIVE: a mysqldump/pg_dump carries DROP TABLE + CREATE for every
+    table, so this OVERWRITES all current data — business rows, login
+    accounts, and runtime settings alike — with the file's contents; there
+    is no undo. Guarded three ways to prevent an accidental restore:
+    supervisor-only, the admin must re-enter their own password, and the UI
+    forces them to type RESTORE before the button enables. Dispatches on the
+    DATABASE_URL scheme exactly like backup_database (the `mysql` client for
+    mysql://, `psql` for postgresql://); SQLite dev DBs are rejected.
+
+    Sync (not async) on purpose: `subprocess.run` blocks, so FastAPI runs
+    this in its threadpool instead of stalling the event loop for the whole
+    restore.
+    """
+    me = require_supervisor(request, db)
+    log = logging.getLogger("uvicorn.error")
+
+    # Password gate first — mirrors full-reset. A wrong password reopens the
+    # modal with the field marked and does nothing destructive.
+    if not verify_password(password, me.password_hash):
+        page_ctx = _settings_page_ctx(request, db, "purge")
+        return form_error(request, db, "settings.html", page_ctx,
+                          open_modal="restoreConfirmModal",
+                          errors={"password": "รหัสผ่านไม่ถูกต้อง"})
+
+    filename = (file.filename or "") if file else ""
+    if not file or not filename:
+        return flash("/settings?tab=purge", "ไม่ได้แนบไฟล์สำรองข้อมูล", "danger")
+    if not (filename.lower().endswith(".sql.gz")
+            or filename.lower().endswith(".sql")
+            or filename.lower().endswith(".gz")):
+        return flash("/settings?tab=purge",
+                     "ไฟล์ต้องเป็นไฟล์สำรองข้อมูลนามสกุล .sql.gz หรือ .sql เท่านั้น", "danger")
+
+    raw = file.file.read()
+    if not raw:
+        return flash("/settings?tab=purge", "ไฟล์สำรองข้อมูลว่างเปล่า", "danger")
+    if len(raw) > _RESTORE_MAX_BYTES:
+        return flash("/settings?tab=purge",
+                     f"ไฟล์ใหญ่เกินขีดจำกัด {_RESTORE_MAX_BYTES // (1024 * 1024)} MB", "danger")
+
+    # .sql.gz is gzip-compressed (magic bytes 1f 8b); a plain .sql is used
+    # as-is, so a backup renamed or already decompressed still restores.
+    if raw[:2] == b"\x1f\x8b":
+        try:
+            sql = gzip.decompress(raw)
+        except (OSError, EOFError) as exc:
+            log.error("restore_database gunzip failed: %s", exc)
+            return flash("/settings?tab=purge",
+                         "ไฟล์สำรองข้อมูลเสียหาย หรือไม่ใช่ไฟล์ .sql.gz ที่ถูกต้อง", "danger")
+    else:
+        sql = raw
+
+    # Release our own DB transaction BEFORE the restore runs. The queries
+    # above (require_supervisor, verify_password) opened a transaction that
+    # holds a shared metadata lock on `users`; the dump's `DROP TABLE users`
+    # needs an exclusive MDL and would block on our still-open transaction —
+    # which only closes when this request ends, i.e. after the subprocess.
+    # That is a self-deadlock (MySQL `lock_wait_timeout` ~ 1 year). Closing
+    # here rolls the transaction back and frees the lock so DROP can proceed.
+    db.close()
+
+    url = urllib.parse.urlparse(get_settings().database_url)
+    if url.scheme.startswith("mysql"):
+        env = {**os.environ, "MYSQL_PWD": url.password or ""}
+        cmd = ["mysql", "-h", url.hostname or "127.0.0.1",
+               "-P", str(url.port or 3306), "-u", url.username or "root",
+               url.path.lstrip("/")]
+    elif url.scheme.startswith("postgresql"):
+        env = {**os.environ, "PGPASSWORD": url.password or ""}
+        cmd = ["psql", "-h", url.hostname, "-p", str(url.port or 5432),
+               "-U", url.username, "-v", "ON_ERROR_STOP=1",
+               "-d", url.path.lstrip("/")]
+    else:
+        return flash("/settings?tab=purge",
+                     "รองรับเฉพาะฐานข้อมูล MySQL หรือ PostgreSQL เท่านั้น (ไม่ใช่บนเครื่อง dev ที่ใช้ SQLite)",
+                     "danger")
+
+    try:
+        subprocess.run(cmd, env=env, input=sql, capture_output=True, check=True)
+    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        detail = exc.stderr.decode(errors="replace") if isinstance(exc, subprocess.CalledProcessError) else str(exc)
+        log.error("restore_database failed: %s", detail)
+        return flash("/settings?tab=purge",
+                     "กู้คืนข้อมูลล้มเหลว ฐานข้อมูลอาจถูกกู้คืนเพียงบางส่วน กรุณาตรวจสอบหรือติดต่อผู้ดูแลระบบ", "danger")
+
+    # The dump replaces the users table too, so the current session may now
+    # point at a changed/removed account — tell them to sign in again.
+    return flash("/settings?tab=purge",
+                 "กู้คืนข้อมูลจากไฟล์สำรองเรียบร้อยแล้ว — หากข้อมูลบัญชีเข้าระบบเปลี่ยนไป กรุณาออกจากระบบแล้วเข้าใหม่", "success")
 
 
 def _full_reset_preview(db: Session) -> dict:

@@ -1056,6 +1056,24 @@
           </div>
         </div>
 
+        {# ── กู้คืนข้อมูล ── #}
+        <div class="card mb-3 border-warning">
+          <div class="card-body">
+            <h2 class="card-title h5 text-warning-emphasis"><i class="bi bi-cloud-arrow-up"></i> กู้คืนข้อมูล (Restore Database)</h2>
+            <div class="alert alert-warning small mb-3">
+              <i class="bi bi-exclamation-triangle-fill"></i>
+              <strong>คำเตือน:</strong> การกู้คืนจะ <strong>เขียนทับข้อมูลทั้งหมดในระบบปัจจุบัน</strong>
+              ด้วยข้อมูลจากไฟล์สำรองที่เลือก — รวมถึงพนักงาน อุปกรณ์ ใบแจ้งซ่อม วัสดุสิ้นเปลือง
+              ตลอดจน <strong>บัญชีผู้ใช้เข้าระบบและการตั้งค่าทั้งหมด</strong>
+              ข้อมูลปัจจุบันจะถูกแทนที่อย่างถาวรและ <strong>ไม่สามารถย้อนกลับได้</strong><br>
+              <span class="text-muted">แนะนำให้ "ดาวน์โหลดไฟล์สำรองข้อมูล" ของปัจจุบันเก็บไว้ก่อนทุกครั้ง</span>
+            </div>
+            <button type="button" class="btn btn-warning" data-bs-toggle="modal" data-bs-target="#restoreConfirmModal">
+              <i class="bi bi-upload"></i> กู้คืนจากไฟล์สำรองข้อมูล…
+            </button>
+          </div>
+        </div>
+
         {# ── การลบอัตโนมัติ ── #}
         <div class="card mb-3">
           <div class="card-body">
@@ -1559,6 +1577,54 @@
     </div>
   </div>
 </div>
+
+{# === Restore confirm modal (supervisor only) === #}
+{% set restore_open = (open_modal == 'restoreConfirmModal') %}
+<div class="modal fade" id="restoreConfirmModal" tabindex="-1" aria-hidden="true"
+     data-reopen="{% if restore_open %}true{% endif %}">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form method="post" action="/settings/restore-database" enctype="multipart/form-data">
+        <div class="modal-header border-warning">
+          <h5 class="modal-title text-warning-emphasis">
+            <i class="bi bi-exclamation-triangle-fill"></i> ยืนยันการกู้คืนข้อมูล
+          </h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="alert alert-warning small mb-3">
+            <strong>การกู้คืนจะเขียนทับข้อมูลทั้งหมดในระบบปัจจุบัน</strong>
+            ด้วยข้อมูลจากไฟล์สำรองที่เลือก — ข้อมูลเดิมทั้งหมด (รวมบัญชีผู้ใช้เข้าระบบและการตั้งค่า)
+            จะถูกแทนที่และ <strong>ไม่สามารถย้อนกลับได้</strong>
+          </div>
+          <div class="mb-3">
+            <label for="restoreFile" class="form-label small">เลือกไฟล์สำรองข้อมูล <span class="text-muted">(.sql.gz หรือ .sql)</span></label>
+            <input type="file" class="form-control" id="restoreFile" name="file" accept=".gz,.sql" required>
+          </div>
+          <div class="mb-3">
+            <label for="restoreConfirm" class="form-label small">
+              พิมพ์ <code>RESTORE</code> เพื่อยืนยัน
+            </label>
+            <input type="text" class="form-control" id="restoreConfirm" autocomplete="off">
+          </div>
+          <div class="mb-1">
+            <label class="form-label fw-semibold"><i class="bi bi-lock"></i> ยืนยันด้วยรหัสผ่านของคุณ</label>
+            <input type="password" class="form-control {% if restore_open and 'password' in form_errors %}is-invalid{% endif %}"
+                   name="password" id="restorePassword"
+                   required autocomplete="current-password" placeholder="รหัสผ่านปัจจุบัน">
+            {% if restore_open and 'password' in form_errors %}<div class="invalid-feedback">{{ form_errors.password }}</div>{% endif %}
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-warning" id="restoreBtn" disabled>
+            <i class="bi bi-upload"></i> ยืนยันกู้คืนข้อมูล
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
 {% endif %}
 {% endblock %}
 
@@ -1630,6 +1696,34 @@ if (fullResetModal) {
       btn.disabled = (confirmInput.value !== 'RESET');
     });
   }
+}
+
+// Restore modal: enable submit only once a file is chosen AND RESTORE typed.
+// (Password is verified server-side; a wrong one reopens the modal — the file
+// must be re-selected then, since browsers can't repopulate a file input.)
+const restoreModal = document.getElementById('restoreConfirmModal');
+if (restoreModal) {
+  const fileInput = document.getElementById('restoreFile');
+  const confirmInput = document.getElementById('restoreConfirm');
+  const pw = document.getElementById('restorePassword');
+  const btn = document.getElementById('restoreBtn');
+  const sync = function () {
+    if (btn) btn.disabled = !(fileInput && fileInput.files.length > 0
+                              && confirmInput && confirmInput.value === 'RESTORE');
+  };
+  restoreModal.addEventListener('show.bs.modal', function () {
+    if (fileInput) fileInput.value = '';
+    if (confirmInput) confirmInput.value = '';
+    sync();
+  });
+  restoreModal.addEventListener('shown.bs.modal', function () {
+    if (fileInput) fileInput.focus();
+  });
+  restoreModal.addEventListener('hidden.bs.modal', function () {
+    if (pw) pw.value = '';
+  });
+  if (fileInput) fileInput.addEventListener('change', sync);
+  if (confirmInput) confirmInput.addEventListener('input', sync);
 }
 </script>
 {% endblock %}
