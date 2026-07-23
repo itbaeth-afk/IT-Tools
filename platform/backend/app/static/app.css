@@ -1419,3 +1419,29 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 .switch-provider.form-check-input:focus {
   box-shadow: 0 0 0 .25rem rgba(22, 163, 74, .25);
 }
+
+/* === Branding: logo + app-name effects ================================
+   The .has-logo modifier is only added when a logo is actually uploaded,
+   so a logo-less install keeps the original inline icon+name layout and
+   nothing shifts. Effects read `currentColor`, so effect=none with no
+   custom colour inherits the theme colour (white in the sidebar, ink on
+   the login card) and is visually identical to before this existed. */
+.brand-logo { max-height: 40px; max-width: 100%; object-fit: contain; display: block; }
+.brand-logo-sm { max-height: 26px; }
+.brand-logo-lg { max-height: 72px; margin: 0 auto 10px; }
+
+.sidebar .brand.has-logo { flex-direction: column; align-items: flex-start; gap: 8px; }
+.login-card .brand.has-logo { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+
+.brand-name { line-height: 1.2; }
+.brand-fx-gradient {
+  background-image: linear-gradient(90deg, var(--brand-c1, #38bdf8), var(--brand-c2, #6366f1));
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; color: transparent;
+}
+.brand-fx-glow { text-shadow: 0 0 6px currentColor, 0 0 14px currentColor; }
+.brand-fx-shadow { text-shadow: 2px 2px 3px rgba(0, 0, 0, .45); }
+.brand-fx-outline {
+  -webkit-text-fill-color: transparent;
+  -webkit-text-stroke: 1px currentColor;
+}

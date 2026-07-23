@@ -1,8 +1,12 @@
 {% extends "base.html" %}
+{% from "_branding.html" import brand_logo, brand_name with context %}
 {% block guest %}
 <div class="login-shell">
   <div class="login-card">
-    <div class="brand"><i class="bi bi-qr-code-scan"></i> {{ app_name }}</div>
+    <div class="brand {% if brand.has_logo %}has-logo{% endif %}">
+      {% if brand.has_logo %}{{ brand_logo('brand-logo-lg') }}{% else %}<i class="bi bi-qr-code-scan"></i>{% endif %}
+      {{ brand_name() }}
+    </div>
     <div class="subtitle">Smart Login — สแกนเพื่อแจ้งซ่อม</div>
 
     {% set msg = request.query_params.get('msg') %}

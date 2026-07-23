@@ -293,6 +293,7 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
         "/login", "/logout", "/forgot-password", "/reset-password",
         "/totp-challenge", "/robots.txt", "/favicon.ico",
         "/login-qr", "/login-qr/status",
+        "/branding/logo", "/branding/font",
     }
     # Anything under these URL prefixes requires role=supervisor. Admins
     # who try to hit these get the 403 branded error page. The Settings
@@ -453,11 +454,19 @@ def _render_error(request: Request, code: int, detail: str | None = None):
         code, ("เกิดข้อผิดพลาด", "request ของท่านไม่สามารถดำเนินการได้")
     )
     ctx_user = request.session.get("user") if hasattr(request, "session") else None
+    # Error pages extend base.html, which now references `brand` for the app
+    # name/logo. Provide a static default here (env name, no logo/styling)
+    # rather than reading the DB -- an error page (especially a 500) must not
+    # depend on a working DB session to render.
+    brand = {"name": settings.app_name, "font": "'Sarabun', sans-serif",
+             "color": "", "color2": "", "effect": "none", "has_logo": False,
+             "has_font": False, "font_format": ""}
     return _error_templates.TemplateResponse(
         "error.html",
         {
             "request": request,
             "app_name": settings.app_name,
+            "brand": brand,
             "user": ctx_user,
             "code": code,
             "title": title,

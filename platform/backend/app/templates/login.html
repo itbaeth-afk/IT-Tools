@@ -1,8 +1,12 @@
 {% extends "base.html" %}
+{% from "_branding.html" import brand_logo, brand_name with context %}
 {% block guest %}
 <div class="login-shell">
   <div class="login-card">
-    <div class="brand"><i class="bi bi-pc-display-horizontal"></i> {{ app_name }}</div>
+    <div class="brand {% if brand.has_logo %}has-logo{% endif %}">
+      {% if brand.has_logo %}{{ brand_logo('brand-logo-lg') }}{% else %}<i class="bi bi-pc-display-horizontal"></i>{% endif %}
+      {{ brand_name() }}
+    </div>
     <div class="subtitle">เข้าสู่ระบบเพื่อจัดการอุปกรณ์และใบแจ้งซ่อม</div>
 
     {% set msg = request.query_params.get('msg') %}
@@ -14,19 +18,37 @@
       <div class="alert alert-danger py-2" role="alert">{{ error }}</div>
     {% endif %}
 
-    <form method="post" action="/login">
+    <form method="post" action="/login" id="login-form">
       <div class="mb-3">
         <label class="form-label" for="login-username">ชื่อผู้ใช้</label>
-        <input class="form-control" id="login-username" name="username" autofocus required>
+        <input class="form-control" id="login-username" name="username"
+               list="remembered-ids" autocomplete="username" autofocus required>
+        <datalist id="remembered-ids"></datalist>
       </div>
-      <div class="mb-3">
+      <div class="mb-2">
         <label class="form-label" for="login-password">รหัสผ่าน</label>
         <input class="form-control" id="login-password" name="password" type="password" required>
+      </div>
+      <div class="form-check mb-3">
+        <input class="form-check-input" type="checkbox" id="remember-id" checked>
+        <label class="form-check-label small" for="remember-id">จดจำชื่อผู้ใช้นี้ไว้ในเครื่องนี้</label>
       </div>
       <button class="btn btn-primary w-100" type="submit">
         <i class="bi bi-box-arrow-in-right" aria-hidden="true"></i> เข้าสู่ระบบ
       </button>
     </form>
+
+    {# Remembered usernames -- click a chip to fill the field, "×" to forget
+       just that one, or "ลบทั้งหมด" to clear all. Stored in localStorage on
+       this device only (never sent to the server). Hidden when the list is
+       empty. #}
+    <div id="remembered-panel" class="mt-3 d-none">
+      <div class="d-flex justify-content-between align-items-center mb-1">
+        <span class="small text-muted">ชื่อผู้ใช้ที่จดจำไว้</span>
+        <button type="button" id="forget-all" class="btn btn-link btn-sm p-0 text-danger text-decoration-none">ลบทั้งหมด</button>
+      </div>
+      <div id="remembered-chips" class="d-flex flex-wrap gap-2"></div>
+    </div>
 
     <div class="mt-3 text-center small">
       <a href="/forgot-password" class="text-decoration-none">ลืมรหัสผ่าน?</a>
@@ -46,5 +68,72 @@
   // carries into the next login, even when the browser tab itself isn't
   // closed between logout and the next login.
   sessionStorage.removeItem('dashboardCarouselPaused');
+
+  // "จดจำชื่อผู้ใช้" -- a per-device list of usernames kept in localStorage,
+  // never sent to the server. Ticking the box on submit adds the typed name;
+  // unticking removes it. Chips let the user pick or forget saved names.
+  (function () {
+    var KEY = 'remembered_usernames';
+    var input = document.getElementById('login-username');
+    var datalist = document.getElementById('remembered-ids');
+    var panel = document.getElementById('remembered-panel');
+    var chips = document.getElementById('remembered-chips');
+    var remember = document.getElementById('remember-id');
+    var form = document.getElementById('login-form');
+
+    function load() {
+      try { return JSON.parse(localStorage.getItem(KEY)) || []; }
+      catch (_) { return []; }
+    }
+    function save(list) { localStorage.setItem(KEY, JSON.stringify(list)); }
+
+    function render() {
+      var list = load();
+      datalist.innerHTML = '';
+      chips.innerHTML = '';
+      list.forEach(function (name) {
+        var opt = document.createElement('option');
+        opt.value = name;
+        datalist.appendChild(opt);
+
+        var chip = document.createElement('span');
+        chip.className = 'badge rounded-pill text-bg-light border d-inline-flex align-items-center gap-1';
+        var pick = document.createElement('button');
+        pick.type = 'button';
+        pick.className = 'btn btn-link btn-sm p-0 text-decoration-none';
+        pick.textContent = name;
+        pick.addEventListener('click', function () { input.value = name; input.focus(); });
+        var del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'btn-close';
+        del.style.fontSize = '.6rem';
+        del.setAttribute('aria-label', 'ลบ ' + name);
+        del.addEventListener('click', function () {
+          save(load().filter(function (n) { return n !== name; }));
+          render();
+        });
+        chip.appendChild(pick);
+        chip.appendChild(del);
+        chips.appendChild(chip);
+      });
+      panel.classList.toggle('d-none', list.length === 0);
+      // Prefill with the most-recently-used name for convenience.
+      if (!input.value && list.length) { input.value = list[list.length - 1]; }
+    }
+
+    form.addEventListener('submit', function () {
+      var name = (input.value || '').trim();
+      var list = load().filter(function (n) { return n !== name; });
+      if (remember.checked && name) { list.push(name); }
+      save(list);
+    });
+
+    document.getElementById('forget-all').addEventListener('click', function () {
+      localStorage.removeItem(KEY);
+      render();
+    });
+
+    render();
+  })();
 </script>
 {% endblock %}

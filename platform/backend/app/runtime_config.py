@@ -25,7 +25,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .models import Setting
+from .models import Branding, Setting
 
 _env = get_settings()
 
@@ -44,6 +44,19 @@ KEY_SMTP_USE_SSL = "smtp_use_ssl"
 
 KEY_APP_URL = "app_url"
 KEY_APP_NAME = "app_name"
+
+# Look-and-feel of the app name shown in the sidebar / login / QR pages.
+# All optional; empty means "use the theme default" so an untouched install
+# looks exactly as it did before these existed. `font` is a full CSS
+# font-family stack (a fixed dropdown of web-safe/system fonts, no external
+# load); `effect` is one of BRAND_EFFECTS; colours are #rrggbb or "".
+KEY_BRAND_FONT = "brand_font"
+KEY_BRAND_COLOR = "brand_color"
+KEY_BRAND_COLOR2 = "brand_color2"  # 2nd stop, gradient effect only
+KEY_BRAND_EFFECT = "brand_effect"
+
+DEFAULT_BRAND_FONT = "'Sarabun', sans-serif"
+BRAND_EFFECTS = ("none", "gradient", "glow", "shadow", "outline")
 
 # Which supervisor's uploaded signature prints as "ผู้ตรวจสอบ" on the F-IT-01
 # -- a single org-wide default rather than a per-ticket picker, since
@@ -119,6 +132,60 @@ def app_url(db: Session) -> str:
 
 def app_name(db: Session) -> str:
     return get_value(db, KEY_APP_NAME) or _env.app_name
+
+
+def brand_bundle(db: Session) -> dict[str, Any]:
+    """Everything the templates need to render the branded app name + logo,
+    in as few queries as possible (one IN() for the style strings, one
+    existence check for the logo) since this rides on every page via ctx().
+
+    `effect` is validated against BRAND_EFFECTS so a stale/garbage value in
+    the DB can never emit an unknown CSS class. Colours pass through as-is
+    (empty means "theme default"); the template only emits inline colour
+    when non-empty, so an untouched install is visually unchanged.
+    """
+    keys = (KEY_APP_NAME, KEY_BRAND_FONT, KEY_BRAND_COLOR,
+            KEY_BRAND_COLOR2, KEY_BRAND_EFFECT)
+    rows = dict(db.query(Setting.key, Setting.value)
+                .filter(Setting.key.in_(keys)).all())
+    effect = (rows.get(KEY_BRAND_EFFECT) or "none")
+    if effect not in BRAND_EFFECTS:
+        effect = "none"
+    # Only the existence flags + font mime -- NOT the blobs themselves, which
+    # would otherwise load the logo/font bytes into memory on every page.
+    b = db.query(Branding.logo.isnot(None),
+                 Branding.font_file.isnot(None),
+                 Branding.font_mime).filter(Branding.id == 1).first()
+    has_logo = bool(b and b[0])
+    has_font = bool(b and b[1])
+    return {
+        "name":   (rows.get(KEY_APP_NAME) or "").strip() or _env.app_name,
+        "font":   (rows.get(KEY_BRAND_FONT) or "").strip() or DEFAULT_BRAND_FONT,
+        "color":  (rows.get(KEY_BRAND_COLOR) or "").strip(),
+        "color2": (rows.get(KEY_BRAND_COLOR2) or "").strip(),
+        "effect": effect,
+        "has_logo": has_logo,
+        "has_font": has_font,
+        "font_format": _FONT_FORMATS.get((b[2] if b else None) or "", ""),
+    }
+
+
+# maps a stored font mime -> the @font-face src format() hint (best-effort;
+# an unknown/empty mime just omits the hint and the browser sniffs).
+_FONT_FORMATS = {
+    "font/woff2": "woff2",
+    "font/woff": "woff",
+    "font/ttf": "truetype",
+    "application/font-sfnt": "truetype",
+    "font/otf": "opentype",
+    "application/x-font-ttf": "truetype",
+    "application/x-font-opentype": "opentype",
+}
+
+
+def logo_row(db: Session) -> "Branding | None":
+    """The singleton branding row (id=1), or None if never created."""
+    return db.get(Branding, 1)
 
 
 def smtp_config(db: Session) -> dict[str, Any]:

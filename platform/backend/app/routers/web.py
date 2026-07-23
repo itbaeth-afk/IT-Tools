@@ -57,6 +57,7 @@ from ..models import (
     ConsumableIssue,
     Department,
     Employee,
+    Branding,
     EventType,
     KnowledgeImportBatch,
     KnowledgeSource,
@@ -91,9 +92,20 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
     don't need it.
     """
     user_id = request.session.get("user_id")
+    # Branding (name + font/colour/effect + logo) is DB-backed and read here
+    # so it applies on every surface, including the guest pages (login, QR)
+    # that pass `db`. When no db is available (rare -- an error page before a
+    # session), fall back to the env default name with no custom styling.
+    if db is not None:
+        brand = runtime_config.brand_bundle(db)
+    else:
+        brand = {"name": settings.app_name, "font": runtime_config.DEFAULT_BRAND_FONT,
+                 "color": "", "color2": "", "effect": "none", "has_logo": False,
+                 "has_font": False, "font_format": ""}
     base = {
         "request": request,
-        "app_name": settings.app_name,
+        "app_name": brand["name"],
+        "brand": brand,
         "user": request.session.get("user"),
         "user_id": user_id,
         "employee_session": bool(request.session.get("employee_session")),
@@ -275,12 +287,12 @@ def _grant_full_session(request: Request, user: User, must_change: bool) -> None
 
 
 @router.get("/login", response_class=HTMLResponse)
-def login_form(request: Request):
+def login_form(request: Request, db: Session = Depends(get_db)):
     if request.session.get("user"):
         return RedirectResponse("/", status_code=303)
     if request.session.get("totp_pending"):
         return RedirectResponse("/totp-challenge", status_code=303)
-    return templates.TemplateResponse("login.html", ctx(request))
+    return templates.TemplateResponse("login.html", ctx(request, db))
 
 
 @router.post("/login")
@@ -294,7 +306,7 @@ def login_submit(
     result = authenticate(db, username, password, ip=ip, user_agent=ua)
     if not result.user:
         return templates.TemplateResponse(
-            "login.html", ctx(request, error=result.error),
+            "login.html", ctx(request, db, error=result.error),
             status_code=401,
         )
     if result.totp_required:
@@ -377,10 +389,10 @@ def login_qr_status(request: Request, db: Session = Depends(get_db), token: str 
 
 
 @router.get("/totp-challenge", response_class=HTMLResponse)
-def totp_challenge_form(request: Request):
+def totp_challenge_form(request: Request, db: Session = Depends(get_db)):
     if not request.session.get("totp_pending"):
         return RedirectResponse("/login", status_code=303)
-    return templates.TemplateResponse("totp_challenge.html", ctx(request))
+    return templates.TemplateResponse("totp_challenge.html", ctx(request, db))
 
 
 @router.post("/totp-challenge")
@@ -404,7 +416,7 @@ def totp_challenge_submit(
         # is now stale and the next try will be caught by authenticate() too.
         return templates.TemplateResponse(
             "totp_challenge.html",
-            ctx(request, error=result.error),
+            ctx(request, db, error=result.error),
             status_code=401,
         )
     _grant_full_session(request, result.user, result.must_change_password)
@@ -427,7 +439,7 @@ def logout(request: Request):
 def forgot_password_form(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(
         "forgot_password.html",
-        ctx(request, smtp_ok=smtp_configured(db)),
+        ctx(request, db, smtp_ok=smtp_configured(db)),
     )
 
 
@@ -485,7 +497,7 @@ def forgot_password_submit(
     )
     return templates.TemplateResponse(
         "forgot_password.html",
-        ctx(request, smtp_ok=smtp_configured(db), notice=msg),
+        ctx(request, db, smtp_ok=smtp_configured(db), notice=msg),
     )
 
 
@@ -506,7 +518,7 @@ def reset_password_form(request: Request, token: str = "",
                      and t.expires_at > datetime.utcnow())
     return templates.TemplateResponse(
         "reset_password.html",
-        ctx(request, token=token, valid=valid,
+        ctx(request, db, token=token, valid=valid,
             MIN_PASSWORD_LENGTH=settings.min_password_length),
     )
 
@@ -522,7 +534,7 @@ def reset_password_submit(
     if new_password != confirm_password:
         return templates.TemplateResponse(
             "reset_password.html",
-            ctx(request, token=token, valid=True,
+            ctx(request, db, token=token, valid=True,
                 error="รหัสผ่านใหม่กับยืนยันไม่ตรงกัน",
                 MIN_PASSWORD_LENGTH=settings.min_password_length),
             status_code=400,
@@ -531,7 +543,7 @@ def reset_password_submit(
     if strength_err:
         return templates.TemplateResponse(
             "reset_password.html",
-            ctx(request, token=token, valid=True, error=strength_err,
+            ctx(request, db, token=token, valid=True, error=strength_err,
                 MIN_PASSWORD_LENGTH=settings.min_password_length),
             status_code=400,
         )
@@ -539,7 +551,7 @@ def reset_password_submit(
     if not user:
         return templates.TemplateResponse(
             "reset_password.html",
-            ctx(request, token=token, valid=False,
+            ctx(request, db, token=token, valid=False,
                 error="ลิงก์รีเซ็ตหมดอายุหรือเคยใช้แล้ว — ขอลิงก์ใหม่",
                 MIN_PASSWORD_LENGTH=settings.min_password_length),
             status_code=400,
@@ -916,11 +928,150 @@ def system_save_general(
     db: Session = Depends(get_db),
     app_url: str = Form(""),
     app_name: str = Form(""),
+    brand_font: str = Form(""),
+    brand_effect: str = Form("none"),
+    brand_color: str = Form(""),
+    brand_color2: str = Form(""),
+    use_custom_color: str = Form(""),
 ):
     runtime_config.set_value(db, runtime_config.KEY_APP_URL, app_url.strip())
     runtime_config.set_value(db, runtime_config.KEY_APP_NAME, app_name.strip())
+    runtime_config.set_value(db, runtime_config.KEY_BRAND_FONT, brand_font.strip())
+    effect = brand_effect.strip()
+    if effect not in runtime_config.BRAND_EFFECTS:
+        effect = "none"
+    runtime_config.set_value(db, runtime_config.KEY_BRAND_EFFECT, effect)
+    # The colour pickers always carry a value; only persist them when the
+    # admin ticked "กำหนดสีเอง", otherwise store "" so the name keeps the
+    # per-context theme colour (white in the sidebar, ink on the login card).
+    if use_custom_color:
+        runtime_config.set_value(db, runtime_config.KEY_BRAND_COLOR, brand_color.strip())
+        runtime_config.set_value(db, runtime_config.KEY_BRAND_COLOR2, brand_color2.strip())
+    else:
+        runtime_config.set_value(db, runtime_config.KEY_BRAND_COLOR, "")
+        runtime_config.set_value(db, runtime_config.KEY_BRAND_COLOR2, "")
     db.commit()
     return flash(_SYS_FLASH, "บันทึกการตั้งค่าทั่วไปแล้ว", "success")
+
+
+_LOGO_MAX_BYTES = 500 * 1024  # 500KB -- a logo, not a hero image
+_LOGO_ALLOWED_MIME = {"image/png", "image/jpeg", "image/svg+xml", "image/webp"}
+
+
+@router.post("/system/logo")
+async def system_logo_upload(request: Request, db: Session = Depends(get_db)):
+    """Upload the branding logo (shown on login, QR login, and above the app
+    name in the sidebar). Stored as bytes in the singleton `branding` row --
+    same DB-not-disk reasoning as User.signature."""
+    require_supervisor(request, db)
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "file"):
+        return flash(_SYS_FLASH, "ไม่ได้แนบไฟล์", "danger")
+    content_type = (getattr(upload, "content_type", "") or "").lower()
+    if content_type not in _LOGO_ALLOWED_MIME:
+        return flash(_SYS_FLASH, "รองรับเฉพาะไฟล์ .png .jpg .svg หรือ .webp เท่านั้น", "danger")
+    data = await upload.read()
+    if len(data) > _LOGO_MAX_BYTES:
+        return flash(_SYS_FLASH, "ไฟล์ใหญ่เกินไป (จำกัดไม่เกิน 500KB)", "danger")
+    row = db.get(Branding, 1)
+    if not row:
+        row = Branding(id=1)
+        db.add(row)
+    row.logo = data
+    row.logo_mime = content_type
+    db.commit()
+    return flash(_SYS_FLASH, "บันทึกโลโก้แล้ว", "success")
+
+
+@router.post("/system/logo/delete")
+def system_logo_delete(request: Request, db: Session = Depends(get_db)):
+    require_supervisor(request, db)
+    row = db.get(Branding, 1)
+    if row:
+        row.logo = None
+        row.logo_mime = None
+        db.commit()
+    return flash(_SYS_FLASH, "ลบโลโก้แล้ว", "success")
+
+
+@router.get("/branding/logo")
+def branding_logo(db: Session = Depends(get_db)):
+    """Public (see AuthGuardMiddleware.PUBLIC_PATHS) so the login/QR pages can
+    show it before authentication. 404 when no logo is set -- the templates
+    only emit the <img> when brand.has_logo, so this is just a safety net."""
+    row = db.get(Branding, 1)
+    if not row or not row.logo:
+        return Response(status_code=404)
+    return Response(content=row.logo, media_type=row.logo_mime or "image/png")
+
+
+_FONT_MAX_BYTES = 2 * 1024 * 1024  # 2MB -- covers a TTF; woff2 is far smaller
+_FONT_ALLOWED_MIME = {
+    "font/woff2", "font/woff", "font/ttf", "font/otf",
+    "application/font-sfnt", "application/x-font-ttf",
+    "application/x-font-opentype", "application/octet-stream",
+}
+_FONT_ALLOWED_EXT = (".woff2", ".woff", ".ttf", ".otf")
+# Some browsers send .ttf/.otf as application/octet-stream; fall back to the
+# file extension in that case so a legit font isn't rejected on mime alone.
+_FONT_EXT_MIME = {".woff2": "font/woff2", ".woff": "font/woff",
+                  ".ttf": "font/ttf", ".otf": "font/otf"}
+
+
+@router.post("/system/font")
+async def system_font_upload(request: Request, db: Session = Depends(get_db)):
+    """Upload a font used ONLY for the app name (served via @font-face as the
+    'BrandCustomFont' family). Everything else on the page stays on the
+    normal UI font. Stored as bytes in the singleton branding row."""
+    require_supervisor(request, db)
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "file"):
+        return flash(_SYS_FLASH, "ไม่ได้แนบไฟล์", "danger")
+    fname = (getattr(upload, "filename", "") or "").lower()
+    ext = next((e for e in _FONT_ALLOWED_EXT if fname.endswith(e)), None)
+    content_type = (getattr(upload, "content_type", "") or "").lower()
+    if not ext and content_type not in _FONT_ALLOWED_MIME:
+        return flash(_SYS_FLASH, "รองรับเฉพาะไฟล์ฟอนต์ .woff2 .woff .ttf หรือ .otf", "danger")
+    data = await upload.read()
+    if len(data) > _FONT_MAX_BYTES:
+        return flash(_SYS_FLASH, "ไฟล์ฟอนต์ใหญ่เกินไป (จำกัดไม่เกิน 2MB)", "danger")
+    # Normalise the stored mime so @font-face gets a correct format() hint
+    # even when the browser sent a generic octet-stream.
+    mime = content_type if content_type in _FONT_ALLOWED_MIME and content_type != "application/octet-stream" else ""
+    if not mime and ext:
+        mime = _FONT_EXT_MIME[ext]
+    row = db.get(Branding, 1)
+    if not row:
+        row = Branding(id=1)
+        db.add(row)
+    row.font_file = data
+    row.font_mime = mime or "font/ttf"
+    row.font_name = getattr(upload, "filename", "") or "custom-font"
+    db.commit()
+    return flash(_SYS_FLASH, "อัปโหลดฟอนต์แล้ว — เลือก “ฟอนต์ที่อัปโหลด” ในช่องฟอนต์เพื่อใช้งาน", "success")
+
+
+@router.post("/system/font/delete")
+def system_font_delete(request: Request, db: Session = Depends(get_db)):
+    require_supervisor(request, db)
+    row = db.get(Branding, 1)
+    if row:
+        row.font_file = None
+        row.font_mime = None
+        row.font_name = None
+        db.commit()
+    return flash(_SYS_FLASH, "ลบฟอนต์ที่อัปโหลดแล้ว", "success")
+
+
+@router.get("/branding/font")
+def branding_font(db: Session = Depends(get_db)):
+    """Public so the login/QR pages can load the name's font before auth."""
+    row = db.get(Branding, 1)
+    if not row or not row.font_file:
+        return Response(status_code=404)
+    return Response(content=row.font_file, media_type=row.font_mime or "font/ttf")
 
 
 # --- เจ้าหน้าที่ดูแลระบบ (Users) — operates inside the Settings page tab ---
@@ -3921,6 +4072,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
     # System tab data: never expose secrets back to the page. Booleans show
     # the real current state; secret presence is just a flag.
     smtp_cfg = runtime_config.smtp_config(db)
+    _brand_row = runtime_config.logo_row(db)  # singleton branding row (or None)
     system_ctx = {
         "telegram_token_set": bool(runtime_config.telegram_token(db)),
         "telegram_bot_username": runtime_config.telegram_bot_username(db),
@@ -3934,6 +4086,13 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         "smtp_use_ssl": smtp_cfg["use_ssl"],
         "app_url_value": runtime_config.app_url(db),
         "app_name_value": runtime_config.app_name(db),
+        "brand_font": runtime_config.get_value(db, runtime_config.KEY_BRAND_FONT),
+        "brand_effect": runtime_config.get_value(db, runtime_config.KEY_BRAND_EFFECT) or "none",
+        "brand_color": runtime_config.get_value(db, runtime_config.KEY_BRAND_COLOR),
+        "brand_color2": runtime_config.get_value(db, runtime_config.KEY_BRAND_COLOR2),
+        "has_logo": bool(_brand_row and _brand_row.logo),
+        "has_font": bool(_brand_row and _brand_row.font_file),
+        "font_name": (_brand_row.font_name if _brand_row else None),
     }
 
     # Purge tab data (supervisor only). Bootstrap renders every tab-pane's

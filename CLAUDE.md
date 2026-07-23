@@ -1952,6 +1952,85 @@ different mechanism, since assets spans separate pages rather than modals):
   step. `asset_new_submit` doesn't participate — there's no list filter to
   return to when creating a brand new row.
 
+## Branding (app name, logo, custom font) + "remember ID" login
+
+Everything an admin can restyle about the app's identity, all from
+Settings → ระบบ. The branded app name + logo render on **every** surface,
+including the pre-auth guest pages (login, QR "Smart Login").
+
+- **The name shown everywhere comes from `brand` in `ctx()`**, which reads
+  `runtime_config.brand_bundle(db)` — NOT `settings.app_name` (the env
+  default). This was the original bug: the sidebar/login hardcoded "IT
+  Asset & Repair" and `ctx()` passed the env name, so editing "ชื่อระบบ"
+  in Settings had no visible effect. Templates render the name via the
+  `_branding.html` macros (`brand_name`, `brand_logo`), imported **with
+  context** (so the macros can see `brand`). `brand_bundle()` does exactly
+  two queries (one `IN()` for the style strings, one existence check for
+  logo/font — it never loads the blobs), since it rides on every page.
+- **Guest pages must pass `db` to `ctx()`** or they fall back to the env
+  name with no branding — `login_form`, `totp_challenge_form`, forgot/
+  reset all pass `db` now. `ctx(request)` with no db is the only unbranded
+  path (kept for `main.py`'s error page, which must not depend on a
+  working DB session — it supplies a static default `brand` dict inline).
+- **Name styling**: `brand_font` (a full CSS font-family stack from a fixed
+  dropdown of web-safe fonts — no external load), `brand_effect` (one of
+  `runtime_config.BRAND_EFFECTS`: none/gradient/glow/shadow/outline,
+  rendered by the `.brand-fx-*` classes in app.css), and an optional custom
+  colour (`brand_color` + `brand_color2` for the gradient's 2nd stop).
+  Colours are only persisted when the "กำหนดสีเอง" checkbox is ticked;
+  otherwise stored `""` so the name inherits the per-context theme colour
+  (white in the sidebar, ink on the login card) and looks exactly as before
+  — effect=none + no colour is visually identical to the pre-feature state.
+  A live `#brand-preview` in the General card mirrors the choices via inline
+  JS. Effects read `currentColor`, so they adapt to whichever surface.
+- **Logo** (`Branding` singleton table, id=1): uploaded PNG/JPG/SVG/WEBP
+  (≤500KB) shown on login, QR login, and above the name in the sidebar.
+  **Only rendered when `brand.has_logo`** — a logo-less install keeps the
+  original inline icon+name layout untouched (the `.has-logo` modifier that
+  switches to a stacked layout is only added when a logo exists), so
+  nothing shifts unless a logo is actually set. Served at the public
+  `GET /branding/logo`.
+- **Custom font for the app NAME ONLY** (`Branding.font_file`): uploaded
+  .woff2/.woff/.ttf/.otf (≤2MB), served at public `GET /branding/font` and
+  wired via an `@font-face { font-family: 'BrandCustomFont' }` injected in
+  `base.html`'s head **only when `brand.has_font`**. Picking "★ ฟอนต์ที่
+  อัปโหลด" in the font dropdown stores `brand_font = "'BrandCustomFont',
+  sans-serif"`, so only `.brand-name` uses it — the rest of the UI stays on
+  Sarabun. This is the robust "looks identical on every device" answer: a
+  web page can't rely on client-installed fonts (and can't enumerate them
+  without the Chromium-only Local Font Access API), so the font must be
+  served by the app.
+- **`_BigBinary` (models.py) — do NOT use bare `LargeBinary` for uploaded
+  files.** SQLAlchemy `LargeBinary` maps to MySQL **`BLOB` (64KB ceiling)**,
+  which silently fails to store a 300KB signature / 500KB logo / 2MB font.
+  `_BigBinary = LargeBinary().with_variant(LONGBLOB, "mysql")` is used for
+  `User.signature`, `Branding.logo`, and `Branding.font_file`. On SQLite
+  (dev) it stays a normal BLOB (no small limit). Existing prod DBs need the
+  one-time migration below; a fresh DB gets LONGBLOB automatically via
+  `create_all()`.
+- **"จดจำ ID" on login** is pure client-side `localStorage`
+  (`remembered_usernames`), never sent to the server. Ticking the box on
+  submit adds the typed username; the chips let the user pick one, forget
+  one (×), or "ลบทั้งหมด". Don't move this server-side.
+
+Migration (run once on an existing MySQL env; fresh installs are automatic):
+```bash
+docker compose -f platform/docker-compose.yml exec app python -c "
+from sqlalchemy import text
+from app.database import engine
+with engine.begin() as c:
+    for s in [
+        'ALTER TABLE branding MODIFY logo LONGBLOB',
+        'ALTER TABLE branding ADD COLUMN font_file LONGBLOB',
+        'ALTER TABLE branding ADD COLUMN font_mime VARCHAR(50)',
+        'ALTER TABLE branding ADD COLUMN font_name VARCHAR(120)',
+        'ALTER TABLE users MODIFY signature LONGBLOB',
+    ]:
+        try: c.execute(text(s))
+        except Exception as e: print('skip', s, e)
+"
+```
+
 ## Common tasks
 
 **Add a route**: drop a function in `routers/web.py` (or `legacy.py` /

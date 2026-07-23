@@ -19,9 +19,17 @@ from sqlalchemy import (
     Text,
     func,
 )
+from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.orm import relationship
 
 from .database import Base
+
+# Binary columns holding real files (signatures, logos, fonts). Plain
+# `LargeBinary` maps to MySQL BLOB, which caps at 64KB -- too small for a
+# 300KB signature or a 500KB logo (it would silently fail to store). The
+# MySQL variant is LONGBLOB (4GB ceiling); on SQLite (dev) LargeBinary/BLOB
+# already has no small limit, so the variant only kicks in on MySQL.
+_BigBinary = LargeBinary().with_variant(LONGBLOB(), "mysql")
 
 
 # --- string "enums" ---------------------------------------------------------
@@ -452,6 +460,31 @@ class Setting(Base):
     value = Column(Text)
 
 
+class Branding(Base):
+    """Singleton (id always 1) holding the uploaded logo shown on the login
+    page, the QR "Smart Login" page, and above the app name in the sidebar.
+
+    A raw image can't live in the `settings` key/value table -- `value` is
+    Text (64KB ceiling on MySQL) and a base64'd PNG would overflow it -- so
+    the bytes get their own column here, same "store in the DB, not on the
+    container's ephemeral disk" reasoning as `User.signature`. The name's
+    font/colour/effect are plain short strings and DO stay in `settings`
+    (see runtime_config brand keys); only the binary needs this table.
+    """
+    __tablename__ = "branding"
+    id = Column(Integer, primary_key=True)
+    logo = Column(_BigBinary)
+    logo_mime = Column(String(30))
+    # Optional uploaded font for the app name. Served via @font-face so the
+    # name looks identical on every viewer's device regardless of what fonts
+    # they have installed (a web page can't rely on client-side fonts). The
+    # CSS family name is a fixed constant ("BrandCustomFont"); font_name just
+    # keeps the original filename to show in Settings.
+    font_file = Column(_BigBinary)
+    font_mime = Column(String(50))
+    font_name = Column(String(120))
+
+
 class KnowledgeSource:
     """Where a TicketKnowledge row's problem/solution text came from."""
     TICKET = "ticket"
@@ -665,7 +698,7 @@ class User(Base):
     # bytes in the DB rather than on disk, since app containers have no
     # persistent volume for arbitrary uploads (only ../docs is mounted,
     # read-only) and this table is already covered by the mysqldump backup.
-    signature = Column(LargeBinary)
+    signature = Column(_BigBinary)
     signature_mime = Column(String(30))
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())

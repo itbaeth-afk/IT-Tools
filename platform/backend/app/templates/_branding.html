@@ -1,0 +1,23 @@
+{# Branding macros. Rendered from the DB-backed `brand` context dict
+   (runtime_config.brand_bundle, injected by ctx() in web.py) so the login
+   page, the QR "Smart Login" page, the sidebar and the mobile topbar all
+   render the app name + logo identically. Import elsewhere WITH CONTEXT so
+   these macros can see `brand`:
+     {% from "_branding.html" import brand_logo, brand_name with context %}
+#}
+
+{# The uploaded logo, only when one is set -- so an install with no logo
+   renders nothing here and the surrounding layout stays exactly as before
+   (no empty box, no shift). `extra_class` tunes the size per location. #}
+{% macro brand_logo(extra_class='') -%}
+{% if brand.has_logo %}<img src="/branding/logo" alt="โลโก้" class="brand-logo {{ extra_class }}">{% endif %}
+{%- endmacro %}
+
+{# The app name, styled by the admin's font / colour / effect choices.
+   effect=none + no custom colour => inherits the parent's colour (white in
+   the sidebar, ink on the login card), i.e. visually unchanged from before.
+   effect=gradient uses the two --brand-c* custom properties; the other
+   effects (glow/shadow/outline) read the plain `color`. #}
+{% macro brand_name() -%}
+<span class="brand-name brand-fx-{{ brand.effect }}" style="font-family: {{ brand.font }};{% if brand.effect == 'gradient' %} --brand-c1: {{ brand.color or '#38bdf8' }}; --brand-c2: {{ brand.color2 or '#6366f1' }};{% elif brand.color %} color: {{ brand.color }};{% endif %}">{{ brand.name }}</span>
+{%- endmacro %}

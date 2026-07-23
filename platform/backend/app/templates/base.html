@@ -1,3 +1,4 @@
+{% from "_branding.html" import brand_logo, brand_name with context %}
 <!doctype html>
 <html lang="th">
 <head>
@@ -15,6 +16,18 @@
      <16px at weight 300" rule means it was never used). Saves ~25KB. #}
   <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link href="/static/app.css" rel="stylesheet">
+  {% if brand.has_font %}
+  {# Admin-uploaded font, applied ONLY to the app name (.brand-name uses this
+     family when "ฟอนต์ที่อัปโหลด" is picked). Served by the app so every
+     device renders the name identically regardless of installed fonts. #}
+  <style>
+    @font-face {
+      font-family: 'BrandCustomFont';
+      src: url('/branding/font'){% if brand.font_format %} format('{{ brand.font_format }}'){% endif %};
+      font-display: swap;
+    }
+  </style>
+  {% endif %}
 </head>
 <body>
 {% if user %}
@@ -23,18 +36,18 @@
   <button class="btn btn-link text-light p-0 me-2" data-bs-toggle="offcanvas" data-bs-target="#sidebar" aria-controls="sidebar">
     <i class="bi bi-list fs-3"></i>
   </button>
-  <a class="brand-mini text-reset text-decoration-none" href="/" aria-label="กลับหน้าแรก"><i class="bi bi-pc-display-horizontal"></i> IT Asset &amp; Repair</a>
+  <a class="brand-mini text-reset text-decoration-none {% if brand.has_logo %}has-logo{% endif %}" href="/" aria-label="กลับหน้าแรก">{% if brand.has_logo %}{{ brand_logo('brand-logo-sm') }}{% else %}<i class="bi bi-pc-display-horizontal"></i> {% endif %}{{ brand_name() }}</a>
 </nav>
 
 <div class="layout">
   <aside class="sidebar offcanvas-md offcanvas-start" id="sidebar" tabindex="-1" aria-labelledby="sidebarLabel">
     <div class="offcanvas-header d-md-none">
-      <h2 class="offcanvas-title h5 mb-0" id="sidebarLabel"><i class="bi bi-pc-display-horizontal" aria-hidden="true"></i> IT Asset &amp; Repair</h2>
+      <h2 class="offcanvas-title h5 mb-0 d-flex align-items-center gap-2" id="sidebarLabel">{% if brand.has_logo %}{{ brand_logo('brand-logo-sm') }}{% else %}<i class="bi bi-pc-display-horizontal" aria-hidden="true"></i>{% endif %} {{ brand_name() }}</h2>
       <button type="button" class="btn-close btn-close-white" data-bs-dismiss="offcanvas"></button>
     </div>
-    <a class="brand d-none d-md-flex" href="/" aria-label="กลับหน้าแรก">
-      <i class="bi bi-pc-display-horizontal"></i>
-      <span>IT Asset &amp; Repair</span>
+    <a class="brand d-none d-md-flex {% if brand.has_logo %}has-logo{% endif %}" href="/" aria-label="กลับหน้าแรก">
+      {% if brand.has_logo %}{{ brand_logo() }}{% else %}<i class="bi bi-pc-display-horizontal"></i>{% endif %}
+      {{ brand_name() }}
     </a>
     <nav class="nav flex-column">
       <a class="nav-link {% if request.url.path == '/' %}active{% endif %}" href="/">

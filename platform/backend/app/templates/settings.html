@@ -802,6 +802,65 @@
                        placeholder="{{ app_name }}">
               </div>
             </div>
+
+            {# --- Name styling: font / effect / colour --- #}
+            {% set FONT_CHOICES = [
+                ("'Sarabun', sans-serif", "ค่าเริ่มต้น (Sarabun)"),
+                ("Tahoma, sans-serif", "Tahoma"),
+                ("'Trebuchet MS', sans-serif", "Trebuchet MS"),
+                ("Verdana, Geneva, sans-serif", "Verdana"),
+                ("Georgia, serif", "Georgia"),
+                ("'Times New Roman', Times, serif", "Times New Roman"),
+                ("'Courier New', monospace", "Courier New"),
+                ("Impact, Charcoal, sans-serif", "Impact")
+            ] %}
+            {% set EFFECT_CHOICES = [
+                ("none", "ไม่มี"), ("gradient", "ไล่เฉดสี"), ("glow", "เรืองแสง"),
+                ("shadow", "เงานูน"), ("outline", "ขอบเส้น")
+            ] %}
+            {% set cur_font = system.brand_font or "'Sarabun', sans-serif" %}
+            <div class="row g-3 mt-0">
+              <div class="col-md-4">
+                <label class="form-label" for="brand-font">ฟอนต์ชื่อระบบ</label>
+                <select class="form-select" id="brand-font" name="brand_font">
+                  {% for val, label in FONT_CHOICES %}
+                  <option value="{{ val }}" {% if cur_font == val %}selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                  {% if system.has_font %}
+                  <option value="'BrandCustomFont', sans-serif" {% if cur_font == "'BrandCustomFont', sans-serif" %}selected{% endif %}>★ ฟอนต์ที่อัปโหลด{% if system.font_name %} ({{ system.font_name }}){% endif %}</option>
+                  {% endif %}
+                </select>
+              </div>
+              <div class="col-md-4">
+                <label class="form-label" for="brand-effect">เอฟเฟกต์</label>
+                <select class="form-select" id="brand-effect" name="brand_effect">
+                  {% for val, label in EFFECT_CHOICES %}
+                  <option value="{{ val }}" {% if (system.brand_effect or 'none') == val %}selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-md-4">
+                <label class="form-label d-block">สีตัวอักษร</label>
+                <div class="form-check mb-1">
+                  <input class="form-check-input" type="checkbox" id="use-custom-color"
+                         name="use_custom_color" value="1" {% if system.brand_color %}checked{% endif %}>
+                  <label class="form-check-label small" for="use-custom-color">กำหนดสีเอง (ถ้าไม่ติ๊ก จะใช้สีตามธีม)</label>
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                  <input type="color" class="form-control form-control-color" id="brand-color"
+                         name="brand_color" value="{{ system.brand_color or '#0ea5e9' }}" title="สีหลัก">
+                  <input type="color" class="form-control form-control-color" id="brand-color2"
+                         name="brand_color2" value="{{ system.brand_color2 or '#6366f1' }}" title="สีที่สอง (สำหรับไล่เฉด)">
+                  <span class="small text-muted">สีที่สองใช้กับ “ไล่เฉดสี”</span>
+                </div>
+              </div>
+              <div class="col-12">
+                <div class="border rounded p-3 bg-dark-subtle text-center">
+                  <span class="small text-muted d-block mb-1">ตัวอย่าง</span>
+                  <span id="brand-preview" style="font-size:1.6rem;font-weight:700;">{{ system.app_name_value or app_name }}</span>
+                </div>
+              </div>
+            </div>
           </fieldset>
           <div class="edit-actions mt-3 d-none">
             <button class="btn btn-primary">
@@ -812,6 +871,92 @@
         </form>
       </div>
     </div>
+
+    {# --- Logo card --- #}
+    <div class="card mb-3 system-card">
+      <div class="card-body">
+        <h2 class="card-title mb-2"><i class="bi bi-image"></i> โลโก้</h2>
+        <p class="text-muted small">แสดงในหน้าเข้าสู่ระบบ หน้าสแกน QR และเหนือชื่อระบบในแถบด้านซ้าย — ถ้าไม่อัปโหลด ระบบจะแสดงเหมือนเดิมทุกอย่าง (ไม่มีการขยับ) ใส่แล้วจึงจะเห็นโลโก้</p>
+        {% if system.has_logo %}
+        <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
+          <img src="/branding/logo" alt="โลโก้ปัจจุบัน" style="max-height:64px;max-width:220px;" class="border rounded p-1 bg-white">
+          <form method="post" action="/system/logo/delete">
+            <button class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i> ลบโลโก้</button>
+          </form>
+        </div>
+        {% endif %}
+        <form method="post" action="/system/logo" enctype="multipart/form-data" class="d-flex flex-wrap align-items-end gap-2">
+          <div class="flex-grow-1">
+            <label class="form-label" for="logo-file">อัปโหลดโลโก้ (.png .jpg .svg .webp — ไม่เกิน 500KB)</label>
+            <input class="form-control" type="file" id="logo-file" name="file"
+                   accept=".png,.jpg,.jpeg,.svg,.webp,image/png,image/jpeg,image/svg+xml,image/webp" required>
+          </div>
+          <button class="btn btn-primary"><i class="bi bi-upload"></i> อัปโหลด</button>
+        </form>
+      </div>
+    </div>
+
+    {# --- Custom font card (app name only) --- #}
+    <div class="card mb-3 system-card">
+      <div class="card-body">
+        <h2 class="card-title mb-2"><i class="bi bi-fonts"></i> ฟอนต์ชื่อโปรแกรม (อัปโหลดเอง)</h2>
+        <p class="text-muted small">อัปโหลดไฟล์ฟอนต์เพื่อใช้กับ <strong>ชื่อโปรแกรมเท่านั้น</strong> (ส่วนอื่นของเว็บยังใช้ฟอนต์เดิม) ระบบจะเสิร์ฟฟอนต์นี้เอง ทำให้ทุกเครื่องเห็นเหมือนกัน แม้เครื่องนั้นจะไม่มีฟอนต์ติดตั้ง เมื่ออัปโหลดแล้วให้เลือก “★ ฟอนต์ที่อัปโหลด” ในช่องฟอนต์ด้านบน</p>
+        {% if system.has_font %}
+        <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
+          <span class="badge text-bg-success"><i class="bi bi-check2"></i> อัปโหลดแล้ว</span>
+          {% if system.font_name %}<span class="small text-muted">{{ system.font_name }}</span>{% endif %}
+          <span style="font-family: 'BrandCustomFont', sans-serif; font-size:1.3rem;">{{ system.app_name_value or app_name }}</span>
+          <form method="post" action="/system/font/delete">
+            <button class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i> ลบฟอนต์</button>
+          </form>
+        </div>
+        {% endif %}
+        <form method="post" action="/system/font" enctype="multipart/form-data" class="d-flex flex-wrap align-items-end gap-2">
+          <div class="flex-grow-1">
+            <label class="form-label" for="font-file">อัปโหลดฟอนต์ (.woff2 .woff .ttf .otf — ไม่เกิน 2MB)</label>
+            <input class="form-control" type="file" id="font-file" name="file"
+                   accept=".woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf" required>
+          </div>
+          <button class="btn btn-primary"><i class="bi bi-upload"></i> อัปโหลด</button>
+        </form>
+      </div>
+    </div>
+
+    {# Live preview for the name styling controls in the General card. #}
+    <script>
+    (function () {
+      var prev = document.getElementById('brand-preview');
+      if (!prev) return;
+      var f = document.getElementById('brand-font');
+      var e = document.getElementById('brand-effect');
+      var cc = document.getElementById('use-custom-color');
+      var c1 = document.getElementById('brand-color');
+      var c2 = document.getElementById('brand-color2');
+      var name = document.getElementById('app-name');
+      var EFFECTS = ['none', 'gradient', 'glow', 'shadow', 'outline'];
+      function apply() {
+        prev.style.fontFamily = f.value;
+        prev.classList.add('brand-name');
+        EFFECTS.forEach(function (x) { prev.classList.remove('brand-fx-' + x); });
+        prev.classList.add('brand-fx-' + e.value);
+        prev.style.color = '';
+        prev.style.removeProperty('--brand-c1');
+        prev.style.removeProperty('--brand-c2');
+        if (e.value === 'gradient') {
+          prev.style.setProperty('--brand-c1', cc.checked ? c1.value : '#38bdf8');
+          prev.style.setProperty('--brand-c2', cc.checked ? c2.value : '#6366f1');
+        } else if (cc.checked) {
+          prev.style.color = c1.value;
+        }
+        var n = (name && name.value || '').trim();
+        if (n) { prev.textContent = n; }
+      }
+      [f, e, cc, c1, c2, name].forEach(function (el) {
+        if (el) { el.addEventListener('input', apply); el.addEventListener('change', apply); }
+      });
+      apply();
+    })();
+    </script>
 
   </div>{# /tab-system #}
 
