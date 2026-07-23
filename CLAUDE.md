@@ -68,30 +68,29 @@ docker compose logs app --tail=50         # view app logs
 > image, NOT bind-mounted. `docker compose restart app` alone does NOT pick up new Python
 > files. Always use `up -d --build app` after a `git pull`.
 
-## Database dialect support (MySQL production, SQLite dev, Postgres still works)
+## Database dialect support (MySQL production, SQLite dev)
 
-The codebase supports all three, dispatching on `engine.dialect.name` /
-the `DATABASE_URL` scheme wherever the SQL isn't portable across them —
-don't assume Postgres-only syntax is safe anywhere new:
+Production is **MySQL** and stays that way — PostgreSQL support was removed
+(2026-07). SQLite is still fine for local dev. Keep SQL/ORM portable; the
+MySQL-specific spots that used to carry a Postgres branch:
 
-- **MTTR** (`/reports/tickets`, dashboard) — see "Report page" for the
-  `EXTRACT(EPOCH ...)` vs `TIMESTAMPDIFF(SECOND, ...)` split.
-- **Database backup** (`/settings/backup-database`) — see "Database
-  backup" for the `mysqldump` vs `pg_dump` split.
-- **AI Mode** (pgvector similarity search) is **Postgres-only** and
-  silently self-disables via `knowledge.is_postgres()` when the DB isn't
-  Postgres — see "AI Mode knowledge base". This includes the current
-  MySQL production deployment: AI Mode is **not usable in production
-  right now**, even if a provider is configured in Settings.
+- **MTTR** (`/reports/tickets`, dashboard) — `TIMESTAMPDIFF(SECOND, ...)`.
+- **Backup / restore** (`/settings/backup-database`,
+  `/settings/restore-database`) — `mysqldump` / the `mysql` client. Restore
+  still detects and rejects a PostgreSQL dump with a clear message.
+- **AI Mode** (similar-case search) now runs on MySQL: embeddings are
+  stored as JSON text and ranked by cosine similarity in Python (no
+  pgvector) — see "AI Mode knowledge base".
 - `pool_recycle=3600` was added to the `create_engine()` call in
   `database.py` for MySQL — MySQL's `wait_timeout` closes idle
   connections server-side, and without recycling, a pooled SQLAlchemy
   connection that's been idle long enough hands back a connection the
   server already dropped, erroring on next use.
-- `Base.metadata.create_all()` still runs unconditionally at every app
-  boot regardless of dialect — this is why `TicketKnowledge.embedding`
-  still can't be a declared ORM column (see "AI Mode knowledge base");
-  switching production to MySQL didn't remove that constraint.
+- `Base.metadata.create_all()` runs unconditionally at every app boot and
+  creates missing *tables* (never missing columns). `TicketKnowledge.embedding`
+  is now a plain `Text` column (JSON-encoded vector), i.e. a normal ORM
+  column; an already-existing table needs a one-time `ALTER TABLE ... ADD
+  COLUMN embedding TEXT` (create_all won't add it) — see "AI Mode".
 - **Known gap**: every `ALTER TABLE ... ADD COLUMN` / `DROP INDEX` /
   `CREATE INDEX` one-liner elsewhere in this file (under each feature's
   "DB migration" heading) was written and run against **Postgres**, before
@@ -1049,15 +1048,9 @@ Monthly (or date-range) summary for IATF audits. Key design notes:
   The helper `_report_period()` computes `(period_start, period_end, label,
   month, year)` from either month/year or date_from/date_to params.
 - **MTTR** is computed from `avg(resolved_at - created_at)` in seconds,
-  divide by 60 — but the interval-arithmetic expression is
-  **dialect-specific** (see "Database dialect support"): Postgres
-  `func.extract("epoch", resolved_at - created_at)` vs MySQL
-  `func.timestampdiff(text("SECOND"), created_at, resolved_at)`.
-  `report_tickets()` branches on `engine.dialect.name == "mysql"` to pick
-  the right one — don't collapse this back to a single hardcoded
-  `func.extract(...)` call, it silently breaks on MySQL (current
-  production DB — see "Production deployment").
-  **DUPLICATE tickets are excluded from MTTR** (no real repair time).
+  divide by 60, via MySQL `func.timestampdiff(text("SECOND"), created_at,
+  resolved_at)`. **DUPLICATE tickets are excluded from MTTR** (no real
+  repair time).
 - **Branch filter**: GET param `branch=<name>` appends `Ticket.branch == branch`
   to all SQL filters. The filter bar dropdown uses all branches (not just active ones)
   so old tickets with disabled branches are still filterable.
@@ -1419,25 +1412,22 @@ destructive.
   new machine; the per-page Excel exports (assets/employees/consumables)
   only ever cover their own table and are for quick day-to-day
   record-keeping, not a real backup.
-- **Dispatches on the `DATABASE_URL` scheme** (see "Database dialect
-  support") — `mysqldump` (`--single-transaction --no-tablespaces`) for
-  `mysql://` (current production DB), `pg_dump` (`--no-owner
-  --no-privileges`) for `postgresql://`. Rejected for `sqlite://` (local
-  dev default) — flashes "รองรับเฉพาะฐานข้อมูล MySQL หรือ PostgreSQL เท่านั้น"
-  instead of attempting a dump; SQLite dev DBs are disposable by design,
-  nothing to fix here.
-- Restores via `gunzip -c file.sql.gz | mysql -h <host> -u <user> -p <db>`
-  (MySQL) or `... | docker compose exec -T db psql -U itasset -d itasset`
-  (Postgres, if ever moved back) on the target machine.
+- Uses `mysqldump` (`--single-transaction --no-tablespaces`); MySQL only.
+  A non-`mysql://` URL (e.g. the `sqlite://` dev default) is rejected with
+  "รองรับเฉพาะฐานข้อมูล MySQL เท่านั้น" instead of attempting a dump —
+  SQLite dev DBs are disposable by design.
+- Restore is the built-in UI (`/settings/restore-database`, supervisor +
+  typed RESTORE + password) or, on the host,
+  `gunzip -c file.sql.gz | mysql -h <host> -u <user> -p <db>`. The UI route
+  detects and rejects a PostgreSQL dump up front (a pg dump's `\restrict`
+  line is read by the mysql client as a `\r` reconnect → confusing
+  "Unknown server host …").
 - **`platform/backend/Dockerfile` installs `default-mysql-client`**
-  (provides `mysqldump`) + the pure-Python `PyMySQL` driver — no longer
-  installs `postgresql-client-16`/the PGDG apt repo, since that was
-  Postgres-only plumbing for `pg_dump` version-matching. If this
-  deployment ever moves back to Postgres, that PGDG install step (version
-  must match the `postgres:*` server image tag, since `pg_dump` refuses to
-  dump a server newer than itself) would need reinstating.
-- `subprocess.CalledProcessError` / `FileNotFoundError` (pg_dump missing or
-  the DB unreachable) are caught and logged via `logging.getLogger("uvicorn.error")`
+  (provides both `mysqldump` and the `mysql` client) + the pure-Python
+  `PyMySQL` driver. `psycopg2-binary` was removed together with PostgreSQL
+  support.
+- `subprocess.CalledProcessError` / `FileNotFoundError` (mysqldump/mysql
+  missing or the DB unreachable) are caught and logged via `logging.getLogger("uvicorn.error")`
   — the user sees a generic Thai failure message, never the raw stderr,
   per "UI text conventions" (no operational details in user-facing text).
 
@@ -1496,12 +1486,14 @@ description, and lets legacy case data from a previous system be imported
 via Excel. This is an early prototype: scope was deliberately kept small
 (see "Things to NOT do" below for what was cut and why).
 
-**Currently inactive in production** — this feature is Postgres-only
-(pgvector) and self-disables via `knowledge.is_postgres()` (see "Database
-dialect support"), and production moved to a shared MySQL server. The
-Settings UI still lets a supervisor configure/enable it, but nothing will
-actually happen (no similar-cases panel, no indexing) until this
-deployment is back on Postgres or `is_postgres()`'s guard is revisited.
+**Runs on MySQL** (2026-07) — embeddings are stored as a JSON-encoded
+list of floats in `ticket_knowledge.embedding` (a `Text` column) and
+similar-case search ranks candidates by cosine similarity computed in
+Python (`knowledge._cosine`), so no pgvector / DB-native vector type is
+needed. It's only inactive until a supervisor configures an active
+provider (Gemini/OpenAI API key + model ids) and enables it in Settings —
+`knowledge.is_postgres()` is gone; availability is purely "enabled +
+provider configured".
 
 - **Provider restricted to Gemini or OpenAI only** — Claude and Kimi
   don't expose a public embedding API, and the whole feature is
@@ -1542,42 +1534,26 @@ means they can never leak into dashboards, reports, or IATF stats.
 `KnowledgeImportBatch` is one row per Excel import run, purely for audit
 (which file, who imported it, what column mapping was used).
 
-**`embedding` is intentionally NOT a column on the ORM model** —
-`Base.metadata.create_all()` runs unconditionally on every app boot
-(`main.py`), and declaring a pgvector-typed column there would mean
-`create_all()` tries to emit `vector(...)` DDL before `CREATE EXTENSION
-vector` has necessarily run, breaking app startup outright — and would
-break `create_all()` entirely on a SQLite dev database, which has no such
-type at all (local dev commonly defaults to SQLite — see "Database
-backup" above). Instead, `embedding` is added via a **manual one-time
-migration**, and every read/write of it goes through raw SQL in
-`knowledge.py` (`db.execute(text(...))`), never the ORM. Search results
-are also filtered by `embedding_provider` (recorded per row) — vectors
-from different providers/models aren't comparable even at the same
-dimension, so switching the active provider silently excludes old rows
-from search until re-indexed (the "สร้าง embedding ใหม่ทั้งหมด" button on
-the AI Mode tab, `POST /settings/ai/reindex`).
+**`embedding` is a `Text` column on the ORM model**, holding the provider's
+vector as a JSON-encoded list of floats — portable, no DB-native vector
+type. It's written via raw SQL in `knowledge.py`
+(`_write_embedding` → `UPDATE ... SET embedding = :json`) and read back with
+`json.loads`; `search_similar()` loads the active provider's rows and ranks
+them by cosine similarity in Python (`_cosine`). Results are filtered by
+`embedding_provider` (recorded per row) — vectors from different
+providers/models aren't comparable even at the same dimension, so switching
+the active provider silently excludes old rows from search until re-indexed
+(the "สร้าง embedding ใหม่ทั้งหมด" button, `POST /settings/ai/reindex`).
 
-DB migration (run once on each environment, **in this exact order** — the
-ordering is what avoids the `create_all()` hazard above):
+One-time migration on a DB whose `ticket_knowledge` predates this column
+(`create_all()` makes the table but never adds new columns):
 ```bash
-# 1. Swap the db image (docker-compose.yml already points at
-#    pgvector/pgvector:pg16) and recreate the container FIRST:
-docker compose -f platform/docker-compose.yml up -d --force-recreate db
-
-# 2. THEN create the extension, before deploying the new app code:
-docker compose exec db psql -U itasset -d itasset -c "CREATE EXTENSION IF NOT EXISTS vector;"
-
-# 3. THEN deploy the new app code (create_all() creates ticket_knowledge /
-#    knowledge_import_batches minus the embedding column -- safe on any dialect):
-docker compose -f platform/docker-compose.yml up -d --build app
-
-# 4. THEN add the embedding column + ANN index (idempotent, safe to re-run):
-docker compose exec db psql -U itasset -d itasset -c "
-ALTER TABLE ticket_knowledge ADD COLUMN IF NOT EXISTS embedding vector(768);
-CREATE INDEX IF NOT EXISTS ticket_knowledge_embedding_hnsw_idx
-  ON ticket_knowledge USING hnsw (embedding vector_cosine_ops);
-"
+docker compose exec app python -c "
+from sqlalchemy import text
+from app.database import engine
+with engine.connect() as c:
+    c.execute(text('ALTER TABLE ticket_knowledge ADD COLUMN embedding TEXT'))
+    c.commit()"
 ```
 Embedding dimension is standardized at **768** across both providers
 (`ai_providers.EMBED_DIM`) — requested explicitly from each API
@@ -1768,7 +1744,7 @@ disk: the app container has no persistent volume for arbitrary uploads
 (only `../docs` is mounted, and that's read-only), so anything saved to
 the container's own filesystem is lost on the next `up -d --build app`.
 Storing it in the same table as everything else also means it's covered
-by the existing `pg_dump` backup with zero extra work.
+by the existing `mysqldump` backup with zero extra work.
 
 - Uploaded from the consolidated per-user edit modal on
   `/settings?tab=staff` (`users_set_signature()` in `web.py`) — any
@@ -2287,19 +2263,18 @@ development is unaffected either way.
   (`NotificationOutbox → Notification → TicketEvent → Ticket →
   ConsumableIssue → Consumable → AssetHistory → Asset → Employee`) is the
   only one where every row is deleted before anything still points at it.
-- Don't assume Postgres-only SQL syntax is safe anywhere new — production
-  runs MySQL now (see "Database dialect support"). Anything doing interval/
-  date arithmetic, or relying on a Postgres-specific function, needs a
-  dialect branch on `engine.dialect.name`, same shape as MTTR and the
-  backup route.
+- Don't write Postgres-only SQL — production runs MySQL and Postgres
+  support was removed (see "Database dialect support"). Interval/date
+  arithmetic and ordering must use MySQL syntax (e.g. `TIMESTAMPDIFF`,
+  `col IS NULL` for NULLS-LAST — SQLAlchemy `nullslast()` emits Postgres-only
+  `NULLS LAST` and 500s on MySQL).
 - Don't remove `default-mysql-client` from `platform/backend/Dockerfile`
   — it provides `mysqldump`, which `/settings/backup-database` shells out
   to for the current MySQL production DB. See "Database backup".
-- Don't expect AI Mode to work against the current production DB just
-  because it's enabled in Settings — it's Postgres-only and silently
-  no-ops via `knowledge.is_postgres()` on MySQL. See "AI Mode knowledge
-  base". This isn't a bug to "fix" by relaxing the guard; pgvector
-  genuinely isn't available on MySQL.
+- AI Mode works on MySQL (embeddings as JSON text + Python cosine, no
+  pgvector). It's only idle until a supervisor configures an active
+  provider (Gemini/OpenAI key + model ids) and enables it in Settings. See
+  "AI Mode knowledge base".
 - Don't add an "Apply" button per item inside `Show-SystemSettingsDialog`
   (the Windows Config dialog) — see "Windows Config dialog". Every item
   ticked applies together from the one shared "ตกลง (Apply)" button; that's
@@ -2402,12 +2377,11 @@ development is unaffected either way.
 - Don't add Claude or Kimi as AI Mode provider options — see "AI Mode
   knowledge base". Neither exposes an embedding API, and the feature is
   embedding-based similarity search; only Gemini/OpenAI are eligible.
-- Don't declare `TicketKnowledge.embedding` as an ORM column (pgvector-typed
-  or otherwise) — see "AI Mode knowledge base". `Base.metadata.create_all()`
-  runs unconditionally on every app boot; a declared vector column risks
-  emitting `vector(...)` DDL before `CREATE EXTENSION vector` has run, and
-  breaks `create_all()` outright on a SQLite dev database. Add/read/write
-  it via the manual migration + raw SQL in `knowledge.py` instead.
+- `TicketKnowledge.embedding` is a plain `Text` ORM column holding a
+  JSON-encoded vector (portable across MySQL/SQLite). Written via raw SQL
+  in `knowledge.py` (`_write_embedding`) and read back with `json.loads`;
+  don't reintroduce a DB-native `vector(...)` type — the whole point of
+  the MySQL move was to drop pgvector.
 - Don't skip the `embedding_provider` filter in `knowledge.search_similar()`
   — vectors from different providers/models aren't comparable even at the
   same dimension. Rows embedded under a since-changed provider must stay
