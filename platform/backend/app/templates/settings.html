@@ -809,9 +809,6 @@
                   {% else %}
                     <span class="badge bg-secondary"><i class="bi bi-dash-circle"></i> ปิดอยู่</span>
                   {% endif %}
-                  {% if not ai_is_postgres %}
-                    <span class="badge bg-warning text-dark"><i class="bi bi-exclamation-triangle"></i> ใช้งานได้เฉพาะฐานข้อมูล PostgreSQL (เครื่องนี้เป็น SQLite)</span>
-                  {% endif %}
                 </div>
               </div>
               <form method="post" action="/settings/ai/save">

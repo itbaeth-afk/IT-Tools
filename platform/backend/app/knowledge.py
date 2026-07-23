@@ -3,20 +3,22 @@
 do with the result in our DB", the provider module only owns "how to talk
 to the external API".
 
-The `ticket_knowledge.embedding` column is deliberately not part of the ORM
-model (see `models.TicketKnowledge`'s docstring) — every read/write of it
-goes through raw SQL here, which is also where the Postgres-only guard
-lives (mirrors `/settings/backup-database`'s existing guard in web.py).
+Embeddings are stored as JSON text in `ticket_knowledge.embedding` and
+similar-case search ranks candidates by cosine similarity computed in
+Python — MySQL 8.4 has no native vector type, and the corpus here is small
+(dozens–hundreds of rows), so an in-process scan is more than fast enough
+and keeps the feature engine-agnostic.
 """
 from __future__ import annotations
 
+import json
 import logging
+import math
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from . import ai_providers, runtime_config
-from .config import get_settings
 from .models import KnowledgeImportBatch, KnowledgeSource, Ticket, TicketKnowledge, TicketResult
 
 log = logging.getLogger("uvicorn.error")
@@ -24,12 +26,17 @@ log = logging.getLogger("uvicorn.error")
 _CHUNK_SIZE = 50
 
 
-def is_postgres() -> bool:
-    return get_settings().database_url.startswith("postgresql")
-
-
-def _vector_literal(vec: list[float]) -> str:
-    return "[" + ",".join(f"{v:.8f}" for v in vec) + "]"
+def _cosine(a: list[float], b: list[float]) -> float:
+    """Cosine similarity of two equal-length vectors. Returns 0.0 for a
+    zero/empty vector or a length mismatch (never raises)."""
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(x * x for x in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)
 
 
 def _chunks(items: list, size: int) -> list[list]:
@@ -39,15 +46,13 @@ def _chunks(items: list, size: int) -> list[list]:
 # === indexing a resolved ticket ==============================================
 def index_resolved_ticket(db: Session, ticket: Ticket) -> None:
     """Call after a ticket transitions to DONE with real IATF content.
-    No-ops silently (not an error) whenever AI Mode is off/unconfigured or
-    the DB isn't Postgres — that's the expected steady state for most
-    installs. Duplicates are excluded: they have no independent root_cause/
-    preventive_action (see TicketResult.DUPLICATE), so there's nothing
-    useful to index. Upserts by source_ticket_id so re-resolving a ticket
-    never accumulates duplicate knowledge rows."""
+    No-ops silently (not an error) whenever AI Mode is off/unconfigured —
+    that's the expected steady state for most installs. Duplicates are
+    excluded: they have no independent root_cause/preventive_action (see
+    TicketResult.DUPLICATE), so there's nothing useful to index. Upserts by
+    source_ticket_id so re-resolving a ticket never accumulates duplicate
+    knowledge rows."""
     if ticket.result == TicketResult.DUPLICATE:
-        return
-    if not is_postgres():
         return
     provider_cfg = runtime_config.ai_active_provider_config(db)
     if not provider_cfg:
@@ -87,11 +92,11 @@ def _write_embedding(db: Session, knowledge_id: int, vector: list[float],
                      provider: str, model: str) -> None:
     db.execute(
         text(
-            "UPDATE ticket_knowledge SET embedding = CAST(:vec AS vector), "
+            "UPDATE ticket_knowledge SET embedding = :vec, "
             "embedding_provider = :provider, embedding_model = :model, "
             "embedding_dim = :dim WHERE id = :id"
         ),
-        {"vec": _vector_literal(vector), "provider": provider, "model": model,
+        {"vec": json.dumps(vector), "provider": provider, "model": model,
          "dim": len(vector), "id": knowledge_id},
     )
 
@@ -100,16 +105,20 @@ def _write_embedding(db: Session, knowledge_id: int, vector: list[float],
 def search_similar(db: Session, query_text: str, limit: int = 5) -> list[dict]:
     """Returns [] (never raises) whenever AI Mode isn't usable — the caller
     (the ticket_new similar-cases panel) should treat an empty list as
-    "nothing to show", not as an error state."""
+    "nothing to show", not as an error state.
+
+    Loads every active knowledge row embedded by the currently-active
+    provider, then ranks them by cosine similarity to the query vector in
+    Python (MySQL has no vector operator to do this in SQL)."""
     query_text = (query_text or "").strip()
-    if not query_text or not is_postgres():
+    if not query_text:
         return []
     provider_cfg = runtime_config.ai_active_provider_config(db)
     if not provider_cfg:
         return []
 
     try:
-        vector = ai_providers.embed_texts(
+        qvec = ai_providers.embed_texts(
             provider_cfg["provider"], provider_cfg["key"], provider_cfg["embed_model"],
             [query_text], timeout=8.0,
         )[0]
@@ -120,18 +129,31 @@ def search_similar(db: Session, query_text: str, limit: int = 5) -> list[dict]:
     rows = db.execute(
         text(
             "SELECT k.id, k.source, k.source_ticket_id, t.code AS ticket_code, "
-            "       k.problem_text, k.solution_text, "
-            "       1 - (k.embedding <=> CAST(:qvec AS vector)) AS similarity "
+            "       k.problem_text, k.solution_text, k.embedding "
             "FROM ticket_knowledge k "
             "LEFT JOIN tickets t ON t.id = k.source_ticket_id "
-            "WHERE k.is_active AND k.embedding IS NOT NULL "
-            "      AND k.embedding_provider = :provider "
-            "ORDER BY k.embedding <=> CAST(:qvec AS vector) "
-            "LIMIT :limit"
+            "WHERE k.is_active = 1 AND k.embedding IS NOT NULL "
+            "      AND k.embedding_provider = :provider"
         ),
-        {"qvec": _vector_literal(vector), "provider": provider_cfg["provider"], "limit": limit},
+        {"provider": provider_cfg["provider"]},
     ).mappings().all()
-    return [dict(r) for r in rows]
+
+    scored = []
+    for r in rows:
+        try:
+            emb = json.loads(r["embedding"])
+        except (TypeError, ValueError):
+            continue
+        scored.append((_cosine(qvec, emb), r))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+
+    out = []
+    for similarity, r in scored[:limit]:
+        d = dict(r)
+        d.pop("embedding", None)
+        d["similarity"] = similarity
+        out.append(d)
+    return out
 
 
 # === Excel import ==============================================================

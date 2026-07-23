@@ -8,7 +8,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     # Database. SQLite by default for easy local dev; docker-compose sets a
-    # postgres URL, e.g. postgresql+psycopg2://user:pass@db:5432/itasset
+    # DB URL, e.g. mysql+pymysql://user:pass@host:3306/it_tools
     database_url: str = "sqlite:///./itasset.db"
 
     # Shared secret the PowerShell collector sends (replaces the Apps Script

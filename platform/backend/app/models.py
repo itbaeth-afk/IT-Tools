@@ -481,15 +481,11 @@ class TicketKnowledge(Base):
     `tickets` table means they can never leak into dashboards, reports, or
     IATF stats.
 
-    `embedding` is intentionally NOT a column here. It's added via a manual
-    one-time `ALTER TABLE ... ADD COLUMN embedding vector(768)` on
-    PostgreSQL only (see CLAUDE.md "AI Mode knowledge base" migration) and
-    read/written via raw SQL in `knowledge.py`. Declaring it as an ORM
-    column (even a pgvector-typed one) would make `Base.metadata.create_all()`
-    -- which runs unconditionally on every app boot -- try to emit
-    `vector(...)` DDL before `CREATE EXTENSION vector` has necessarily run,
-    and would break `create_all()` entirely on SQLite dev databases, which
-    have no such type at all.
+    `embedding` holds the provider's embedding vector as a JSON-encoded
+    list of floats — a portable `Text` column, so it needs no DB-native
+    vector type and `create_all()` works on MySQL/SQLite alike. Similar-case
+    search loads candidate rows and ranks them by cosine similarity in
+    Python (see `knowledge.py`); fine for this corpus size.
     """
     __tablename__ = "ticket_knowledge"
     id = Column(Integer, primary_key=True)
@@ -505,6 +501,7 @@ class TicketKnowledge(Base):
     embedding_provider = Column(String(20))   # "gemini" / "openai" -- recorded per row
     embedding_model = Column(String(100))
     embedding_dim = Column(Integer)
+    embedding = Column(Text)                   # JSON-encoded list[float]
 
     is_active = Column(Boolean, default=True, nullable=False, index=True)
     created_at = Column(DateTime, server_default=func.now(), index=True)
@@ -661,7 +658,7 @@ class User(Base):
     # Uploaded signature image (for the F-IT-01 print) -- stored as raw
     # bytes in the DB rather than on disk, since app containers have no
     # persistent volume for arbitrary uploads (only ../docs is mounted,
-    # read-only) and this table is already covered by the pg_dump backup.
+    # read-only) and this table is already covered by the mysqldump backup.
     signature = Column(LargeBinary)
     signature_mime = Column(String(30))
     created_at = Column(DateTime, server_default=func.now())

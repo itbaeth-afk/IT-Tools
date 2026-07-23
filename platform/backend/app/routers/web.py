@@ -22,8 +22,6 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session
 
-from ..database import engine
-
 from .. import ai_providers, assignment, knowledge, runtime_config, telegram_bot
 from ..auth import (
     authenticate,
@@ -1140,7 +1138,7 @@ async def users_set_signature(user_id: int, request: Request, db: Session = Depe
     of a blank signature line -- see 'ผู้ซ่อม'/'ผู้ตรวจสอบ' in ticket_print.html.
     Stored as raw bytes in the DB (not on disk): the app container has no
     persistent volume for arbitrary uploads, and this way it's automatically
-    covered by the existing pg_dump backup."""
+    covered by the existing mysqldump backup."""
     user = db.get(User, user_id)
     if not user:
         return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
@@ -1769,7 +1767,6 @@ def ticket_new_form(request: Request, db: Session = Depends(get_db)):
     ai_mode_available = (
         not is_employee_session
         and runtime_config.ai_config(db)["enabled"]
-        and knowledge.is_postgres()
     )
     form_values = {}
     employee_assets = []
@@ -1980,7 +1977,6 @@ def ticket_new_submit(
                 ai_mode_available=(
                     not is_employee_session
                     and runtime_config.ai_config(db)["enabled"]
-                    and knowledge.is_postgres()
                 )),
             status_code=400,
         )
@@ -2315,13 +2311,9 @@ def report_tickets(
         db.query(func.count(Ticket.id))
     ).filter(Ticket.status == TicketStatus.DONE).scalar() or 0
 
-    # MTTR = avg(resolved_at - created_at) in seconds. Interval arithmetic is
-    # dialect-specific: Postgres EXTRACT(EPOCH FROM interval), MySQL
+    # MTTR = avg(resolved_at - created_at) in seconds, via MySQL
     # TIMESTAMPDIFF(SECOND, start, end). Duplicate tickets are excluded.
-    if engine.dialect.name == "mysql":
-        _elapsed_seconds = func.timestampdiff(text("SECOND"), Ticket.created_at, Ticket.resolved_at)
-    else:
-        _elapsed_seconds = func.extract("epoch", Ticket.resolved_at - Ticket.created_at)
+    _elapsed_seconds = func.timestampdiff(text("SECOND"), Ticket.created_at, Ticket.resolved_at)
     mttr_seconds = _period_filter(
         db.query(func.avg(_elapsed_seconds))
     ).filter(
@@ -2977,27 +2969,21 @@ def backup_database(request: Request, db: Session = Depends(get_db)):
     new machine (restores every table, relationship, and setting, unlike
     the per-page Excel exports which only cover their own table).
 
-    Works for both MySQL (mysqldump) and PostgreSQL (pg_dump); SQLite dev
-    databases are disposable by design, so they're rejected here.
+    Uses mysqldump; SQLite dev databases are disposable by design, so
+    they're rejected here.
     """
     require_supervisor(request, db)
     url = urllib.parse.urlparse(get_settings().database_url)
     log = logging.getLogger("uvicorn.error")
-    if url.scheme.startswith("mysql"):
-        env = {**os.environ, "MYSQL_PWD": url.password or ""}
-        cmd = ["mysqldump", "-h", url.hostname or "127.0.0.1",
-               "-P", str(url.port or 3306), "-u", url.username or "root",
-               "--single-transaction", "--no-tablespaces",
-               url.path.lstrip("/")]
-    elif url.scheme.startswith("postgresql"):
-        env = {**os.environ, "PGPASSWORD": url.password or ""}
-        cmd = ["pg_dump", "-h", url.hostname, "-p", str(url.port or 5432),
-               "-U", url.username, "--no-owner", "--no-privileges",
-               url.path.lstrip("/")]
-    else:
+    if not url.scheme.startswith("mysql"):
         return flash("/settings?tab=purge",
-                     "รองรับเฉพาะฐานข้อมูล MySQL หรือ PostgreSQL เท่านั้น (ไม่ใช่บนเครื่อง dev ที่ใช้ SQLite)",
+                     "รองรับเฉพาะฐานข้อมูล MySQL เท่านั้น (ไม่ใช่บนเครื่อง dev ที่ใช้ SQLite)",
                      "danger")
+    env = {**os.environ, "MYSQL_PWD": url.password or ""}
+    cmd = ["mysqldump", "-h", url.hostname or "127.0.0.1",
+           "-P", str(url.port or 3306), "-u", url.username or "root",
+           "--single-transaction", "--no-tablespaces",
+           url.path.lstrip("/")]
     try:
         result = subprocess.run(cmd, env=env, capture_output=True, check=True)
     except (subprocess.CalledProcessError, FileNotFoundError) as exc:
@@ -3028,14 +3014,14 @@ def restore_database(
     """Restore the entire database from an uploaded .sql.gz (or .sql) backup
     produced by /settings/backup-database.
 
-    DESTRUCTIVE: a mysqldump/pg_dump carries DROP TABLE + CREATE for every
+    DESTRUCTIVE: a mysqldump carries DROP TABLE + CREATE for every
     table, so this OVERWRITES all current data — business rows, login
     accounts, and runtime settings alike — with the file's contents; there
     is no undo. Guarded three ways to prevent an accidental restore:
     supervisor-only, the admin must re-enter their own password, and the UI
-    forces them to type RESTORE before the button enables. Dispatches on the
-    DATABASE_URL scheme exactly like backup_database (the `mysql` client for
-    mysql://, `psql` for postgresql://); SQLite dev DBs are rejected.
+    forces them to type RESTORE before the button enables. Feeds the dump to
+    the `mysql` client; a PostgreSQL dump is detected and rejected up front,
+    and SQLite dev DBs aren't supported.
 
     Sync (not async) on purpose: `subprocess.run` blocks, so FastAPI runs
     this in its threadpool instead of stalling the event loop for the whole
@@ -3112,31 +3098,19 @@ def restore_database(
     dump_is_postgres = (b"postgresql database dump" in head
                         or b"\\restrict" in head or b"\\connect" in head
                         or b"pg_catalog" in head)
-    dump_is_mysql = (b"mysql dump" in head or b"mariadb dump" in head
-                     or b"/*!40101" in head or b"engine=innodb" in head)
-    if url.scheme.startswith("mysql") and dump_is_postgres:
+    if dump_is_postgres:
         return flash("/settings?tab=purge",
-                     "ไฟล์นี้เป็นไฟล์สำรองของ PostgreSQL แต่ระบบปัจจุบันใช้ฐานข้อมูล MySQL "
+                     "ไฟล์นี้เป็นไฟล์สำรองของ PostgreSQL แต่ระบบใช้ฐานข้อมูล MySQL "
                      "จึงกู้คืนไม่ได้ — กรุณาใช้ไฟล์สำรองที่สร้างจากระบบนี้ (MySQL) เท่านั้น", "danger")
-    if url.scheme.startswith("postgresql") and dump_is_mysql:
-        return flash("/settings?tab=purge",
-                     "ไฟล์นี้เป็นไฟล์สำรองของ MySQL แต่ระบบปัจจุบันใช้ฐานข้อมูล PostgreSQL "
-                     "จึงกู้คืนไม่ได้ — กรุณาใช้ไฟล์สำรองที่สร้างจากระบบนี้ (PostgreSQL) เท่านั้น", "danger")
 
-    if url.scheme.startswith("mysql"):
-        env = {**os.environ, "MYSQL_PWD": url.password or ""}
-        cmd = ["mysql", "-h", url.hostname or "127.0.0.1",
-               "-P", str(url.port or 3306), "-u", url.username or "root",
-               url.path.lstrip("/")]
-    elif url.scheme.startswith("postgresql"):
-        env = {**os.environ, "PGPASSWORD": url.password or ""}
-        cmd = ["psql", "-h", url.hostname, "-p", str(url.port or 5432),
-               "-U", url.username, "-v", "ON_ERROR_STOP=1",
-               "-d", url.path.lstrip("/")]
-    else:
+    if not url.scheme.startswith("mysql"):
         return flash("/settings?tab=purge",
-                     "รองรับเฉพาะฐานข้อมูล MySQL หรือ PostgreSQL เท่านั้น (ไม่ใช่บนเครื่อง dev ที่ใช้ SQLite)",
+                     "รองรับเฉพาะฐานข้อมูล MySQL เท่านั้น (ไม่ใช่บนเครื่อง dev ที่ใช้ SQLite)",
                      "danger")
+    env = {**os.environ, "MYSQL_PWD": url.password or ""}
+    cmd = ["mysql", "-h", url.hostname or "127.0.0.1",
+           "-P", str(url.port or 3306), "-u", url.username or "root",
+           url.path.lstrip("/")]
 
     try:
         subprocess.run(cmd, env=env, input=sql, capture_output=True, check=True)
@@ -3997,7 +3971,6 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
             "ai_openai_key_set": bool(ai_cfg["openai"]["key"]),
             "ai_openai_embed_model": ai_cfg["openai"]["embed_model"],
             "ai_openai_chat_model": ai_cfg["openai"]["chat_model"],
-            "ai_is_postgres": knowledge.is_postgres(),
             "ai_knowledge_count": db.query(TicketKnowledge)
                 .filter(TicketKnowledge.is_active == True).count(),
             "ai_ticket_knowledge_count": db.query(TicketKnowledge)

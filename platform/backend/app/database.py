@@ -1,4 +1,4 @@
-"""SQLAlchemy engine / session setup. DB-agnostic (sqlite or postgres)."""
+"""SQLAlchemy engine / session setup. MySQL (prod) or SQLite (dev)."""
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
