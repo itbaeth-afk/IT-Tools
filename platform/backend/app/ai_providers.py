@@ -101,6 +101,54 @@ def _embed_openai(api_key: str, model_id: str, texts: list[str], timeout: float)
     return [r["embedding"] for r in rows]
 
 
+# === list available models ==================================================
+def list_models(provider: str, api_key: str, timeout: float = 10.0) -> dict[str, list[str]]:
+    """Ask the provider which models the key can use, split into
+    {"embed": [...], "chat": [...]}. Lets the Settings UI offer real model
+    ids as a pick-list instead of a free-text field (no more typos), and
+    doubles as an API-key check (a bad key fails here). Raises
+    AiProviderError on any failure."""
+    _require(bool(api_key), "ไม่มี API key")
+    if provider == "gemini":
+        return _list_models_gemini(api_key, timeout)
+    if provider == "openai":
+        return _list_models_openai(api_key, timeout)
+    raise AiProviderError(f"ไม่รู้จักผู้ให้บริการ AI: {provider}")
+
+
+def _list_models_gemini(api_key: str, timeout: float) -> dict[str, list[str]]:
+    url = f"{_GEMINI_BASE}/models?key={api_key}&pageSize=1000"
+    try:
+        resp = httpx.get(url, timeout=timeout)
+    except httpx.HTTPError as e:
+        raise AiProviderError(f"เชื่อมต่อ Gemini ไม่สำเร็จ: {e}") from e
+    _require(resp.status_code == 200, f"Gemini ตอบกลับผิดพลาด ({resp.status_code}): {resp.text[:300]}")
+    embed, chat = [], []
+    for m in resp.json().get("models", []):
+        name = (m.get("name") or "").removeprefix("models/")
+        methods = m.get("supportedGenerationMethods") or []
+        if "embedContent" in methods or "batchEmbedContents" in methods:
+            embed.append(name)
+        if "generateContent" in methods:
+            chat.append(name)
+    return {"embed": sorted(set(embed)), "chat": sorted(set(chat))}
+
+
+def _list_models_openai(api_key: str, timeout: float) -> dict[str, list[str]]:
+    url = f"{_OPENAI_BASE}/models"
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        resp = httpx.get(url, headers=headers, timeout=timeout)
+    except httpx.HTTPError as e:
+        raise AiProviderError(f"เชื่อมต่อ OpenAI ไม่สำเร็จ: {e}") from e
+    _require(resp.status_code == 200, f"OpenAI ตอบกลับผิดพลาด ({resp.status_code}): {resp.text[:300]}")
+    ids = [m.get("id", "") for m in resp.json().get("data", [])]
+    # OpenAI's /models isn't tagged by capability, so classify by id.
+    embed = [i for i in ids if "embedding" in i]
+    chat = [i for i in ids if i.startswith(("gpt", "o1", "o3", "o4", "chatgpt"))]
+    return {"embed": sorted(set(embed)), "chat": sorted(set(chat))}
+
+
 # === chat completion (import column-mapping guess only) =====================
 def chat_complete(
     provider: str, api_key: str, model_id: str, prompt: str,

@@ -2684,38 +2684,31 @@ def settings_ai_test_provider(
     request: Request,
     db: Session = Depends(get_db),
     provider: str = Form(...),
-    api_key: str = Form(""),
-    embed_model: str = Form(""),
-    chat_model: str = Form(""),
 ):
+    """Validate the saved API key for `provider` by listing its models, and
+    return the usable embedding/chat model ids as JSON so the AI tab can
+    offer them as pick-lists (prevents mistyped model names). Also flags a
+    saved model id that isn't in the provider's list. Returns JSON (the AI
+    tab calls this with fetch), not a flash redirect. Uses the saved key —
+    save the key first, then test."""
     require_supervisor(request, db)
     if provider not in ("gemini", "openai"):
-        return flash(_AI_FLASH, "ผู้ให้บริการไม่ถูกต้อง", "danger")
+        return {"ok": False, "error": "ผู้ให้บริการไม่ถูกต้อง"}
     cur = runtime_config.ai_config(db)[provider]
-    # blank submit falls back to the already-saved value, so testing
-    # doesn't force re-typing a key that's already stored.
-    key = api_key.strip() or cur["key"]
-    embed_model = embed_model.strip() or cur["embed_model"]
-    chat_model = chat_model.strip() or cur["chat_model"]
-    if not key:
-        return flash(_AI_FLASH, "กรุณากรอก API key ก่อนทดสอบ", "danger")
+    if not cur["key"]:
+        return {"ok": False, "error": "กรุณากรอก API key แล้วกดบันทึกก่อนจึงจะทดสอบได้"}
+    try:
+        models = ai_providers.list_models(provider, cur["key"], timeout=10.0)
+    except ai_providers.AiProviderError as e:
+        return {"ok": False, "error": str(e)}
 
-    results = []
-    if embed_model:
-        try:
-            ai_providers.embed_texts(provider, key, embed_model, ["ทดสอบการเชื่อมต่อ"], timeout=10.0)
-            results.append("ค้นหาเคส (embedding): สำเร็จ")
-        except ai_providers.AiProviderError as e:
-            return flash(_AI_FLASH, f"ทดสอบโมเดลค้นหาเคสไม่สำเร็จ: {e}", "danger")
-    if chat_model:
-        try:
-            ai_providers.chat_complete(provider, key, chat_model, "ตอบว่า OK", timeout=10.0)
-            results.append("อ่านข้อมูล (chat): สำเร็จ")
-        except ai_providers.AiProviderError as e:
-            return flash(_AI_FLASH, f"ทดสอบโมเดลอ่านข้อมูลไม่สำเร็จ: {e}", "danger")
-    if not results:
-        return flash(_AI_FLASH, "กรุณากรอกชื่อโมเดลอย่างน้อย 1 ช่องก่อนทดสอบ", "danger")
-    return flash(_AI_FLASH, "ทดสอบการเชื่อมต่อสำเร็จ — " + " · ".join(results), "success")
+    embed_list, chat_list = models["embed"], models["chat"]
+    notes = [f"เชื่อมต่อสำเร็จ · พบโมเดล embedding {len(embed_list)} รุ่น, chat {len(chat_list)} รุ่น"]
+    if cur["embed_model"] and cur["embed_model"] not in embed_list:
+        notes.append(f"⚠ โมเดล embedding ที่ตั้งไว้ ‘{cur['embed_model']}’ ไม่อยู่ในรายการ")
+    if cur["chat_model"] and cur["chat_model"] not in chat_list:
+        notes.append(f"⚠ โมเดล chat ที่ตั้งไว้ ‘{cur['chat_model']}’ ไม่อยู่ในรายการ")
+    return {"ok": True, "message": " · ".join(notes), "embed": embed_list, "chat": chat_list}
 
 
 @router.post("/settings/ai/reindex")

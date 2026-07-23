@@ -879,12 +879,16 @@
                   <div class="col-md-6">
                     <label class="form-label" for="ai-gemini-embed">โมเดลค้นหาเคสคล้ายกัน (embedding)</label>
                     <input class="form-control" id="ai-gemini-embed" name="gemini_embed_model"
+                           list="ai-gemini-embed-list"
                            value="{{ ai_gemini_embed_model or '' }}" placeholder="เช่น text-embedding-004">
+                    <datalist id="ai-gemini-embed-list"></datalist>
                   </div>
                   <div class="col-md-6">
                     <label class="form-label" for="ai-gemini-chat">โมเดลอ่านข้อมูล (เดา mapping ตอนนำเข้า)</label>
                     <input class="form-control" id="ai-gemini-chat" name="gemini_chat_model"
+                           list="ai-gemini-chat-list"
                            value="{{ ai_gemini_chat_model or '' }}" placeholder="เช่น gemini-2.5-flash">
+                    <datalist id="ai-gemini-chat-list"></datalist>
                   </div>
                 </div>
                 <div class="edit-actions mt-2 d-none">
@@ -895,14 +899,12 @@
             </form>
 
             <hr>
-            <form method="post" action="/settings/ai/test-provider" class="d-inline">
-              <input type="hidden" name="provider" value="gemini">
-              <button class="btn btn-sm btn-outline-secondary"
-                      {% if ai_provider and ai_provider != 'gemini' %}disabled{% endif %}>
-                <i class="bi bi-wifi"></i> ทดสอบ Gemini
-              </button>
-            </form>
-            <div class="small text-muted mt-2">ทดสอบด้วยค่าที่บันทึกไว้ล่าสุด (บันทึกก่อนจึงจะทดสอบได้)</div>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-test data-provider="gemini"
+                    {% if ai_provider and ai_provider != 'gemini' %}disabled{% endif %}>
+              <i class="bi bi-wifi"></i> ทดสอบ &amp; โหลดรายการโมเดล
+            </button>
+            <span class="small ms-2" data-ai-test-result="gemini"></span>
+            <div class="small text-muted mt-2">ทดสอบด้วย API key ที่บันทึกไว้ (บันทึกก่อน) แล้วจะดึงรายชื่อโมเดลที่ใช้ได้มาให้เลือกในช่องด้านบน</div>
           </div>
         </div>
 
@@ -952,12 +954,16 @@
                   <div class="col-md-6">
                     <label class="form-label" for="ai-openai-embed">โมเดลค้นหาเคสคล้ายกัน (embedding)</label>
                     <input class="form-control" id="ai-openai-embed" name="openai_embed_model"
+                           list="ai-openai-embed-list"
                            value="{{ ai_openai_embed_model or '' }}" placeholder="เช่น text-embedding-3-small">
+                    <datalist id="ai-openai-embed-list"></datalist>
                   </div>
                   <div class="col-md-6">
                     <label class="form-label" for="ai-openai-chat">โมเดลอ่านข้อมูล (เดา mapping ตอนนำเข้า)</label>
                     <input class="form-control" id="ai-openai-chat" name="openai_chat_model"
+                           list="ai-openai-chat-list"
                            value="{{ ai_openai_chat_model or '' }}" placeholder="เช่น gpt-4o-mini">
+                    <datalist id="ai-openai-chat-list"></datalist>
                   </div>
                 </div>
                 <div class="edit-actions mt-2 d-none">
@@ -968,14 +974,12 @@
             </form>
 
             <hr>
-            <form method="post" action="/settings/ai/test-provider" class="d-inline">
-              <input type="hidden" name="provider" value="openai">
-              <button class="btn btn-sm btn-outline-secondary"
-                      {% if ai_provider and ai_provider != 'openai' %}disabled{% endif %}>
-                <i class="bi bi-wifi"></i> ทดสอบ OpenAI
-              </button>
-            </form>
-            <div class="small text-muted mt-2">ทดสอบด้วยค่าที่บันทึกไว้ล่าสุด (บันทึกก่อนจึงจะทดสอบได้)</div>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-test data-provider="openai"
+                    {% if ai_provider and ai_provider != 'openai' %}disabled{% endif %}>
+              <i class="bi bi-wifi"></i> ทดสอบ &amp; โหลดรายการโมเดล
+            </button>
+            <span class="small ms-2" data-ai-test-result="openai"></span>
+            <div class="small text-muted mt-2">ทดสอบด้วย API key ที่บันทึกไว้ (บันทึกก่อน) แล้วจะดึงรายชื่อโมเดลที่ใช้ได้มาให้เลือกในช่องด้านบน</div>
           </div>
         </div>
 
@@ -1733,5 +1737,57 @@ if (restoreModal) {
   if (fileInput) fileInput.addEventListener('change', sync);
   if (confirmInput) confirmInput.addEventListener('input', sync);
 }
+
+// AI Mode: "ทดสอบ & โหลดรายการโมเดล" — validates the saved API key by
+// listing the provider's models, then fills the embedding/chat <datalist>s
+// so the fields become pick-lists (prevents mistyped model names).
+function aiFillDatalist(id, items) {
+  const dl = document.getElementById(id);
+  if (!dl) return;
+  dl.innerHTML = '';
+  (items || []).forEach(function (m) {
+    const o = document.createElement('option');
+    o.value = m;
+    dl.appendChild(o);
+  });
+}
+document.querySelectorAll('[data-ai-test]').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    const provider = btn.getAttribute('data-provider');
+    const result = document.querySelector('[data-ai-test-result="' + provider + '"]');
+    const original = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = 'กำลังทดสอบ…';
+    if (result) { result.className = 'small ms-2 text-muted'; result.textContent = 'กำลังเชื่อมต่อ…'; }
+    const body = new URLSearchParams();
+    body.append('provider', provider);
+    fetch('/settings/ai/test-provider', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body,
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        btn.disabled = false;
+        btn.innerHTML = original;
+        if (!d.ok) {
+          if (result) { result.className = 'small ms-2 text-danger'; result.textContent = d.error || 'ทดสอบไม่สำเร็จ'; }
+          return;
+        }
+        if (result) {
+          const warn = (d.message || '').indexOf('⚠') !== -1;
+          result.className = 'small ms-2 ' + (warn ? 'text-warning' : 'text-success');
+          result.textContent = d.message || 'สำเร็จ';
+        }
+        aiFillDatalist('ai-' + provider + '-embed-list', d.embed);
+        aiFillDatalist('ai-' + provider + '-chat-list', d.chat);
+      })
+      .catch(function () {
+        btn.disabled = false;
+        btn.innerHTML = original;
+        if (result) { result.className = 'small ms-2 text-danger'; result.textContent = 'เกิดข้อผิดพลาดในการเชื่อมต่อ'; }
+      });
+  });
+});
 </script>
 {% endblock %}
