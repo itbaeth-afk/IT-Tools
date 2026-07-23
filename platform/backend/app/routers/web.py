@@ -3093,6 +3093,27 @@ def restore_database(
     db.close()
 
     url = urllib.parse.urlparse(get_settings().database_url)
+
+    # A dump can pass the generic check above yet target the wrong engine: a
+    # PostgreSQL dump fed to the MySQL client fails cryptically — its
+    # `\restrict`/`\connect` psql meta-commands even get read as a MySQL \r
+    # ("reconnect"), surfacing as "Unknown server host ...". Detect the dump's
+    # own dialect from its header and reject a cross-engine restore up front.
+    head = sql[:8192].lower()
+    dump_is_postgres = (b"postgresql database dump" in head
+                        or b"\\restrict" in head or b"\\connect" in head
+                        or b"pg_catalog" in head)
+    dump_is_mysql = (b"mysql dump" in head or b"mariadb dump" in head
+                     or b"/*!40101" in head or b"engine=innodb" in head)
+    if url.scheme.startswith("mysql") and dump_is_postgres:
+        return flash("/settings?tab=purge",
+                     "ไฟล์นี้เป็นไฟล์สำรองของ PostgreSQL แต่ระบบปัจจุบันใช้ฐานข้อมูล MySQL "
+                     "จึงกู้คืนไม่ได้ — กรุณาใช้ไฟล์สำรองที่สร้างจากระบบนี้ (MySQL) เท่านั้น", "danger")
+    if url.scheme.startswith("postgresql") and dump_is_mysql:
+        return flash("/settings?tab=purge",
+                     "ไฟล์นี้เป็นไฟล์สำรองของ MySQL แต่ระบบปัจจุบันใช้ฐานข้อมูล PostgreSQL "
+                     "จึงกู้คืนไม่ได้ — กรุณาใช้ไฟล์สำรองที่สร้างจากระบบนี้ (PostgreSQL) เท่านั้น", "danger")
+
     if url.scheme.startswith("mysql"):
         env = {**os.environ, "MYSQL_PWD": url.password or ""}
         cmd = ["mysql", "-h", url.hostname or "127.0.0.1",
@@ -3111,7 +3132,13 @@ def restore_database(
     try:
         subprocess.run(cmd, env=env, input=sql, capture_output=True, check=True)
     except (subprocess.CalledProcessError, FileNotFoundError) as exc:
-        detail = exc.stderr.decode(errors="replace") if isinstance(exc, subprocess.CalledProcessError) else str(exc)
+        if isinstance(exc, subprocess.CalledProcessError):
+            detail = (f"rc={exc.returncode} "
+                      f"stderr={exc.stderr.decode(errors='replace')!r} "
+                      f"stdout={exc.stdout.decode(errors='replace')[:800]!r} "
+                      f"dump_head={sql[:200]!r}")
+        else:
+            detail = str(exc)
         log.error("restore_database failed: %s", detail)
         return flash("/settings?tab=purge",
                      "กู้คืนข้อมูลล้มเหลว ฐานข้อมูลอาจถูกกู้คืนเพียงบางส่วน กรุณาตรวจสอบหรือติดต่อผู้ดูแลระบบ", "danger")

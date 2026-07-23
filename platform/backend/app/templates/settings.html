@@ -1609,11 +1609,15 @@
           </div>
           <div class="mb-1">
             <label class="form-label fw-semibold"><i class="bi bi-lock"></i> ยืนยันด้วยรหัสผ่านของคุณ</label>
-            {# readonly + onfocus defeats the browser/password-manager autofill so
-               the supervisor must type their password by hand every time. #}
+            {# readonly defeats browser/password-manager autofill so the supervisor
+               must type the password by hand. onmousedown/ontouchstart clear the
+               readonly flag *before* the click focuses the field, so a single
+               click (not a double-click) lets them start typing. #}
             <input type="password" class="form-control {% if restore_open and 'password' in form_errors %}is-invalid{% endif %}"
                    name="password" id="restorePassword"
                    required autocomplete="new-password" readonly
+                   onmousedown="this.removeAttribute('readonly')"
+                   ontouchstart="this.removeAttribute('readonly')"
                    onfocus="this.removeAttribute('readonly')"
                    placeholder="พิมพ์รหัสผ่านปัจจุบันของคุณ">
             {% if restore_open and 'password' in form_errors %}<div class="invalid-feedback">{{ form_errors.password }}</div>{% endif %}
