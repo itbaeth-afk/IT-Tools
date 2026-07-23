@@ -4,7 +4,7 @@
 <div class="login-shell">
   <div class="login-card">
     <div class="brand {% if brand.has_logo %}has-logo{% endif %}">
-      {% if brand.has_logo %}{{ brand_logo('brand-logo-lg') }}{% else %}<i class="bi bi-qr-code-scan"></i>{% endif %}
+      {% if brand.has_logo %}{{ brand_logo('brand-logo-lg', '96px') }}{% else %}<i class="bi bi-qr-code-scan"></i>{% endif %}
       {{ brand_name() }}
     </div>
     <div class="subtitle">Smart Login — สแกนเพื่อแจ้งซ่อม</div>

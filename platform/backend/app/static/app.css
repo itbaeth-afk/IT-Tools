@@ -1428,10 +1428,11 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
    the login card) and is visually identical to before this existed. */
 .brand-logo { max-height: 40px; max-width: 100%; object-fit: contain; display: block; }
 .brand-logo-sm { max-height: 26px; }
-.brand-logo-lg { max-height: 72px; margin: 0 auto 10px; }
+.brand-logo-lg { max-height: 96px; max-width: 280px; margin: 0 auto 6px; }
 
-.sidebar .brand.has-logo { flex-direction: column; align-items: flex-start; gap: 8px; }
-.login-card .brand.has-logo { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+/* Sidebar keeps the logo INLINE before the name (like the old icon) at a
+   compact size -- only the login/QR card stacks the (larger) logo above. */
+.login-card .brand.has-logo { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 
 .brand-name { line-height: 1.2; }
 .brand-fx-gradient {
@@ -1445,3 +1446,13 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   -webkit-text-fill-color: transparent;
   -webkit-text-stroke: 1px currentColor;
 }
+
+/* Clip an over-sized app name to its container instead of breaking the
+   layout. The Settings preview uses a fixed-height frame with the same
+   overflow:hidden, so the admin sees when the font is too big and dials it
+   back. min-width:0 lets the flex brand name shrink so the container (not
+   the text) governs the width. */
+.sidebar .brand,
+.login-card .brand,
+.mobile-topbar .brand-mini { overflow: hidden; }
+.brand-name { min-width: 0; }

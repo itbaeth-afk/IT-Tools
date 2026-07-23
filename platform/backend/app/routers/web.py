@@ -83,6 +83,17 @@ settings = get_settings()
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
+# Cache-buster for /static/app.css. Cloudflare (and browsers) cache .css
+# aggressively, so a CSS change (e.g. new .brand-fx-* effect classes) can be
+# invisible until the old file expires. Appending ?v=<mtime> makes each
+# deploy a new URL, forcing a fresh fetch. mtime = image build time, which
+# changes on every `up -d --build`.
+_APP_CSS = Path(__file__).resolve().parent.parent / "static" / "app.css"
+try:
+    STATIC_VERSION = str(int(_APP_CSS.stat().st_mtime))
+except OSError:
+    STATIC_VERSION = "1"
+
 # --- helpers ---------------------------------------------------------------
 def ctx(request: Request, db: Session | None = None, **extra) -> dict:
     """Common template context.
@@ -100,12 +111,14 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
         brand = runtime_config.brand_bundle(db)
     else:
         brand = {"name": settings.app_name, "font": runtime_config.DEFAULT_BRAND_FONT,
-                 "color": "", "color2": "", "effect": "none", "has_logo": False,
-                 "has_font": False, "font_format": ""}
+                 "color": "", "color2": "", "effect": "none", "size": "",
+                 "bold": False, "underline": False, "italic": False,
+                 "has_logo": False, "has_font": False, "font_format": ""}
     base = {
         "request": request,
         "app_name": brand["name"],
         "brand": brand,
+        "static_v": STATIC_VERSION,
         "user": request.session.get("user"),
         "user_id": user_id,
         "employee_session": bool(request.session.get("employee_session")),
@@ -933,6 +946,10 @@ def system_save_general(
     brand_color: str = Form(""),
     brand_color2: str = Form(""),
     use_custom_color: str = Form(""),
+    brand_size: str = Form(""),
+    brand_bold: str = Form(""),
+    brand_underline: str = Form(""),
+    brand_italic: str = Form(""),
 ):
     runtime_config.set_value(db, runtime_config.KEY_APP_URL, app_url.strip())
     runtime_config.set_value(db, runtime_config.KEY_APP_NAME, app_name.strip())
@@ -941,6 +958,16 @@ def system_save_general(
     if effect not in runtime_config.BRAND_EFFECTS:
         effect = "none"
     runtime_config.set_value(db, runtime_config.KEY_BRAND_EFFECT, effect)
+    # size stored as digits only ("" = per-context default); brand_bundle
+    # clamps it to 8-96px, so an out-of-range value can't produce bad CSS.
+    runtime_config.set_value(db, runtime_config.KEY_BRAND_SIZE,
+                             "".join(c for c in brand_size if c.isdigit()))
+    runtime_config.set_value(db, runtime_config.KEY_BRAND_BOLD,
+                             "true" if brand_bold else "false")
+    runtime_config.set_value(db, runtime_config.KEY_BRAND_UNDERLINE,
+                             "true" if brand_underline else "false")
+    runtime_config.set_value(db, runtime_config.KEY_BRAND_ITALIC,
+                             "true" if brand_italic else "false")
     # The colour pickers always carry a value; only persist them when the
     # admin ticked "กำหนดสีเอง", otherwise store "" so the name keeps the
     # per-context theme colour (white in the sidebar, ink on the login card).
@@ -4090,6 +4117,10 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         "brand_effect": runtime_config.get_value(db, runtime_config.KEY_BRAND_EFFECT) or "none",
         "brand_color": runtime_config.get_value(db, runtime_config.KEY_BRAND_COLOR),
         "brand_color2": runtime_config.get_value(db, runtime_config.KEY_BRAND_COLOR2),
+        "brand_size": runtime_config.get_value(db, runtime_config.KEY_BRAND_SIZE),
+        "brand_bold": (runtime_config.get_value(db, runtime_config.KEY_BRAND_BOLD) or "").lower() in ("1", "true", "yes", "on"),
+        "brand_underline": (runtime_config.get_value(db, runtime_config.KEY_BRAND_UNDERLINE) or "").lower() in ("1", "true", "yes", "on"),
+        "brand_italic": (runtime_config.get_value(db, runtime_config.KEY_BRAND_ITALIC) or "").lower() in ("1", "true", "yes", "on"),
         "has_logo": bool(_brand_row and _brand_row.logo),
         "has_font": bool(_brand_row and _brand_row.font_file),
         "font_name": (_brand_row.font_name if _brand_row else None),

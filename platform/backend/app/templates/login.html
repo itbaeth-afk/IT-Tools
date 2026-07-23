@@ -4,7 +4,7 @@
 <div class="login-shell">
   <div class="login-card">
     <div class="brand {% if brand.has_logo %}has-logo{% endif %}">
-      {% if brand.has_logo %}{{ brand_logo('brand-logo-lg') }}{% else %}<i class="bi bi-pc-display-horizontal"></i>{% endif %}
+      {% if brand.has_logo %}{{ brand_logo('brand-logo-lg', '96px') }}{% else %}<i class="bi bi-pc-display-horizontal"></i>{% endif %}
       {{ brand_name() }}
     </div>
     <div class="subtitle">เข้าสู่ระบบเพื่อจัดการอุปกรณ์และใบแจ้งซ่อม</div>
@@ -18,16 +18,29 @@
       <div class="alert alert-danger py-2" role="alert">{{ error }}</div>
     {% endif %}
 
-    <form method="post" action="/login" id="login-form">
-      <div class="mb-3">
+    {# autocomplete="off" on the form + new-password on the field below stop the
+       browser's own credential UI: without them a username+password pair reads
+       as a standard login form, so the browser (a) pops its own saved-account
+       dropdown over the field on focus -- a second dropdown competing with our
+       custom #id-dropdown -- and (b) offers to save/autofill the password,
+       which users read as "จดจำชื่อผู้ใช้" also remembering the password even
+       though this app never stores one server- or client-side. #}
+    <form method="post" action="/login" id="login-form" autocomplete="off">
+      <div class="mb-3 position-relative">
         <label class="form-label" for="login-username">ชื่อผู้ใช้</label>
         <input class="form-control" id="login-username" name="username"
-               list="remembered-ids" autocomplete="username" autofocus required>
-        <datalist id="remembered-ids"></datalist>
+               autocomplete="off" autofocus required>
+        {# Remembered-usernames dropdown: opens on focus/click of the field,
+           each row fills the name on click and has its own "×" to forget it,
+           plus a "ลบทั้งหมด" footer. Stored in localStorage on this device
+           only, never sent to the server. #}
+        <div id="id-dropdown" class="list-group position-absolute w-100 shadow-sm d-none"
+             style="z-index:1050; max-height:230px; overflow-y:auto;"></div>
       </div>
       <div class="mb-2">
         <label class="form-label" for="login-password">รหัสผ่าน</label>
-        <input class="form-control" id="login-password" name="password" type="password" required>
+        <input class="form-control" id="login-password" name="password" type="password"
+               autocomplete="new-password" required>
       </div>
       <div class="form-check mb-3">
         <input class="form-check-input" type="checkbox" id="remember-id" checked>
@@ -37,18 +50,6 @@
         <i class="bi bi-box-arrow-in-right" aria-hidden="true"></i> เข้าสู่ระบบ
       </button>
     </form>
-
-    {# Remembered usernames -- click a chip to fill the field, "×" to forget
-       just that one, or "ลบทั้งหมด" to clear all. Stored in localStorage on
-       this device only (never sent to the server). Hidden when the list is
-       empty. #}
-    <div id="remembered-panel" class="mt-3 d-none">
-      <div class="d-flex justify-content-between align-items-center mb-1">
-        <span class="small text-muted">ชื่อผู้ใช้ที่จดจำไว้</span>
-        <button type="button" id="forget-all" class="btn btn-link btn-sm p-0 text-danger text-decoration-none">ลบทั้งหมด</button>
-      </div>
-      <div id="remembered-chips" class="d-flex flex-wrap gap-2"></div>
-    </div>
 
     <div class="mt-3 text-center small">
       <a href="/forgot-password" class="text-decoration-none">ลืมรหัสผ่าน?</a>
@@ -69,15 +70,14 @@
   // closed between logout and the next login.
   sessionStorage.removeItem('dashboardCarouselPaused');
 
-  // "จดจำชื่อผู้ใช้" -- a per-device list of usernames kept in localStorage,
-  // never sent to the server. Ticking the box on submit adds the typed name;
-  // unticking removes it. Chips let the user pick or forget saved names.
+  // "จดจำชื่อผู้ใช้" -- a per-device list of usernames in localStorage, never
+  // sent to the server. The field shows a custom dropdown (not a native
+  // datalist, since we need a delete button per entry); ticking the box on
+  // submit adds the typed name, unticking removes it.
   (function () {
     var KEY = 'remembered_usernames';
     var input = document.getElementById('login-username');
-    var datalist = document.getElementById('remembered-ids');
-    var panel = document.getElementById('remembered-panel');
-    var chips = document.getElementById('remembered-chips');
+    var dd = document.getElementById('id-dropdown');
     var remember = document.getElementById('remember-id');
     var form = document.getElementById('login-form');
 
@@ -86,40 +86,55 @@
       catch (_) { return []; }
     }
     function save(list) { localStorage.setItem(KEY, JSON.stringify(list)); }
+    function hide() { dd.classList.add('d-none'); }
 
     function render() {
-      var list = load();
-      datalist.innerHTML = '';
-      chips.innerHTML = '';
+      var q = (input.value || '').trim().toLowerCase();
+      var list = load().filter(function (n) { return !q || n.toLowerCase().indexOf(q) !== -1; });
+      dd.innerHTML = '';
+      if (!list.length) { hide(); return; }
       list.forEach(function (name) {
-        var opt = document.createElement('option');
-        opt.value = name;
-        datalist.appendChild(opt);
-
-        var chip = document.createElement('span');
-        chip.className = 'badge rounded-pill text-bg-light border d-inline-flex align-items-center gap-1';
-        var pick = document.createElement('button');
-        pick.type = 'button';
-        pick.className = 'btn btn-link btn-sm p-0 text-decoration-none';
+        var row = document.createElement('div');
+        row.className = 'list-group-item d-flex justify-content-between align-items-center gap-2 py-2';
+        var pick = document.createElement('span');
+        pick.className = 'flex-grow-1 text-truncate';
+        pick.style.cursor = 'pointer';
         pick.textContent = name;
-        pick.addEventListener('click', function () { input.value = name; input.focus(); });
+        pick.addEventListener('click', function () {
+          input.value = name; hide(); document.getElementById('login-password').focus();
+        });
         var del = document.createElement('button');
         del.type = 'button';
         del.className = 'btn-close';
-        del.style.fontSize = '.6rem';
+        del.style.fontSize = '.65rem';
         del.setAttribute('aria-label', 'ลบ ' + name);
-        del.addEventListener('click', function () {
+        del.addEventListener('click', function (ev) {
+          ev.stopPropagation();
           save(load().filter(function (n) { return n !== name; }));
-          render();
+          render();  // keep the dropdown open so several can be removed
         });
-        chip.appendChild(pick);
-        chip.appendChild(del);
-        chips.appendChild(chip);
+        row.appendChild(pick);
+        row.appendChild(del);
+        dd.appendChild(row);
       });
-      panel.classList.toggle('d-none', list.length === 0);
-      // Prefill with the most-recently-used name for convenience.
-      if (!input.value && list.length) { input.value = list[list.length - 1]; }
+      var foot = document.createElement('button');
+      foot.type = 'button';
+      foot.className = 'list-group-item list-group-item-action text-danger text-center small py-1';
+      foot.textContent = 'ลบทั้งหมด';
+      foot.addEventListener('click', function () { localStorage.removeItem(KEY); render(); });
+      dd.appendChild(foot);
+      dd.classList.remove('d-none');
     }
+
+    input.addEventListener('focus', render);
+    input.addEventListener('click', render);
+    input.addEventListener('input', render);
+    // Hide when a mousedown lands outside the field + dropdown. mousedown
+    // (not click) so it fires before an item's click handler; targets inside
+    // the dropdown are skipped so picking/deleting still works.
+    document.addEventListener('mousedown', function (e) {
+      if (e.target !== input && !dd.contains(e.target)) hide();
+    });
 
     form.addEventListener('submit', function () {
       var name = (input.value || '').trim();
@@ -127,13 +142,6 @@
       if (remember.checked && name) { list.push(name); }
       save(list);
     });
-
-    document.getElementById('forget-all').addEventListener('click', function () {
-      localStorage.removeItem(KEY);
-      render();
-    });
-
-    render();
   })();
 </script>
 {% endblock %}

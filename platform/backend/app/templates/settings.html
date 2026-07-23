@@ -854,14 +854,46 @@
                   <span class="small text-muted">สีที่สองใช้กับ “ไล่เฉดสี”</span>
                 </div>
               </div>
-              <div class="col-12">
-                <div class="border rounded p-3 bg-dark-subtle text-center">
-                  <span class="small text-muted d-block mb-1">ตัวอย่าง</span>
-                  <span id="brand-preview" style="font-size:1.6rem;font-weight:700;">{{ system.app_name_value or app_name }}</span>
+            </div>
+
+            {# --- Size + bold / italic / underline --- #}
+            <div class="row g-3 mt-0">
+              <div class="col-md-4">
+                <label class="form-label" for="brand-size">ขนาดฟอนต์ (px)</label>
+                <input type="number" class="form-control" id="brand-size" name="brand_size"
+                       min="8" max="96" step="1" placeholder="ตามค่าเริ่มต้น"
+                       value="{{ system.brand_size or '' }}">
+                <small class="form-help">เว้นว่าง = ขนาดปกติ • ถ้าใหญ่เกินกรอบตัวอย่างจะถูกตัด</small>
+              </div>
+              <div class="col-md-8">
+                <label class="form-label d-block">รูปแบบตัวอักษร</label>
+                <div class="d-flex flex-wrap gap-3 pt-1">
+                  <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="brand-bold" name="brand_bold" value="1" {% if system.brand_bold %}checked{% endif %}>
+                    <label class="form-check-label" for="brand-bold"><strong>ตัวหนา</strong></label>
+                  </div>
+                  <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="brand-italic" name="brand_italic" value="1" {% if system.brand_italic %}checked{% endif %}>
+                    <label class="form-check-label" for="brand-italic"><em>ตัวเอียง</em></label>
+                  </div>
+                  <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="brand-underline" name="brand_underline" value="1" {% if system.brand_underline %}checked{% endif %}>
+                    <label class="form-check-label" for="brand-underline"><u>ขีดเส้นใต้</u></label>
+                  </div>
                 </div>
               </div>
             </div>
           </fieldset>
+          {# Preview lives OUTSIDE the fieldset so a disabled fieldset never
+             greys it out. Fixed-height frame + overflow:hidden so an oversized
+             font visibly clips -- the admin sees it's too big and dials it back. #}
+          <div class="mt-3">
+            <span class="small text-muted d-block mb-1">ตัวอย่างชื่อระบบ (เปลี่ยนตามค่าที่เลือกทันที — ถ้าล้นกรอบแปลว่าใหญ่เกินไป)</span>
+            <div class="border rounded d-flex align-items-center justify-content-center bg-body-tertiary"
+                 style="height:90px; overflow:hidden; padding:0 12px;">
+              <span id="brand-preview" style="font-size:1.9rem; font-weight:700; white-space:nowrap;">{{ system.app_name_value or app_name }}</span>
+            </div>
+          </div>
           <div class="edit-actions mt-3 d-none">
             <button class="btn btn-primary">
               <i class="bi bi-check2" aria-hidden="true"></i> บันทึก
@@ -933,6 +965,10 @@
       var c1 = document.getElementById('brand-color');
       var c2 = document.getElementById('brand-color2');
       var name = document.getElementById('app-name');
+      var size = document.getElementById('brand-size');
+      var bold = document.getElementById('brand-bold');
+      var italic = document.getElementById('brand-italic');
+      var underline = document.getElementById('brand-underline');
       var EFFECTS = ['none', 'gradient', 'glow', 'shadow', 'outline'];
       function apply() {
         prev.style.fontFamily = f.value;
@@ -948,10 +984,14 @@
         } else if (cc.checked) {
           prev.style.color = c1.value;
         }
+        prev.style.fontSize = (size && size.value) ? size.value + 'px' : '1.9rem';
+        prev.style.fontWeight = (bold && bold.checked) ? '700' : '600';
+        prev.style.fontStyle = (italic && italic.checked) ? 'italic' : 'normal';
+        prev.style.textDecoration = (underline && underline.checked) ? 'underline' : 'none';
         var n = (name && name.value || '').trim();
         if (n) { prev.textContent = n; }
       }
-      [f, e, cc, c1, c2, name].forEach(function (el) {
+      [f, e, cc, c1, c2, name, size, bold, italic, underline].forEach(function (el) {
         if (el) { el.addEventListener('input', apply); el.addEventListener('change', apply); }
       });
       apply();

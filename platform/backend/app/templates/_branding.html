@@ -9,8 +9,8 @@
 {# The uploaded logo, only when one is set -- so an install with no logo
    renders nothing here and the surrounding layout stays exactly as before
    (no empty box, no shift). `extra_class` tunes the size per location. #}
-{% macro brand_logo(extra_class='') -%}
-{% if brand.has_logo %}<img src="/branding/logo" alt="โลโก้" class="brand-logo {{ extra_class }}">{% endif %}
+{% macro brand_logo(extra_class='', max_h='40px') -%}
+{% if brand.has_logo %}<img src="/branding/logo" alt="โลโก้" class="brand-logo {{ extra_class }}" style="max-height:{{ max_h }};max-width:100%;width:auto;height:auto;object-fit:contain;">{% endif %}
 {%- endmacro %}
 
 {# The app name, styled by the admin's font / colour / effect choices.
@@ -19,5 +19,5 @@
    effect=gradient uses the two --brand-c* custom properties; the other
    effects (glow/shadow/outline) read the plain `color`. #}
 {% macro brand_name() -%}
-<span class="brand-name brand-fx-{{ brand.effect }}" style="font-family: {{ brand.font }};{% if brand.effect == 'gradient' %} --brand-c1: {{ brand.color or '#38bdf8' }}; --brand-c2: {{ brand.color2 or '#6366f1' }};{% elif brand.color %} color: {{ brand.color }};{% endif %}">{{ brand.name }}</span>
+<span class="brand-name brand-fx-{{ brand.effect }}" style="font-family: {{ brand.font }};{% if brand.size %} font-size: {{ brand.size }}px;{% endif %}{% if brand.bold %} font-weight: 700;{% endif %}{% if brand.italic %} font-style: italic;{% endif %}{% if brand.underline %} text-decoration: underline;{% endif %}{% if brand.effect == 'gradient' %} --brand-c1: {{ brand.color or '#38bdf8' }}; --brand-c2: {{ brand.color2 or '#6366f1' }};{% elif brand.color %} color: {{ brand.color }};{% endif %}">{{ brand.name }}</span>
 {%- endmacro %}

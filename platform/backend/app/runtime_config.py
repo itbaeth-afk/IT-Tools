@@ -54,6 +54,10 @@ KEY_BRAND_FONT = "brand_font"
 KEY_BRAND_COLOR = "brand_color"
 KEY_BRAND_COLOR2 = "brand_color2"  # 2nd stop, gradient effect only
 KEY_BRAND_EFFECT = "brand_effect"
+KEY_BRAND_SIZE = "brand_size"          # px; "" = per-context default
+KEY_BRAND_BOLD = "brand_bold"          # 'true'/'false'
+KEY_BRAND_UNDERLINE = "brand_underline"
+KEY_BRAND_ITALIC = "brand_italic"
 
 DEFAULT_BRAND_FONT = "'Sarabun', sans-serif"
 BRAND_EFFECTS = ("none", "gradient", "glow", "shadow", "outline")
@@ -145,12 +149,22 @@ def brand_bundle(db: Session) -> dict[str, Any]:
     when non-empty, so an untouched install is visually unchanged.
     """
     keys = (KEY_APP_NAME, KEY_BRAND_FONT, KEY_BRAND_COLOR,
-            KEY_BRAND_COLOR2, KEY_BRAND_EFFECT)
+            KEY_BRAND_COLOR2, KEY_BRAND_EFFECT, KEY_BRAND_SIZE,
+            KEY_BRAND_BOLD, KEY_BRAND_UNDERLINE, KEY_BRAND_ITALIC)
     rows = dict(db.query(Setting.key, Setting.value)
                 .filter(Setting.key.in_(keys)).all())
     effect = (rows.get(KEY_BRAND_EFFECT) or "none")
     if effect not in BRAND_EFFECTS:
         effect = "none"
+
+    def _flag(k: str) -> bool:
+        return (rows.get(k) or "").lower() in ("1", "true", "yes", "on")
+
+    # size: keep only digits, clamp to a sane 8-96px; "" -> per-context default
+    raw_size = "".join(ch for ch in (rows.get(KEY_BRAND_SIZE) or "") if ch.isdigit())
+    size = ""
+    if raw_size:
+        size = str(max(8, min(96, int(raw_size))))
     # Only the existence flags + font mime -- NOT the blobs themselves, which
     # would otherwise load the logo/font bytes into memory on every page.
     b = db.query(Branding.logo.isnot(None),
@@ -164,6 +178,10 @@ def brand_bundle(db: Session) -> dict[str, Any]:
         "color":  (rows.get(KEY_BRAND_COLOR) or "").strip(),
         "color2": (rows.get(KEY_BRAND_COLOR2) or "").strip(),
         "effect": effect,
+        "size": size,
+        "bold": _flag(KEY_BRAND_BOLD),
+        "underline": _flag(KEY_BRAND_UNDERLINE),
+        "italic": _flag(KEY_BRAND_ITALIC),
         "has_logo": has_logo,
         "has_font": has_font,
         "font_format": _FONT_FORMATS.get((b[2] if b else None) or "", ""),

@@ -459,14 +459,16 @@ def _render_error(request: Request, code: int, detail: str | None = None):
     # rather than reading the DB -- an error page (especially a 500) must not
     # depend on a working DB session to render.
     brand = {"name": settings.app_name, "font": "'Sarabun', sans-serif",
-             "color": "", "color2": "", "effect": "none", "has_logo": False,
-             "has_font": False, "font_format": ""}
+             "color": "", "color2": "", "effect": "none", "size": "",
+             "bold": False, "underline": False, "italic": False,
+             "has_logo": False, "has_font": False, "font_format": ""}
     return _error_templates.TemplateResponse(
         "error.html",
         {
             "request": request,
             "app_name": settings.app_name,
             "brand": brand,
+            "static_v": "1",
             "user": ctx_user,
             "code": code,
             "title": title,
