@@ -122,7 +122,7 @@
           <thead>
             <tr>
               <th>User ID</th>
-              <th class="d-none d-md-table-cell">บทบาท</th>
+              <th class="d-none d-md-table-cell">ตำแหน่ง</th>
               <th class="text-center">สถานะ</th>
               <th class="text-end" style="min-width: 160px">จัดการ</th>
             </tr>
@@ -186,27 +186,34 @@
 
                     <div class="border rounded p-3 mb-3">
                       <h3 class="h6 mb-3">ข้อมูลพื้นฐาน</h3>
-                      <div class="row g-3">
-                        <div class="col-md-7">
-                          <label class="form-label" for="fullname-{{ u.id }}">ชื่อจริง</label>
-                          <form method="post" action="/users/{{ u.id }}/name" class="d-flex gap-2">
+                      <form method="post" action="/users/{{ u.id }}/basic">
+                        <div class="row g-2 align-items-end">
+                          <div class="col-md-4">
+                            <label class="form-label" for="fullname-{{ u.id }}">ชื่อจริง</label>
                             <input class="form-control" id="fullname-{{ u.id }}" name="full_name" value="{{ u.full_name or '' }}">
-                            <button class="btn btn-outline-secondary text-nowrap"><i class="bi bi-check2"></i> บันทึก</button>
-                          </form>
-                        </div>
-                        <div class="col-md-5">
-                          <label class="form-label" for="role-{{ u.id }}">บทบาท</label>
-                          <form method="post" action="/users/{{ u.id }}/role">
-                            <select class="form-select" id="role-{{ u.id }}" name="role" onchange="this.form.submit()">
+                          </div>
+                          <div class="col-md-3">
+                            <label class="form-label" for="role-{{ u.id }}">ตำแหน่ง</label>
+                            <select class="form-select" id="role-{{ u.id }}" name="role">
                               {% for r in ROLES %}
                               <option value="{{ r }}" {% if u.role==r %}selected{% endif %}>
                                 {% if r=='supervisor' %}หัวหน้า{% else %}แอดมิน{% endif %}
                               </option>
                               {% endfor %}
                             </select>
-                          </form>
+                          </div>
+                          <div class="col-md-3">
+                            <label class="form-label" for="email-{{ u.id }}">อีเมล</label>
+                            <input class="form-control {% if edit_open and 'email' in form_errors %}is-invalid{% endif %}"
+                                   id="email-{{ u.id }}" type="email" name="email"
+                                   value="{{ form_values.email if (edit_open and form_values and 'email' in form_values) else (u.email or '') }}">
+                            {% if edit_open and 'email' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.email }}</div>{% endif %}
+                          </div>
+                          <div class="col-md-2 d-grid">
+                            <button class="btn btn-outline-secondary"><i class="bi bi-check2"></i> บันทึก</button>
+                          </div>
                         </div>
-                      </div>
+                      </form>
                     </div>
 
                     <div class="border rounded p-3 mb-3">
@@ -247,6 +254,14 @@
                             <i class="bi {{ 'bi-toggle-on' if u.notify_telegram else 'bi-toggle-off' }}"></i>
                           </button>
                           <span class="small">รับแจ้งเตือน Telegram</span>
+                        </form>
+                        <form method="post" action="/users/{{ u.id }}/toggle-notify-email" class="d-flex align-items-center gap-2">
+                          <button class="btn btn-sm {% if u.notify_email %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
+                                  {% if not u.email %}disabled{% endif %}
+                                  title="{% if not u.email %}กรอกอีเมลก่อนจึงจะรับแจ้งเตือนทางอีเมลได้{% endif %}">
+                            <i class="bi {{ 'bi-toggle-on' if u.notify_email else 'bi-toggle-off' }}"></i>
+                          </button>
+                          <span class="small">รับแจ้งเตือนทาง Email</span>
                         </form>
                       </div>
                     </div>
@@ -677,6 +692,15 @@
         <form method="post" action="/system/save-smtp" data-edit-form>
           <fieldset disabled>
             <div class="row g-3">
+              <div class="col-12">
+                <label class="form-label" for="smtp-preset">ผู้ให้บริการอีเมล</label>
+                <select class="form-select" id="smtp-preset">
+                  <option value="">กำหนดเอง (กรอกเซิร์ฟเวอร์เอง)</option>
+                  <option value="gmail">Gmail</option>
+                  <option value="outlook">Outlook / Microsoft 365</option>
+                </select>
+                <small class="form-help" id="smtp-preset-help">เลือก Gmail หรือ Outlook เพื่อกรอกเซิร์ฟเวอร์/พอร์ตให้อัตโนมัติ แล้วใส่แค่อีเมลกับรหัสผ่าน</small>
+              </div>
               <div class="col-md-8">
                 <label class="form-label" for="smtp-host">เซิร์ฟเวอร์ SMTP</label>
                 <input class="form-control" id="smtp-host" name="smtp_host"
@@ -693,6 +717,7 @@
                 <input class="form-control" id="smtp-user" name="smtp_user"
                        autocomplete="off"
                        value="{{ system.smtp_user or '' }}">
+                <small class="form-help">โดยทั่วไปคืออีเมลเต็ม (เหมือนช่อง "อีเมลผู้ส่ง")</small>
               </div>
               <div class="col-md-6">
                 <label class="form-label" for="smtp-pw">รหัสผ่าน</label>
@@ -1417,7 +1442,14 @@
         <div class="mb-3"><label class="form-label">ชื่อ-นามสกุล</label>
           <input class="form-control" name="full_name"
                  value="{{ form_values.full_name if (new_user_open and form_values) else '' }}"></div>
-        <div class="mb-3"><label class="form-label">บทบาท</label>
+        <div class="mb-3"><label class="form-label">อีเมล</label>
+          <input class="form-control {% if new_user_open and 'email' in form_errors %}is-invalid{% endif %}"
+                 type="email" name="email"
+                 value="{{ form_values.email if (new_user_open and form_values and 'email' in form_values) else '' }}">
+          {% if new_user_open and 'email' in form_errors %}<div class="invalid-feedback">{{ form_errors.email }}</div>{% endif %}
+          <small class="form-help">ไม่บังคับ — ใส่ไว้เพื่อเปิดรับแจ้งเตือนทางอีเมลได้ภายหลัง</small>
+        </div>
+        <div class="mb-3"><label class="form-label">ตำแหน่ง</label>
           {% set cur_role = form_values.role if (new_user_open and form_values) else 'admin' %}
           <select class="form-select" name="role">
             <option value="admin" {% if cur_role=='admin' %}selected{% endif %}>แอดมิน</option>
@@ -1659,6 +1691,34 @@ document.querySelectorAll('[data-edit-toggle]').forEach((btn) => {
 document.querySelectorAll('[data-edit-cancel]').forEach((btn) => {
   btn.addEventListener('click', () => { window.location.reload(); });
 });
+
+// SMTP provider presets: pick Gmail/Outlook to auto-fill server/port/TLS so
+// the admin only supplies an email + password. Front-end only -- the form
+// still submits whatever ends up in the host/port fields.
+var smtpPreset = document.getElementById('smtp-preset');
+if (smtpPreset) {
+  var SMTP_PRESETS = {
+    gmail: {
+      host: 'smtp.gmail.com', port: 587, tls: true, ssl: false,
+      help: 'Gmail: ต้องใช้ "รหัสผ่านสำหรับแอป" (App Password) ไม่ใช่รหัสผ่านบัญชีปกติ — สร้างได้ที่ Google Account → Security → App passwords (ต้องเปิด 2-Step Verification ก่อน) แล้วกรอกอีเมล Gmail เป็นทั้งชื่อผู้ใช้และอีเมลผู้ส่ง'
+    },
+    outlook: {
+      host: 'smtp-mail.outlook.com', port: 587, tls: true, ssl: false,
+      help: 'Outlook / Microsoft 365: ใช้อีเมลเต็มเป็นชื่อผู้ใช้และอีเมลผู้ส่ง หากบัญชีเปิด 2FA อาจต้องสร้าง App Password ก่อน'
+    }
+  };
+  var presetHelpDefault = 'เลือก Gmail หรือ Outlook เพื่อกรอกเซิร์ฟเวอร์/พอร์ตให้อัตโนมัติ แล้วใส่แค่อีเมลกับรหัสผ่าน';
+  smtpPreset.addEventListener('change', function () {
+    var help = document.getElementById('smtp-preset-help');
+    var p = SMTP_PRESETS[this.value];
+    if (!p) { if (help) help.textContent = presetHelpDefault; return; }
+    document.getElementById('smtp-host').value = p.host;
+    document.getElementById('smtp-port').value = p.port;
+    document.getElementById('smtp-tls').checked = p.tls;
+    document.getElementById('smtp-ssl').checked = p.ssl;
+    if (help) help.textContent = p.help;
+  });
+}
 
 // Show/hide toggle for password-style inputs (originally change_password.html
 // only — reused here for the AI Mode API key fields via the same data attribute).

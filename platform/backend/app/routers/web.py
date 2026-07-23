@@ -960,9 +960,10 @@ def users_new(
     force_change: str = Form(""),
     role: str = Form(UserRole.ADMIN),
     telegram_chat_id: str = Form(""),
+    email: str = Form(""),
 ):
     values = dict(username=username, full_name=full_name, role=role,
-                  telegram_chat_id=telegram_chat_id)
+                  telegram_chat_id=telegram_chat_id, email=email)
     u = username.strip()
     if not u or " " in u:
         return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
@@ -983,6 +984,10 @@ def users_new(
     if tg and db.query(User).filter(User.telegram_chat_id == tg).first():
         return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
                                errors={"telegram_chat_id": "Telegram ID นี้มีผู้ใช้งานแล้ว"})
+    em = email.strip()
+    if em and "@" not in em:
+        return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
+                               errors={"email": "รูปแบบอีเมลไม่ถูกต้อง"})
     force_change_requested = force_change == "1"
     db.add(User(
         username=u,
@@ -990,6 +995,7 @@ def users_new(
         full_name=full_name.strip() or None,
         role=role,
         telegram_chat_id=tg,
+        email=em or None,
         is_active=True,
         is_locked=False,
         is_available=True,
@@ -1082,21 +1088,48 @@ def users_toggle_notify_telegram(user_id: int, db: Session = Depends(get_db)):
     return flash(_USERS_FLASH_URL, "อัปเดตการรับแจ้งเตือน Telegram แล้ว")
 
 
-@router.post("/users/{user_id}/role")
-def users_set_role(user_id: int, request: Request, db: Session = Depends(get_db),
-                   role: str = Form(...)):
+@router.post("/users/{user_id}/toggle-notify-email")
+def users_toggle_notify_email(user_id: int, db: Session = Depends(get_db)):
+    user = db.get(User, user_id)
+    if user:
+        # No address = nowhere to send; refuse to turn the opt-in on.
+        if not user.email:
+            return flash(_USERS_FLASH_URL,
+                         "กรอกอีเมลของบัญชีนี้ก่อน จึงจะเปิดรับแจ้งเตือนทางอีเมลได้", "danger")
+        user.notify_email = not user.notify_email
+        db.commit()
+    return flash(_USERS_FLASH_URL, "อัปเดตการรับแจ้งเตือนทางอีเมลแล้ว")
+
+
+@router.post("/users/{user_id}/basic")
+def users_set_basic(user_id: int, request: Request, db: Session = Depends(get_db),
+                    full_name: str = Form(""), role: str = Form(...),
+                    email: str = Form("")):
+    """ชื่อจริง + ตำแหน่ง + อีเมล for one account, saved together from the
+    'ข้อมูลพื้นฐาน' card in the edit-user modal."""
     user = db.get(User, user_id)
     if not user:
         return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
     if role not in UserRole.ALL:
-        return flash(_USERS_FLASH_URL, "บทบาทไม่ถูกต้อง", "danger")
+        return flash(_USERS_FLASH_URL, "ตำแหน่งไม่ถูกต้อง", "danger")
     # demoting yourself away from admin while you're the last admin
     if (user.id == request.session.get("user_id") and user.role == UserRole.ADMIN
             and role != UserRole.ADMIN and not _other_active_admin_exists(db, user.id)):
-        return flash(_USERS_FLASH_URL, "เปลี่ยนบทบาทไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger")
+        return flash(_USERS_FLASH_URL, "เปลี่ยนตำแหน่งไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger")
+    em = email.strip()
+    if em and "@" not in em:
+        return _settings_error(request, db, "staff", open_modal=f"editModal-{user_id}",
+                               values={"email": email},
+                               errors={"email": "รูปแบบอีเมลไม่ถูกต้อง"})
+    user.full_name = full_name.strip() or None
     user.role = role
+    user.email = em or None
+    # Email is the delivery address for the notify_email opt-in; clearing it
+    # turns the opt-in off so we never keep notify_email=True with no target.
+    if not user.email:
+        user.notify_email = False
     db.commit()
-    return flash(_USERS_FLASH_URL, "เปลี่ยนบทบาทแล้ว")
+    return flash(_USERS_FLASH_URL, "บันทึกข้อมูลพื้นฐานแล้ว")
 
 
 @router.post("/users/{user_id}/telegram")
@@ -1115,17 +1148,6 @@ def users_set_telegram(user_id: int, request: Request, db: Session = Depends(get
     user.telegram_chat_id = tg
     db.commit()
     return flash(_USERS_FLASH_URL, "บันทึก Telegram ID แล้ว")
-
-
-@router.post("/users/{user_id}/name")
-def users_set_name(user_id: int, request: Request, db: Session = Depends(get_db),
-                   full_name: str = Form("")):
-    user = db.get(User, user_id)
-    if not user:
-        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
-    user.full_name = full_name.strip() or None
-    db.commit()
-    return flash(_USERS_FLASH_URL, "บันทึกชื่อจริงแล้ว")
 
 
 _SIGNATURE_MAX_BYTES = 300 * 1024  # 300KB -- a signature crop, not a photo

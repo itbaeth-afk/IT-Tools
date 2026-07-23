@@ -45,6 +45,13 @@ def web_notify(
     Callers that already arrange their own dedicated Telegram push for
     this exact event (see _enqueue_new_ticket_admin_pings) pass
     mirror_telegram=False to avoid sending it twice.
+
+    Independently, when the recipient is active, has an `email`, and has
+    notify_email checked, the same title/body is emailed too (fire-and-
+    forget, see email_sender.notify_email_async). The email mirror is NOT
+    gated on mirror_telegram -- a caller that suppresses the Telegram echo
+    because it sends its own bot push still has no separate email path, so
+    the round-robin assignee etc. should still be emailed.
     """
     if not user_id:
         return
@@ -52,15 +59,18 @@ def web_notify(
         user_id=user_id, kind=kind,
         title=title, body=body, link=link,
     ))
-    if not mirror_telegram:
-        return
     user = db.get(User, user_id)
-    if user and user.is_active and user.telegram_chat_id and user.notify_telegram:
+    if not (user and user.is_active):
+        return
+    if mirror_telegram and user.telegram_chat_id and user.notify_telegram:
         db.add(NotificationOutbox(
             kind=NotificationKind.BELL_MIRROR,
             chat_id=user.telegram_chat_id,
             payload=json.dumps({"title": title, "body": body}, ensure_ascii=False),
         ))
+    if user.email and user.notify_email:
+        from .email_sender import notify_email_async
+        notify_email_async(db, user.email, title, body)
 
 
 def mark_notifications_read_by_link(db: Session, user_id: int | None, link: str) -> None:

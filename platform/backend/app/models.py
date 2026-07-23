@@ -655,6 +655,12 @@ class User(Base):
     # neither of which this flag gates. Defaults True so a freshly created
     # account behaves like every account did before this flag existed.
     notify_telegram = Column(Boolean, default=True, nullable=False)
+    # Contact email + opt-in email mirror of this user's own web bell
+    # notifications (same event set as notify_telegram, see web_notify).
+    # notify_email defaults False and can only be turned on when `email` is
+    # set -- unlike Telegram there's no address until an admin types one in.
+    email = Column(String(200))
+    notify_email = Column(Boolean, default=False, nullable=False)
     # Uploaded signature image (for the F-IT-01 print) -- stored as raw
     # bytes in the DB rather than on disk, since app containers have no
     # persistent volume for arbitrary uploads (only ../docs is mounted,
