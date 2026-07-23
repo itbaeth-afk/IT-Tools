@@ -19,7 +19,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, nullslast, or_, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session
 
 from ..database import engine
@@ -223,6 +223,15 @@ def form_error(
 # === Pagination helper ====================================================
 # Avoids an explicit count() (works for grouped queries) by fetching
 # `per_page + 1` items. If we got the extra item there's a next page.
+def _nulls_last(col, direction: str = "asc"):
+    """Portable NULLS LAST. MySQL has no NULLS LAST clause (it's Postgres-only
+    syntax and 500s with a 1064), so lead the sort with `col IS NULL` — 0 for
+    present, 1 for missing — which puts nulls last on both MySQL and
+    PostgreSQL. Returns a tuple to splat into order_by()."""
+    ordered = col.desc() if direction == "desc" else col.asc()
+    return (col.is_(None), ordered)
+
+
 def paginate(query, page: int, per_page: int = 50):
     page = max(int(page or 1), 1)
     items = query.limit(per_page + 1).offset((page - 1) * per_page).all()
@@ -3284,9 +3293,9 @@ def assets_list(
     # ones, so one sort covers both "already died" and "about to die".
     # Same idea for the warranty filter, on its own field.
     if av:
-        order = (nullslast(Asset.antivirus_expiry.asc()), Asset.id)
+        order = (*_nulls_last(Asset.antivirus_expiry), Asset.id)
     elif warranty:
-        order = (nullslast(Asset.warranty_expiry.asc()), Asset.id)
+        order = (*_nulls_last(Asset.warranty_expiry), Asset.id)
     else:
         order = (Asset.asset_type, Asset.device_code, Asset.id)
     rows, pagination = paginate(
@@ -3351,7 +3360,7 @@ def _assets_inbox_ctx(db: Session) -> dict:
     rows = (
         db.query(Asset)
         .filter(Asset.status == AssetStatus.PENDING)
-        .order_by(Asset.last_sync.desc().nullslast(), Asset.id.desc())
+        .order_by(*_nulls_last(Asset.last_sync, "desc"), Asset.id.desc())
         .all()
     )
     active_branches = db.query(Branch).filter(Branch.enabled == True).order_by(Branch.name).all()
