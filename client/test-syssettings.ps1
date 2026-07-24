@@ -62,3 +62,7 @@ if ($localAccounts.Count -eq 0) {
 Write-Host ''
 Write-Host '8) Update Programs (winget)'
 Write-Host ('   winget available? : {0}' -f (@{$true='YES';$false='NO'}[(Test-WingetAvailable)]))
+
+Write-Host ''
+Write-Host '9) Windows Update'
+Write-Host ('   {0}' -f (Get-WindowsUpdateStatus))

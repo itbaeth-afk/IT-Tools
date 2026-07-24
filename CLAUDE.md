@@ -787,7 +787,38 @@ helper rather than adding a new ad-hoc test script.
   locked. Fixed alongside adding item 7 (both are elevation-gated, both are
   now listed). Any new admin-only item needs the same banner update, or a
   non-admin user will tick a checkbox that's actually still disabled and
-  get no explanation why.
+  get no explanation why. Item 9 (Windows Update, below) was added to this
+  same list when it was introduced — don't repeat the item-6 omission.
+- **Item 4 (`เพิ่ม Thai เข้ารายการ` / `ตั้ง Thai เป็น Display`) blocks until the
+  language pack is actually confirmed installed, and reports real failures —
+  it does not silently "succeed" on a failed download anymore.**
+  `Install-Language -Language $Tag -CopyToSettings:$true -ErrorAction Stop`
+  in `Add-LanguageAndDisplay` used to be wrapped in a swallowing
+  `try { ... } catch {}`, so a failed/interrupted download (no internet,
+  Windows Update servicing busy, etc.) still reported "4) เพิ่ม Thai เข้า
+  รายการ" as applied with no error, and — since item 4 never set
+  `$needsRestart` either — a machine with only item 1/3 also ticked could
+  hit the 10-second restart countdown before anyone could tell the language
+  pack hadn't actually landed. Fixed: the `try/catch` around
+  `Install-Language` was removed (a real failure now propagates to the
+  caller's own `try/catch` in the `btnOK` handler and lands in `$errors`,
+  same as every other item), and a new `Test-LanguagePackInstalled` helper
+  (checks `Get-InstalledLanguage` first, falls back to
+  `Get-WindowsCapability -Online -Name "Language.Basic~~~$Tag~*"` for
+  builds where that module is missing) is polled for up to 90s after
+  `Install-Language` returns before `Add-LanguageAndDisplay` reports
+  success — `Install-Language` itself is synchronous, but on some builds
+  the servicing stack finishes committing the capability a few seconds
+  after the cmdlet returns, so trusting the return value alone wasn't
+  enough. If verification never succeeds, it throws instead of returning
+  normally. Both install branches (`rbDispAdd`, `rbDispSetTh`) now also set
+  `$needsRestart = $true` on success — a newly-installed language pack
+  needs a restart to fully apply system-wide (spell check, handwriting,
+  etc.), the same reasoning already applied to Rename/System Locale. On
+  pre-Windows 11 builds with no `Install-Language` cmdlet at all,
+  `Add-LanguageAndDisplay` now throws immediately instead of silently
+  adding the tag to the preference list and calling that "success" — no
+  real pack is ever installed on those builds, so the UI must say so.
 - If any *applied* item needs a restart (currently: Rename, System Locale —
   tracked via the shared `$needsRestart` flag inside the Apply handler),
   `Show-RestartPrompt` pops up afterward with an explicit choice: "ตกลง
@@ -888,6 +919,52 @@ helper rather than adding a new ad-hoc test script.
   - `client/test-syssettings.ps1` only checks `Test-WingetAvailable` (the
     read-only `Get-*`-equivalent for this item) — never calls
     `Start-WingetJob`, consistent with that script being read-only.
+- **Item 9 (`ตั้งค่า Windows Update` — เปิด/ปิด)** turns Windows' own automatic
+  update checking/installing on or off, back on the normal checkbox +
+  radio + shared "ตกลง (Apply)" pattern every item except 8 follows
+  (unlike item 8, this is instant, no streaming output needed). Elevation-
+  gated like items 1/2/3/6/7 (registry under `HKLM:` + service control both
+  need admin) — listed in the top warning banner alongside them.
+  - **Four independent layers are applied together, not just one** —
+    `Set-WindowsUpdateEnabled` in `ITAssetSync.ps1`: (1) the AU Group
+    Policy registry keys (`HKLM:\SOFTWARE\Policies\Microsoft\Windows\
+    WindowsUpdate\AU` → `NoAutoUpdate`/`AUOptions`), (2) the `wuauserv`
+    service itself (`Stop-Service` + `Set-Service -StartupType Disabled`),
+    (3) every scheduled task under `\Microsoft\Windows\WindowsUpdate\`
+    (`Disable-ScheduledTask`), and (4) `SetDisableUXWUAccess` under the
+    **parent** `...\WindowsUpdate` policy key (not the `\AU` subkey) — the
+    actual "Remove access to use all Windows Update features" policy. None
+    of the four is reliable — or sufficient — alone on modern Windows
+    10/11: a bare service-disable is well known to get silently reset by
+    the Windows Update Medic Service, while the AU policy keys are honored
+    directly by the Windows Update client on every edition (including
+    Home) and aren't something Medic resets. **Layer 1 (AU policy) only
+    stops automatic background scan/download/install — it does NOT grey
+    out the manual "Check for updates" button in Settings.** Confirmed by
+    testing in production use: with only layer 1 set, Settings → Windows
+    Update still showed "You're up to date" with a live "Check for
+    updates" button, and clicking it successfully found and offered a
+    pending update. Layer 4 (`SetDisableUXWUAccess`) is what actually
+    disables/greys out that button and the rest of the page — it was
+    missing from the first version of this feature and added once this
+    gap was found.
+  - **Verifies the result, doesn't trust each individual step** —
+    `Get-WindowsUpdateStatus` reads the AU policy key, the
+    `SetDisableUXWUAccess` key, and the service's `StartType`, and reports
+    "ปิดใช้งาน" if *any* of the three says disabled (a partially-applied
+    state must never read as "เปิดใช้งาน"). After applying,
+    `Set-WindowsUpdateEnabled` re-checks `Get-WindowsUpdateStatus` against
+    what was requested and `throw`s if it doesn't match — same "confirm,
+    don't assume" principle as `Add-LanguageAndDisplay` above (see item
+    4). A scheduled task that individually failed to toggle doesn't fail
+    the whole operation on its own, since the policy keys alone already
+    stop real update checks/installs and the UI access to trigger them.
+  - **No restart needed** — unlike items 1/3/4, none of the four layers
+    here requires a reboot to take effect; `$needsRestart` is never set
+    for item 9.
+  - `client/test-syssettings.ps1` only calls `Get-WindowsUpdateStatus` (the
+    read-only side) — never `Set-WindowsUpdateEnabled`, same read-only
+    convention as every other item in that script.
 
 ## IATF 16949 repair-ticket fields
 
@@ -2406,6 +2483,27 @@ development is unaffected either way.
   background, and can keep the whole `.exe` process from exiting. Any new
   long-running background job added to this dialog needs the same
   job-handle-plus-`FormClosing`-cleanup treatment, not just item 8.
+- Don't wrap `Install-Language` back in a swallowing `try { ... } catch {}`
+  inside `Add-LanguageAndDisplay` — see item 4 under "Windows Config
+  dialog". A real failure (no internet, WU servicing busy) must reach the
+  caller and land in `$errors`, not report "success" with no language pack
+  actually installed. Don't remove the `Test-LanguagePackInstalled` polling
+  check after `Install-Language` returns, either — the cmdlet can return
+  before the servicing stack finishes committing the capability.
+- Don't set `$needsRestart` for item 4 (Display Language) before
+  `Add-LanguageAndDisplay` has actually returned successfully (i.e. the
+  pack is verified installed) — a restart must never be offered for a
+  language pack install that silently failed.
+- Don't skip the verification step in `Set-WindowsUpdateEnabled` (item 9,
+  "Windows Update") — see "Windows Config dialog". Each of its three layers
+  (AU policy registry, `wuauserv` service, scheduled tasks) is individually
+  best-effort and can silently no-op on some builds; `Get-WindowsUpdateStatus`
+  must be re-checked against what was requested and the function must
+  `throw` if it doesn't match, same principle as the language-pack fix above.
+- Don't rely on disabling only the `wuauserv` service to turn off Windows
+  Update in item 9 — it's well known to get silently reset by the Windows
+  Update Medic Service. The AU policy registry keys and the scheduled
+  tasks under `\Microsoft\Windows\WindowsUpdate\` must be set/disabled too.
 - Don't require/verify `current_password` on the forced first-login
   password change — see "Web admin password change". Only a voluntary
   change (not `must_change_password`) should ask for it; the forced path

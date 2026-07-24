@@ -1645,6 +1645,23 @@ function Get-LanguageListTags {
     return @(Get-WinUserLanguageList | ForEach-Object { $_.LanguageTag })
 }
 
+function Test-LanguagePackInstalled {
+    param([string]$Tag)
+    # LanguagePackManagement's own status cmdlet is the most direct source
+    # of truth when it exists (Windows 11 / Server 2022+).
+    if (Get-Command Get-InstalledLanguage -ErrorAction SilentlyContinue) {
+        try {
+            return [bool](Get-InstalledLanguage -ErrorAction Stop | Where-Object { $_.LanguageId -eq $Tag })
+        } catch {}
+    }
+    # DISM capability state is the fallback -- works even if the
+    # LanguagePackManagement module is missing/broken on this build.
+    try {
+        return [bool](Get-WindowsCapability -Online -ErrorAction Stop |
+            Where-Object { $_.Name -like "Language.Basic~~~$Tag~*" -and $_.State -eq 'Installed' })
+    } catch { return $false }
+}
+
 function Add-LanguageAndDisplay {
     param([string]$Tag, [switch]$SetDisplay)
     $list = Get-WinUserLanguageList
@@ -1652,9 +1669,31 @@ function Add-LanguageAndDisplay {
         $list.Add($Tag)
         Set-WinUserLanguageList $list -Force
     }
-    # Install-Language exists on Windows 11 / Server 2022+ and pulls the LP.
-    if (Get-Command Install-Language -ErrorAction SilentlyContinue) {
-        try { Install-Language -Language $Tag -CopyToSettings:$true -ErrorAction Stop | Out-Null } catch {}
+    if (-not (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
+        # Older Windows (pre-11) has no Install-Language cmdlet -- the
+        # language only gets added to the preference list above, no real
+        # pack is ever downloaded. Previously this fell through silently
+        # and the caller reported it as a success; surface it as a real
+        # failure instead so the admin knows the pack was never installed.
+        throw "เครื่องนี้ไม่รองรับการติดตั้งแพ็คภาษาอัตโนมัติ (ต้องใช้ Windows 11 ขึ้นไป) — เพิ่มเข้ารายการภาษาเท่านั้น ยังไม่ได้ติดตั้งแพ็คภาษาจริง"
+    }
+    # Install-Language blocks until the pack finishes downloading/installing
+    # or throws -- do NOT wrap this in a swallowing try/catch. A real
+    # failure (no internet, WU servicing busy, etc.) must reach the caller
+    # so it's reported as an error instead of silently claiming success
+    # with no language pack actually installed.
+    Install-Language -Language $Tag -CopyToSettings:$true -ErrorAction Stop | Out-Null
+    # Belt-and-braces: on some builds the servicing stack finishes
+    # committing the capability a few seconds after Install-Language
+    # returns, so poll briefly rather than trusting the cmdlet's return
+    # value alone before telling the caller (and the restart prompt) it's
+    # safe to proceed.
+    $deadline = [DateTime]::Now.AddSeconds(90)
+    while (-not (Test-LanguagePackInstalled -Tag $Tag) -and [DateTime]::Now -lt $deadline) {
+        Start-Sleep -Seconds 2
+    }
+    if (-not (Test-LanguagePackInstalled -Tag $Tag)) {
+        throw "ติดตั้งแพ็คภาษา $Tag ไม่สำเร็จ — ตรวจสอบหลังติดตั้งแล้วไม่พบว่าติดตั้งจริง"
     }
     if ($SetDisplay) { Set-WinUILanguageOverride -Language $Tag }
 }
@@ -1880,6 +1919,96 @@ function Start-WingetJob {
     return $jobHandle
 }
 
+# --- Windows Update on/off (item 9) -----------------------------------------
+# Four independent layers, all applied together, because any single one of
+# these is unreliable -- or simply insufficient -- on its own on modern
+# Windows 10/11:
+#   1. The AU Group Policy registry keys (NoAutoUpdate/AUOptions) -- the
+#      Windows Update client (wuauclt/UsoClient) honors these directly, on
+#      every edition including Home, and they are NOT reset by the Windows
+#      Update Medic Service the way a bare service-disable is. NOTE: this
+#      only stops *automatic* background scan/download/install -- it does
+#      NOT grey out the "Check for updates" button in Settings, confirmed
+#      by testing (the button still ran a manual scan and found/offered an
+#      update with only this key set). That's what layer 4 is for.
+#   2. The wuauserv service itself (Stop + StartupType Disabled) -- gives an
+#      immediate effect even before the policy is next read.
+#   3. The \Microsoft\Windows\WindowsUpdate\ scheduled tasks that kick off
+#      periodic scans -- disabling these means even a Medic-restored service
+#      has nothing scheduling it to actually run.
+#   4. `SetDisableUXWUAccess` under the parent WindowsUpdate policy key (not
+#      the \AU subkey) -- the actual "Remove access to use all Windows
+#      Update features" policy. This is what disables/greys out the manual
+#      "Check for updates" button and the rest of the Settings > Windows
+#      Update page, which layer 1 alone leaves fully clickable.
+# None of these four requires a restart to take effect.
+function Get-WindowsUpdateTasks {
+    try { return @(Get-ScheduledTask -TaskPath '\Microsoft\Windows\WindowsUpdate\' -ErrorAction Stop) }
+    catch { return @() }
+}
+
+function Get-WindowsUpdateStatus {
+    # "ปิดใช้งาน" if ANY of the AU policy, the UX-access policy, or the
+    # service says so -- a partially-applied state (e.g. policy set but
+    # service still Automatic, left over from a build where Set-Service
+    # silently no-op'd) should still read as disabled, not enabled, since
+    # updates won't actually run.
+    $policyOff = $false
+    try {
+        $v = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -Name 'NoAutoUpdate' -ErrorAction Stop
+        if ($v.NoAutoUpdate -eq 1) { $policyOff = $true }
+    } catch {}
+    $uxOff = $false
+    try {
+        $v = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -Name 'SetDisableUXWUAccess' -ErrorAction Stop
+        if ($v.SetDisableUXWUAccess -eq 1) { $uxOff = $true }
+    } catch {}
+    $svcOff = $false
+    try {
+        if ((Get-Service -Name wuauserv -ErrorAction Stop).StartType -eq 'Disabled') { $svcOff = $true }
+    } catch {}
+    if ($policyOff -or $uxOff -or $svcOff) { return 'ปิดใช้งาน' } else { return 'เปิดใช้งาน' }
+}
+
+function Set-WindowsUpdateEnabled {
+    param([bool]$Enabled)
+    $wuPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+    $auPath = "$wuPath\AU"
+    if ($Enabled) {
+        if (Test-Path $auPath) {
+            Remove-ItemProperty -Path $auPath -Name 'NoAutoUpdate' -ErrorAction SilentlyContinue
+            Remove-ItemProperty -Path $auPath -Name 'AUOptions' -ErrorAction SilentlyContinue
+        }
+        if (Test-Path $wuPath) {
+            Remove-ItemProperty -Path $wuPath -Name 'SetDisableUXWUAccess' -ErrorAction SilentlyContinue
+        }
+        try { Set-Service -Name wuauserv -StartupType Manual -ErrorAction Stop } catch {}
+        try { Start-Service -Name wuauserv -ErrorAction Stop } catch {}
+        foreach ($t in Get-WindowsUpdateTasks) {
+            try { Enable-ScheduledTask -InputObject $t -ErrorAction Stop | Out-Null } catch {}
+        }
+    } else {
+        if (-not (Test-Path $auPath)) { New-Item -Path $auPath -Force | Out-Null }
+        Set-ItemProperty -Path $auPath -Name 'NoAutoUpdate' -Value 1 -Type DWord
+        Set-ItemProperty -Path $auPath -Name 'AUOptions' -Value 1 -Type DWord
+        Set-ItemProperty -Path $wuPath -Name 'SetDisableUXWUAccess' -Value 1 -Type DWord
+        try { Stop-Service -Name wuauserv -Force -ErrorAction Stop } catch {}
+        try { Set-Service -Name wuauserv -StartupType Disabled -ErrorAction Stop } catch {}
+        foreach ($t in Get-WindowsUpdateTasks) {
+            try { Disable-ScheduledTask -InputObject $t -ErrorAction Stop | Out-Null } catch {}
+        }
+    }
+    # Verify rather than trust each individual best-effort step above --
+    # same "confirm, don't assume" principle as Add-LanguageAndDisplay.
+    # Only the policy+service combo is checked (Get-WindowsUpdateStatus);
+    # a stray scheduled task that failed to toggle doesn't fail the whole
+    # operation on its own since the policy alone already stops real updates.
+    $wanted = if ($Enabled) { 'เปิดใช้งาน' } else { 'ปิดใช้งาน' }
+    if ((Get-WindowsUpdateStatus) -ne $wanted) {
+        throw "ตั้งค่า Windows Update เป็น '$wanted' ไม่สำเร็จ — ตรวจสอบหลังตั้งค่าแล้วสถานะยังไม่ตรงกับที่ต้องการ"
+    }
+}
+
 # --- The dialog ------------------------------------------------------------
 function Show-SystemSettingsDialog {
     # Replacement design: each section has a master CheckBox ("ทำข้อนี้").
@@ -1908,12 +2037,13 @@ function Show-SystemSettingsDialog {
         $lblWarn.Text = '✔ Administrator — แก้ได้ทุกข้อ'
         $lblWarn.ForeColor = [System.Drawing.Color]::FromArgb(0, 120, 0)
     } else {
-        # Item 6 (Time Zone) and item 7 (account password) are both gated by
-        # $elevated below same as 1/2/3 -- this banner used to only list
-        # 1, 2, 3, and the "เพิ่ม Thai" sub-option of 4, silently leaving 6 out
-        # even though cb6 was already being disabled. Keep this list in sync
-        # with every `if (-not $elevated) { $cbN.Enabled = $false }` below.
-        $lblWarn.Text = '⚠ ไม่ได้รันแบบ Administrator — ข้อ 1, 2, 3, 6, 7, "เพิ่ม Thai" ของข้อ 4 จะถูกล็อก'
+        # Items 6 (Time Zone), 7 (account password), and 9 (Windows Update)
+        # are all gated by $elevated below same as 1/2/3 -- this banner used
+        # to only list 1, 2, 3, and the "เพิ่ม Thai" sub-option of 4, silently
+        # leaving 6 out even though cb6 was already being disabled. Keep this
+        # list in sync with every `if (-not $elevated) { $cbN.Enabled = $false }`
+        # below -- item 9 was added alongside this comment, don't repeat that mistake.
+        $lblWarn.Text = '⚠ ไม่ได้รันแบบ Administrator — ข้อ 1, 2, 3, 6, 7, 9, "เพิ่ม Thai" ของข้อ 4 จะถูกล็อก'
         $lblWarn.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
     }
     $form.Controls.Add($lblWarn)
@@ -2253,6 +2383,35 @@ function Show-SystemSettingsDialog {
     })
     $y += 240 + 14
 
+    # ----- 9. Windows Update -----
+    $curWu = Get-WindowsUpdateStatus
+    $gb9 = New-Object System.Windows.Forms.GroupBox
+    $gb9.Location = New-Object System.Drawing.Point(15, $y); $gb9.Size = New-Object System.Drawing.Size($bw, 100)
+    $gb9.Text = ''
+    $form.Controls.Add($gb9)
+    $cb9 = New-Object System.Windows.Forms.CheckBox
+    $cb9.Text = "9. Windows Update — ปัจจุบัน: $curWu"
+    $cb9.Location = New-Object System.Drawing.Point(10, 0); $cb9.Size = New-Object System.Drawing.Size(640, 22)
+    $cb9.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    if (-not $elevated) { $cb9.Enabled = $false; $cb9.Text += '  [ต้อง Admin]' }
+    $gb9.Controls.Add($cb9)
+    $rbWuOn = New-Object System.Windows.Forms.RadioButton
+    $rbWuOn.Text = 'เปิดใช้งาน Windows Update'; $rbWuOn.Location = New-Object System.Drawing.Point(30, 41); $rbWuOn.Size = New-Object System.Drawing.Size(220, 22); $rbWuOn.Enabled = $false
+    $rbWuOff = New-Object System.Windows.Forms.RadioButton
+    $rbWuOff.Text = 'ปิดใช้งาน Windows Update'; $rbWuOff.Location = New-Object System.Drawing.Point(260, 41); $rbWuOff.Size = New-Object System.Drawing.Size(220, 22); $rbWuOff.Enabled = $false
+    $gb9.Controls.AddRange(@($rbWuOn, $rbWuOff))
+    if ($curWu -eq 'ปิดใช้งาน') { $rbWuOff.Checked = $true } else { $rbWuOn.Checked = $true }
+    $lblWuHint = New-Object System.Windows.Forms.Label
+    $lblWuHint.Text = '(ปิด = เครื่องจะไม่ตรวจ/ติดตั้งอัปเดตเองอีก และปุ่ม "Check for updates" จะกดไม่ได้ จนกว่าจะเปิดกลับ)'
+    $lblWuHint.Location = New-Object System.Drawing.Point(30, 68); $lblWuHint.Size = New-Object System.Drawing.Size(610, 18)
+    $lblWuHint.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
+    $gb9.Controls.Add($lblWuHint)
+    $cb9.Add_CheckedChanged({
+        $en = $cb9.Checked
+        $rbWuOn.Enabled = $en; $rbWuOff.Enabled = $en
+    })
+    $y += 100 + 6
+
     # ----- Bottom row -----
     $btnElev = New-Object System.Windows.Forms.Button
     $btnElev.Text = 'เปิดใหม่แบบ Administrator'
@@ -2305,11 +2464,18 @@ function Show-SystemSettingsDialog {
         if ($cb4.Checked) {
             try {
                 if ($rbDispAdd.Checked) {
+                    # Add-LanguageAndDisplay now blocks until Install-Language
+                    # finishes and then verifies the pack actually landed
+                    # (Test-LanguagePackInstalled) -- it throws instead of
+                    # silently no-oping on failure, so reaching this line
+                    # means the pack is confirmed installed, not just requested.
                     Add-LanguageAndDisplay -Tag 'th-TH'
-                    $applied += '4) เพิ่ม Thai เข้ารายการ'
+                    $applied += '4) เพิ่ม Thai เข้ารายการ (ติดตั้งแพ็คภาษาสำเร็จ ยืนยันแล้ว)'
+                    $needsRestart = $true
                 } elseif ($rbDispSetTh.Checked) {
                     Add-LanguageAndDisplay -Tag 'th-TH' -SetDisplay
-                    $applied += '4) ตั้ง Thai เป็น Display'
+                    $applied += '4) ตั้ง Thai เป็น Display (ติดตั้งแพ็คภาษาสำเร็จ ยืนยันแล้ว)'
+                    $needsRestart = $true
                 } elseif ($rbDispSetEn.Checked) {
                     Set-WinUILanguageOverride -Language 'en-US'
                     $applied += '4) ตั้ง English เป็น Display'
@@ -2356,6 +2522,20 @@ function Show-SystemSettingsDialog {
                 } catch {
                     $errors += "7) ตั้งรหัสผ่านล้มเหลว: $($_.Exception.Message)"
                 }
+            }
+        }
+        if ($cb9.Checked) {
+            $wantOn = $rbWuOn.Checked
+            try {
+                # Set-WindowsUpdateEnabled verifies the resulting state
+                # itself (same "confirm, don't assume" pattern as
+                # Add-LanguageAndDisplay) and throws if it doesn't match,
+                # so reaching the $applied line means it's confirmed, not
+                # just requested.
+                Set-WindowsUpdateEnabled -Enabled $wantOn
+                $applied += "9) Windows Update → $(if ($wantOn) { 'เปิดใช้งาน' } else { 'ปิดใช้งาน' }) (ยืนยันแล้ว)"
+            } catch {
+                $errors += "9) Windows Update ล้มเหลว: $($_.Exception.Message)"
             }
         }
 
