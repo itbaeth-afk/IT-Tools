@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<title>{{ ticket.code }} — {{ template.name }}</title>
+<style>
+  @page { size: {{ template.page_width_mm }}mm {{ template.page_height_mm }}mm; margin: 0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'Sarabun', 'Segoe UI', sans-serif; background: #888; }
+  .pt-page {
+    position: relative;
+    width: {{ template.page_width_mm }}mm;
+    height: {{ template.page_height_mm }}mm;
+    background: #fff;
+    margin: 12px auto;
+    overflow: hidden;
+    box-shadow: 0 0 6px rgba(0,0,0,.4);
+  }
+  .pt-page img.pt-bg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: fill; }
+  .pt-field { position: absolute; overflow: hidden; }
+  .pt-field.pt-erase { background: #fff; }
+  .pt-field .pt-text { width: 100%; height: 100%; display: flex; align-items: flex-start; overflow: hidden;
+                        white-space: pre-wrap; word-break: break-word; line-height: 1.15; }
+  .pt-field .pt-text.align-center { justify-content: center; text-align: center; }
+  .pt-field .pt-text.align-right { justify-content: flex-end; text-align: right; }
+  .pt-field img.pt-img { width: 100%; height: 100%; object-fit: contain; }
+  .pt-field .pt-mark { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+                        font-weight: bold; }
+  .pt-toolbar { text-align: center; margin: 10px 0; }
+  .pt-toolbar button { font-size: 15px; padding: 8px 18px; }
+  @media print {
+    body { background: #fff; }
+    .pt-toolbar { display: none; }
+    .pt-page { margin: 0; box-shadow: none; page-break-after: always; }
+    .pt-page:last-child { page-break-after: auto; }
+  }
+</style>
+</head>
+<body>
+  <div class="pt-toolbar">
+    <button type="button" onclick="window.print()">🖨️ พิมพ์ / Save PDF</button>
+    {% if is_preview %}<p style="color:#333;">โหมดดูตัวอย่าง — ใบงาน {{ ticket.code }}</p>{% endif %}
+  </div>
+
+  {% for page_num in pages %}
+  <div class="pt-page">
+    <img class="pt-bg" src="/settings/print-templates/{{ template.id }}/background?page={{ page_num }}">
+    {% for f in resolved_fields if f.page_number == page_num %}
+    <div class="pt-field {% if f.erase_background %}pt-erase{% endif %}"
+         style="left:{{ f.x_pct }}%; top:{{ f.y_pct }}%; width:{{ f.width_pct }}%; height:{{ f.height_pct }}%;">
+      {% if f.kind == 'text' %}
+      <div class="pt-text align-{{ f.align }}" style="font-size:{{ f.font_size_pt }}pt;">{{ f.text }}</div>
+      {% elif f.kind == 'image' and f.image_data_uri %}
+      <img class="pt-img" src="{{ f.image_data_uri }}">
+      {% elif f.kind == 'mark' and f.checked %}
+      <div class="pt-mark" style="font-size:{{ f.font_size_pt }}pt;">✓</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+
+  <script>
+    // Shrink any text field whose content overflows its own box -- best
+    // effort so a long description doesn't just spill outside its marked
+    // area (matches the "auto-shrink before truncating" design decision).
+    document.querySelectorAll('.pt-text').forEach(function (el) {
+      const box = el.parentElement;
+      let size = parseFloat(getComputedStyle(el).fontSize);
+      let guard = 0;
+      while ((el.scrollHeight > box.clientHeight || el.scrollWidth > box.clientWidth) && size > 6 && guard < 30) {
+        size -= 0.5;
+        el.style.fontSize = size + 'pt';
+        guard++;
+      }
+    });
+    {% if not is_preview %}
+    window.addEventListener('load', () => setTimeout(() => window.print(), 250));
+    {% endif %}
+  </script>
+</body>
+</html>

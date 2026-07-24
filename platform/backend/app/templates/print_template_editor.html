@@ -1,0 +1,283 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+  <h1><i class="bi bi-pencil-square"></i> แก้ไข: {{ template.name }}</h1>
+  <div>
+    <a href="/settings/print-templates/{{ template.id }}/preview" target="_blank" class="btn btn-outline-primary btn-sm">
+      <i class="bi bi-eye"></i> ดูตัวอย่าง
+    </a>
+    <a href="/settings?tab=print_template" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-left"></i> กลับ</a>
+  </div>
+</div>
+
+{% if template.source_type == 'excel' %}
+{# ===== Cell mode: click a cell in the rendered sheet grid ===== #}
+<div class="card mb-3">
+  <div class="card-body">
+    {% if sheet_names|length > 1 %}
+    <div class="mb-2">
+      ชีท:
+      {% for sn in sheet_names %}
+      <a href="?sheet={{ sn|urlencode }}" class="btn btn-sm {{ 'btn-primary' if sn == grid.sheet_name else 'btn-outline-secondary' }}">{{ sn }}</a>
+      {% endfor %}
+    </div>
+    {% endif %}
+    <p class="text-secondary">คลิกเซลล์ที่ต้องการ แล้วเลือก field จาก popup ที่ขึ้นมา — ตัวเลขบนคือคอลัมน์ ตัวเลขซ้ายคือแถว</p>
+    <div class="table-wrap scrollable">
+      <div class="table-responsive">
+        <table class="table table-bordered table-sm" style="width:auto;">
+          <thead>
+            <tr>
+              <th></th>
+              {% for c in range(1, grid.n_cols + 1) %}
+              <th class="text-center text-secondary">{{ c }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in grid.rows %}
+            {% set row_num = loop.index %}
+            <tr>
+              <th class="text-secondary">{{ row_num }}</th>
+              {% for val in row %}
+              <td class="pt-cell" data-cell-ref="{{ col_letters[loop.index0] }}{{ row_num }}"
+                  style="cursor:pointer; min-width:70px; max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                {{ val }}
+              </td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% else %}
+{# ===== Coordinate mode: drag boxes over the rendered background ===== #}
+<div class="card mb-3">
+  <div class="card-body">
+    {% if template.source_type == 'pdf' and template.page_count > 1 %}
+    <div class="mb-2">
+      หน้า:
+      {% for p in range(1, template.page_count + 1) %}
+      <a href="?page={{ p }}" class="btn btn-sm {{ 'btn-primary' if p == current_page else 'btn-outline-secondary' }}">{{ p }}</a>
+      {% endfor %}
+    </div>
+    {% endif %}
+    <p class="text-secondary">ลากวาดกรอบทับตำแหน่งที่ต้องการ แล้วเลือก field จาก popup ที่ขึ้นมา</p>
+    <div id="ptStage" style="position:relative; display:inline-block; max-width:100%;">
+      <img id="ptBg" src="/settings/print-templates/{{ template.id }}/background?page={{ current_page }}"
+           style="max-width:100%; display:block; user-select:none;" draggable="false">
+      <div id="ptOverlay" style="position:absolute; top:0; left:0; width:100%; height:100%; cursor:crosshair;">
+        {% for f in template.fields if f.page_number == current_page %}
+        <div class="pt-marker" style="position:absolute;
+              left:{{ f.x_pct/10 }}%; top:{{ f.y_pct/10 }}%; width:{{ f.width_pct/10 }}%; height:{{ f.height_pct/10 }}%;
+              border:2px solid #dc3545; background:rgba(220,53,69,0.15); overflow:visible;">
+          <span class="badge bg-danger" style="position:absolute; top:-1.5em; left:0; white-space:nowrap; font-size:10px;">
+            {{ field_label(f.field_key) }}{% if f.expected_value %} = {{ f.expected_value }}{% endif %}
+          </span>
+          <form action="/settings/print-templates/{{ template.id }}/fields/{{ f.id }}/delete" method="post"
+                style="position:absolute; top:-1.5em; right:-1.2em;">
+            <button type="submit" class="btn btn-sm btn-danger py-0 px-1" style="font-size:10px; line-height:1;" title="ลบ">×</button>
+          </form>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="card-body">
+    <h2 class="card-title mb-3">Field ที่มาร์คไว้ ({{ template.fields|length }})</h2>
+    {% if template.fields %}
+    <ul class="list-group">
+      {% for f in template.fields %}
+      <li class="list-group-item d-flex justify-content-between align-items-center">
+        <span>
+          {{ field_label(f.field_key) }}
+          {% if f.expected_value %}<span class="text-secondary">= {{ f.expected_value }}</span>{% endif %}
+          {% if f.field_key == 'custom_static' %}<span class="text-secondary">"{{ f.custom_text }}"</span>{% endif %}
+          {% if template.source_type == 'excel' %}
+          <span class="badge bg-light text-dark border ms-1">{{ f.cell_ref }}</span>
+          {% else %}
+          <span class="badge bg-light text-dark border ms-1">หน้า {{ f.page_number }}</span>
+          {% endif %}
+        </span>
+        <form action="/settings/print-templates/{{ template.id }}/fields/{{ f.id }}/delete" method="post">
+          <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash3"></i></button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-secondary mb-0">ยังไม่ได้มาร์ค field ใดเลย</p>
+    {% endif %}
+  </div>
+</div>
+
+{# ===== Shared field-picker modal ===== #}
+<div class="modal fade" id="fieldPickerModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <form action="/settings/print-templates/{{ template.id }}/fields" method="post">
+        <div class="modal-header">
+          <h5 class="modal-title">เลือก field สำหรับตำแหน่งนี้</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <input type="hidden" name="page_number" id="fp_page_number" value="{{ current_page if current_page else 1 }}">
+          <input type="hidden" name="x_pct" id="fp_x_pct">
+          <input type="hidden" name="y_pct" id="fp_y_pct">
+          <input type="hidden" name="width_pct" id="fp_width_pct">
+          <input type="hidden" name="height_pct" id="fp_height_pct">
+          <input type="hidden" name="sheet_name" id="fp_sheet_name" value="{{ grid.sheet_name if grid else '' }}">
+          <input type="hidden" name="cell_ref" id="fp_cell_ref">
+
+          <label class="form-label">Field</label>
+          <select name="field_key" id="fp_field_key" class="form-select mb-3" required>
+            <option value="">-- เลือก field --</option>
+            {% for cat_key, cat in FIELD_CATALOG.items() %}
+            <optgroup label="{{ cat[0] }}">
+              {% for fk, flabel in cat[1].items() %}
+              <option value="{{ fk }}">{{ flabel }}</option>
+              {% endfor %}
+            </optgroup>
+            {% endfor %}
+          </select>
+
+          <div id="fp_expected_value_wrap" class="mb-3" style="display:none">
+            <label class="form-label">ค่าที่ตรงกับเครื่องหมายนี้</label>
+            <select name="expected_value" id="fp_expected_value" class="form-select"></select>
+          </div>
+
+          <div id="fp_custom_wrap" class="mb-3" style="display:none">
+            <label class="form-label">ป้ายกำกับ (แสดงในรายการ field)</label>
+            <input type="text" name="custom_label" id="fp_custom_label" class="form-control mb-2">
+            <label class="form-label">ข้อความคงที่ (พิมพ์ทุกครั้งเหมือนกัน)</label>
+            <textarea name="custom_text" id="fp_custom_text" class="form-control" rows="2"></textarea>
+          </div>
+
+          {% if template.source_type != 'excel' %}
+          <div class="row g-2">
+            <div class="col-6">
+              <label class="form-label">ขนาดฟอนต์ (pt)</label>
+              <input type="number" name="font_size_pt" class="form-control" value="10" min="6" max="72">
+            </div>
+            <div class="col-6">
+              <label class="form-label">จัดตำแหน่งข้อความ</label>
+              <select name="align" class="form-select">
+                <option value="left">ซ้าย</option>
+                <option value="center">กลาง</option>
+                <option value="right">ขวา</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-check mt-3">
+            <input type="checkbox" name="erase_background" class="form-check-input" id="fp_erase">
+            <label class="form-check-label" for="fp_erase">
+              ลบพื้นหลังในกรอบนี้ (เติมสีขาวทับ) ก่อนวางข้อมูลใหม่ — ใช้เมื่อไฟล์ต้นฉบับมีข้อมูลกรอกจริงติดมาอยู่แล้ว
+            </label>
+          </div>
+          {% endif %}
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+          <button type="submit" class="btn btn-primary">บันทึก field นี้</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  const MARK_VALUES = {{ MARK_FIELD_VALUE_SOURCES | tojson }};
+  const fieldKeySelect = document.getElementById('fp_field_key');
+  const expWrap = document.getElementById('fp_expected_value_wrap');
+  const expSelect = document.getElementById('fp_expected_value');
+  const customWrap = document.getElementById('fp_custom_wrap');
+
+  fieldKeySelect.addEventListener('change', function(){
+    const key = this.value;
+    if (MARK_VALUES[key]) {
+      expWrap.style.display = '';
+      expSelect.innerHTML = '';
+      MARK_VALUES[key].forEach(function(pair){
+        const opt = document.createElement('option');
+        opt.value = pair[0]; opt.textContent = pair[1];
+        expSelect.appendChild(opt);
+      });
+    } else {
+      expWrap.style.display = 'none';
+    }
+    customWrap.style.display = (key === 'custom_static') ? '' : 'none';
+  });
+
+  {% if template.source_type == 'excel' %}
+  document.querySelectorAll('.pt-cell').forEach(function(td){
+    td.addEventListener('click', function(){
+      document.getElementById('fp_cell_ref').value = td.dataset.cellRef;
+      fieldKeySelect.value = '';
+      expWrap.style.display = 'none';
+      customWrap.style.display = 'none';
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('fieldPickerModal')).show();
+    });
+  });
+  {% else %}
+  const stage = document.getElementById('ptStage');
+  const overlay = document.getElementById('ptOverlay');
+  let drawing = false, startX = 0, startY = 0, box = null;
+
+  function pct(val, total) { return Math.max(0, Math.min(100, (val / total) * 100)); }
+
+  overlay.addEventListener('mousedown', function(e){
+    if (e.target !== overlay) return; // clicking an existing marker/delete button shouldn't start a new box
+    const rect = overlay.getBoundingClientRect();
+    startX = e.clientX - rect.left; startY = e.clientY - rect.top;
+    drawing = true;
+    box = document.createElement('div');
+    box.style.position = 'absolute';
+    box.style.border = '2px dashed #0d6efd';
+    box.style.background = 'rgba(13,110,253,0.15)';
+    box.style.left = startX + 'px'; box.style.top = startY + 'px';
+    overlay.appendChild(box);
+  });
+  overlay.addEventListener('mousemove', function(e){
+    if (!drawing) return;
+    const rect = overlay.getBoundingClientRect();
+    const curX = e.clientX - rect.left, curY = e.clientY - rect.top;
+    const x = Math.min(startX, curX), y = Math.min(startY, curY);
+    const w = Math.abs(curX - startX), h = Math.abs(curY - startY);
+    box.style.left = x + 'px'; box.style.top = y + 'px';
+    box.style.width = w + 'px'; box.style.height = h + 'px';
+  });
+  window.addEventListener('mouseup', function(){
+    if (!drawing) return;
+    drawing = false;
+    if (!box) return;
+    const rect = overlay.getBoundingClientRect();
+    const bx = box.getBoundingClientRect();
+    const w = bx.width, h = bx.height;
+    overlay.removeChild(box);
+    box = null;
+    if (w < 6 || h < 6) return; // too small to be intentional -- ignore
+    const xPct = pct(bx.left - rect.left, rect.width);
+    const yPct = pct(bx.top - rect.top, rect.height);
+    const wPct = pct(w, rect.width);
+    const hPct = pct(h, rect.height);
+    document.getElementById('fp_x_pct').value = xPct.toFixed(1);
+    document.getElementById('fp_y_pct').value = yPct.toFixed(1);
+    document.getElementById('fp_width_pct').value = wPct.toFixed(1);
+    document.getElementById('fp_height_pct').value = hPct.toFixed(1);
+    fieldKeySelect.value = '';
+    expWrap.style.display = 'none';
+    customWrap.style.display = 'none';
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('fieldPickerModal')).show();
+  });
+  {% endif %}
+})();
+</script>
+{% endblock %}

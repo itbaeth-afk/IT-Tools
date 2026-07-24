@@ -30,6 +30,12 @@
       <i class="bi bi-sliders"></i> ระบบ
     </button>
   </li>
+  <li class="nav-item">
+    <button class="nav-link {% if active_tab=='print_template' %}active{% endif %}"
+            data-bs-toggle="tab" data-bs-target="#tab-print_template" type="button">
+      <i class="bi bi-file-earmark-ruled"></i> แบบฟอร์มพิมพ์ใบแจ้งซ่อม
+    </button>
+  </li>
   {% if is_supervisor %}
   <li class="nav-item">
     <button class="nav-link {% if active_tab=='ai' %}active{% endif %}"
@@ -999,6 +1005,97 @@
     </script>
 
   </div>{# /tab-system #}
+
+  {# ===== แบบฟอร์มพิมพ์ใบแจ้งซ่อม (ทุกแอดมิน) ===== #}
+  <div class="tab-pane fade {% if active_tab=='print_template' %}show active{% endif %}" id="tab-print_template" role="tabpanel">
+    <div class="card mb-3">
+      <div class="card-body">
+        <h2 class="card-title mb-3"><i class="bi bi-file-earmark-ruled"></i> อัปโหลดแบบฟอร์มใหม่</h2>
+        <form action="/settings/print-templates/upload" method="post" enctype="multipart/form-data" class="row g-3">
+          <div class="col-12 col-md-6">
+            <label class="form-label">ชื่อ template</label>
+            <input type="text" name="name" class="form-control" required>
+          </div>
+          <div class="col-12 col-md-6">
+            <label class="form-label">ไฟล์แบบฟอร์ม (PDF / Excel / รูปภาพ)</label>
+            <input type="file" name="file" class="form-control" accept=".pdf,.xlsx,.png,.jpg,.jpeg,.webp" required>
+          </div>
+          <div class="col-12">
+            <label class="form-label d-block">ขนาดกระดาษ</label>
+            <div class="d-flex flex-wrap gap-3 align-items-center">
+              <select name="paper_preset" class="form-select" style="max-width:220px">
+                {% for key, (label, w, h) in PAPER_SIZE_PRESETS.items() %}
+                <option value="{{ key }}" {% if key=='a4' %}selected{% endif %}>{{ label }} ({{ w }}×{{ h }} มม.)</option>
+                {% endfor %}
+                <option value="custom">กำหนดเอง</option>
+              </select>
+              <select name="orientation" class="form-select" style="max-width:150px">
+                <option value="portrait">แนวตั้ง</option>
+                <option value="landscape">แนวนอน</option>
+              </select>
+              <input type="number" name="custom_width_mm" class="form-control" placeholder="กว้าง (มม.)" style="max-width:140px">
+              <input type="number" name="custom_height_mm" class="form-control" placeholder="สูง (มม.)" style="max-width:140px">
+              <div class="form-check">
+                <input type="checkbox" name="match_original" class="form-check-input" id="ptMatchOriginal">
+                <label class="form-check-label" for="ptMatchOriginal">เท่ากับต้นฉบับ (PDF/Excel เท่านั้น — แม่นยำกว่ารูปภาพ)</label>
+              </div>
+            </div>
+          </div>
+          <div class="col-12">
+            <button type="submit" class="btn btn-primary"><i class="bi bi-upload"></i> อัปโหลดแล้วเริ่มมาร์คตำแหน่ง</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-body">
+        <h2 class="card-title mb-3">Template ทั้งหมด</h2>
+        {% if print_templates_list %}
+        <div class="table-responsive">
+          <table class="table align-middle">
+            <thead><tr>
+              <th>ชื่อ</th><th>ประเภทไฟล์</th><th>ขนาดกระดาษ</th><th>สถานะ</th><th class="text-end">จัดการ</th>
+            </tr></thead>
+            <tbody>
+              {% for t in print_templates_list %}
+              <tr>
+                <td>{{ t.name }}</td>
+                <td>{{ {'pdf':'PDF','excel':'Excel','image':'รูปภาพ'}.get(t.source_type, t.source_type) }}</td>
+                <td>{{ t.page_width_mm }}×{{ t.page_height_mm }} มม.</td>
+                <td>
+                  {% if t.is_active %}<span class="badge bg-success">ใช้งานอยู่</span>
+                  {% else %}<span class="badge bg-secondary">ไม่ได้ใช้งาน</span>{% endif %}
+                </td>
+                <td class="text-end">
+                  <a href="/settings/print-templates/{{ t.id }}/edit" class="btn btn-sm btn-outline-secondary">
+                    <i class="bi bi-pencil"></i> แก้ไข/มาร์ค
+                  </a>
+                  {% if t.is_active %}
+                  <form action="/settings/print-templates/{{ t.id }}/deactivate" method="post" class="d-inline">
+                    <button type="submit" class="btn btn-sm btn-outline-warning">ปิดใช้งาน</button>
+                  </form>
+                  {% else %}
+                  <form action="/settings/print-templates/{{ t.id }}/activate" method="post" class="d-inline">
+                    <button type="submit" class="btn btn-sm btn-outline-success">ตั้งเป็นค่าใช้งาน</button>
+                  </form>
+                  {% endif %}
+                  <form action="/settings/print-templates/{{ t.id }}/delete" method="post" class="d-inline"
+                        onsubmit="return confirm('ลบ template นี้?')">
+                    <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash3"></i></button>
+                  </form>
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% else %}
+        <p class="text-secondary mb-0">ยังไม่มี template ที่อัปโหลด — ระบบจะใช้แบบฟอร์ม F-IT-01 มาตรฐานไปก่อน</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>{# /tab-print_template #}
 
   {# ===== AI Mode (supervisor only) — prototype: similar-case search ===== #}
   {% if is_supervisor %}

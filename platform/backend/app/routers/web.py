@@ -1,6 +1,7 @@
 """Web dashboard (Jinja2 + Bootstrap). Session-protected by AuthGuard."""
 from __future__ import annotations
 
+import base64
 import gzip
 import io
 import json
@@ -16,13 +17,14 @@ from typing import Iterable
 
 import openpyxl
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.utils import get_column_letter
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session
 
-from .. import ai_providers, assignment, knowledge, runtime_config, telegram_bot
+from .. import ai_providers, assignment, knowledge, print_templates, runtime_config, telegram_bot
 from ..auth import (
     authenticate,
     authenticate_totp,
@@ -63,6 +65,9 @@ from ..models import (
     KnowledgeSource,
     NotificationOutbox,
     Priority,
+    PrintTemplate,
+    PrintTemplateField,
+    PrintTemplateSourceType,
     Role,
     Setting,
     Ticket,
@@ -2312,14 +2317,20 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
 
 @router.get("/tickets/{ticket_id}/print", response_class=HTMLResponse)
 def ticket_print(ticket_id: int, request: Request, db: Session = Depends(get_db)):
-    """Render the ticket as a paper-equivalent of form F-IT-01.
-
-    Uses the browser's native Print to PDF -- no server-side PDF library
-    needed, no extra dependency. Layout lives in ticket_print.html.
+    """Render the ticket as a paper-equivalent of form F-IT-01, unless an
+    org has uploaded and activated its own Print Template Designer
+    template -- in which case that one is used instead (see CLAUDE.md
+    "Print template designer"). Uses the browser's native Print to PDF for
+    the built-in form / coordinate-mode custom templates; a cell-mode
+    (Excel-sourced) custom template downloads a filled .xlsx instead, since
+    window.print() doesn't apply to a spreadsheet file.
     """
     ticket = db.get(Ticket, ticket_id)
     if not ticket:
         return RedirectResponse("/tickets?msg=ไม่พบใบงาน&kind=danger", status_code=303)
+    active_tpl = db.query(PrintTemplate).filter(PrintTemplate.is_active == True).first()
+    if active_tpl:
+        return _render_print_template(request, db, active_tpl, ticket)
     verifier_id = runtime_config.verifier_signature_user_id(db)
     verifier = db.get(User, verifier_id) if verifier_id else None
     return templates.TemplateResponse(
@@ -2784,6 +2795,259 @@ def _selective_purge_preview(db: Session, cutoff: datetime | None, types: list[s
         "total": (len(plan["ticket_ids"]) + len(plan["consumable_ids"])
                   + len(plan["asset_ids"]) + len(plan["employee_ids"])),
     }
+
+
+# --- Print Template Designer (tab=print_template, any admin) ----------------
+# Lets an org upload its own real paper form (PDF/Excel/image) and mark
+# which region is which ticket/asset/employee field, so the printed
+# repair ticket can look like that org's own form instead of the one
+# hardcoded F-IT-01 layout in ticket_print.html. See CLAUDE.md "Print
+# template designer". Deliberately NOT supervisor-gated (unlike AI Mode /
+# Backup & Restore right after it) -- every admin can manage this.
+_PT_FLASH = "/settings?tab=print_template"
+_PT_MAX_BYTES = 15 * 1024 * 1024  # 15MB -- covers a scanned multi-page PDF
+
+
+def _pt_paper_size_mm(preset: str, orientation: str, custom_w: str, custom_h: str) -> tuple[int, int]:
+    if preset == "custom":
+        try:
+            w, h = int(custom_w), int(custom_h)
+        except (TypeError, ValueError):
+            w, h = 210, 297
+    elif preset in print_templates.PAPER_SIZE_PRESETS:
+        _label, w, h = print_templates.PAPER_SIZE_PRESETS[preset]
+    else:
+        w, h = 210, 297
+    if orientation == "landscape":
+        w, h = h, w
+    return w, h
+
+
+@router.post("/settings/print-templates/upload")
+async def print_template_upload(request: Request, db: Session = Depends(get_db)):
+    form = await request.form()
+    upload = form.get("file")
+    name = (form.get("name") or "").strip()
+    paper_preset = form.get("paper_preset") or "a4"
+    orientation = form.get("orientation") or "portrait"
+    match_original = form.get("match_original") == "on"
+    custom_w = form.get("custom_width_mm") or ""
+    custom_h = form.get("custom_height_mm") or ""
+
+    if not upload or not hasattr(upload, "file"):
+        return flash(_PT_FLASH, "ไม่ได้แนบไฟล์", "danger")
+    if not name:
+        return flash(_PT_FLASH, "กรุณาระบุชื่อ template", "danger")
+    data = await upload.read()
+    if len(data) > _PT_MAX_BYTES:
+        return flash(_PT_FLASH, "ไฟล์ใหญ่เกินไป (จำกัดไม่เกิน 15MB)", "danger")
+    content_type = (getattr(upload, "content_type", "") or "")
+    filename = getattr(upload, "filename", "") or ""
+    source_type = print_templates.detect_source_type(filename, content_type)
+    if not source_type:
+        return flash(_PT_FLASH, "รองรับเฉพาะไฟล์ .pdf .xlsx .png .jpg .webp เท่านั้น", "danger")
+
+    page_count = 1
+    try:
+        if source_type == PrintTemplateSourceType.PDF:
+            page_count = print_templates.pdf_page_count(data)
+            width_mm, height_mm = (
+                print_templates.pdf_page_size_mm(data, 1) if match_original
+                else _pt_paper_size_mm(paper_preset, orientation, custom_w, custom_h)
+            )
+        elif source_type == PrintTemplateSourceType.EXCEL:
+            width_mm, height_mm = (
+                print_templates.excel_page_size_mm(data) if match_original
+                else _pt_paper_size_mm(paper_preset, orientation, custom_w, custom_h)
+            )
+        else:  # image -- no trustworthy physical size in the file itself
+            width_mm, height_mm = _pt_paper_size_mm(paper_preset, orientation, custom_w, custom_h)
+    except Exception:
+        return flash(_PT_FLASH, "ไม่สามารถอ่านไฟล์นี้ได้ ตรวจสอบว่าไฟล์ไม่เสียหาย", "danger")
+
+    tpl = PrintTemplate(
+        name=name, source_type=source_type, source_file=data,
+        source_mime=content_type, source_filename=filename,
+        page_width_mm=width_mm, page_height_mm=height_mm, page_count=page_count,
+        created_by=request.session.get("user", ""),
+    )
+    db.add(tpl)
+    db.commit()
+    return RedirectResponse(f"/settings/print-templates/{tpl.id}/edit", status_code=303)
+
+
+@router.post("/settings/print-templates/{template_id}/activate")
+def print_template_activate(template_id: int, db: Session = Depends(get_db)):
+    tpl = db.get(PrintTemplate, template_id)
+    if not tpl:
+        return flash(_PT_FLASH, "ไม่พบ template", "danger")
+    db.query(PrintTemplate).update({PrintTemplate.is_active: False})
+    tpl.is_active = True
+    db.commit()
+    return flash(_PT_FLASH, f'ตั้ง "{tpl.name}" เป็น template ที่ใช้งานแล้ว')
+
+
+@router.post("/settings/print-templates/{template_id}/deactivate")
+def print_template_deactivate(template_id: int, db: Session = Depends(get_db)):
+    tpl = db.get(PrintTemplate, template_id)
+    if tpl:
+        tpl.is_active = False
+        db.commit()
+    return flash(_PT_FLASH, "ปิดใช้งาน template แล้ว (กลับไปใช้แบบฟอร์มเดิม)")
+
+
+@router.post("/settings/print-templates/{template_id}/delete")
+def print_template_delete(template_id: int, db: Session = Depends(get_db)):
+    tpl = db.get(PrintTemplate, template_id)
+    if tpl:
+        db.delete(tpl)
+        db.commit()
+    return flash(_PT_FLASH, "ลบ template แล้ว")
+
+
+@router.get("/settings/print-templates/{template_id}/edit", response_class=HTMLResponse)
+def print_template_edit(template_id: int, request: Request, db: Session = Depends(get_db), page: int = 1):
+    tpl = db.get(PrintTemplate, template_id)
+    if not tpl:
+        return flash(_PT_FLASH, "ไม่พบ template", "danger")
+    grid = None
+    sheet_names = []
+    col_letters = []
+    current_page = max(1, min(page, tpl.page_count))
+    if tpl.source_type == PrintTemplateSourceType.EXCEL:
+        sheet_names = print_templates.excel_sheet_names(tpl.source_file)
+        sheet_name = request.query_params.get("sheet") or sheet_names[0]
+        grid = print_templates.excel_sheet_grid(tpl.source_file, sheet_name)
+        col_letters = [get_column_letter(i) for i in range(1, grid["n_cols"] + 1)]
+    return templates.TemplateResponse(
+        "print_template_editor.html",
+        ctx(request, db, template=tpl, grid=grid, sheet_names=sheet_names, current_page=current_page,
+            col_letters=col_letters,
+            FIELD_CATALOG=print_templates.FIELD_CATALOG,
+            MARK_FIELD_VALUE_SOURCES={k: v() for k, v in print_templates.MARK_FIELD_VALUE_SOURCES.items()},
+            field_label=print_templates.field_label,
+            field_kind=print_templates.field_kind),
+    )
+
+
+@router.get("/settings/print-templates/{template_id}/background")
+def print_template_background(template_id: int, page: int = 1, db: Session = Depends(get_db)):
+    """Serves the background image the coordinate-mode editor (and the
+    print-time renderer) draws fields on top of -- the raw upload for an
+    image source, a rasterized page for a PDF source. Not used for Excel."""
+    tpl = db.get(PrintTemplate, template_id)
+    if not tpl:
+        return Response(status_code=404)
+    if tpl.source_type == PrintTemplateSourceType.PDF:
+        png = print_templates.render_pdf_page_png(tpl.source_file, page)
+        return Response(content=png, media_type="image/png")
+    if tpl.source_type == PrintTemplateSourceType.IMAGE:
+        return Response(content=tpl.source_file, media_type=tpl.source_mime or "image/png")
+    return Response(status_code=404)
+
+
+@router.post("/settings/print-templates/{template_id}/fields")
+async def print_template_field_add(template_id: int, request: Request, db: Session = Depends(get_db)):
+    tpl = db.get(PrintTemplate, template_id)
+    if not tpl:
+        return flash(_PT_FLASH, "ไม่พบ template", "danger")
+    form = await request.form()
+    field_key = form.get("field_key") or ""
+    valid_keys = {k for _label, fields in print_templates.FIELD_CATALOG.values() for k in fields}
+    if field_key not in valid_keys:
+        return flash(f"/settings/print-templates/{template_id}/edit", "ไม่รู้จัก field นี้", "danger")
+
+    row = PrintTemplateField(
+        template_id=template_id, field_key=field_key,
+        expected_value=form.get("expected_value") or None,
+        custom_label=(form.get("custom_label") or None) if field_key == "custom_static" else None,
+        custom_text=(form.get("custom_text") or None) if field_key == "custom_static" else None,
+        erase_background=form.get("erase_background") == "on",
+        font_size_pt=int(form.get("font_size_pt") or 10),
+        align=form.get("align") or "left",
+    )
+    if tpl.source_type == PrintTemplateSourceType.EXCEL:
+        row.sheet_name = form.get("sheet_name") or None
+        row.cell_ref = (form.get("cell_ref") or "").strip().upper() or None
+    else:
+        row.page_number = int(form.get("page_number") or 1)
+        row.x_pct = int(float(form.get("x_pct") or 0) * 10)
+        row.y_pct = int(float(form.get("y_pct") or 0) * 10)
+        row.width_pct = int(float(form.get("width_pct") or 0) * 10)
+        row.height_pct = int(float(form.get("height_pct") or 0) * 10)
+    db.add(row)
+    db.commit()
+    return RedirectResponse(f"/settings/print-templates/{template_id}/edit", status_code=303)
+
+
+@router.post("/settings/print-templates/{template_id}/fields/{field_id}/delete")
+def print_template_field_delete(template_id: int, field_id: int, db: Session = Depends(get_db)):
+    row = db.get(PrintTemplateField, field_id)
+    if row and row.template_id == template_id:
+        db.delete(row)
+        db.commit()
+    return RedirectResponse(f"/settings/print-templates/{template_id}/edit", status_code=303)
+
+
+def _pt_pick_preview_ticket(db: Session, ticket_id: int | None) -> Ticket | None:
+    if ticket_id:
+        t = db.get(Ticket, ticket_id)
+        if t:
+            return t
+    return db.query(Ticket).order_by(Ticket.id.desc()).first()
+
+
+@router.get("/settings/print-templates/{template_id}/preview", response_class=HTMLResponse)
+def print_template_preview(template_id: int, request: Request, db: Session = Depends(get_db),
+                            ticket_id: int | None = None):
+    tpl = db.get(PrintTemplate, template_id)
+    if not tpl:
+        return flash(_PT_FLASH, "ไม่พบ template", "danger")
+    ticket = _pt_pick_preview_ticket(db, ticket_id)
+    if not ticket:
+        return flash(_PT_FLASH, "ยังไม่มีใบงานในระบบให้พรีวิว", "danger")
+    return _render_print_template(request, db, tpl, ticket, is_preview=True)
+
+
+def _render_print_template(request: Request, db: Session, tpl: PrintTemplate, ticket: Ticket,
+                            is_preview: bool = False):
+    if tpl.source_type == PrintTemplateSourceType.EXCEL:
+        verifier_id = runtime_config.verifier_signature_user_id(db)
+        verifier = db.get(User, verifier_id) if verifier_id else None
+        filled = print_templates.fill_excel_template(db, tpl.source_file, tpl.fields, ticket, verifier)
+        fname = f"{ticket.code}.xlsx"
+        return Response(
+            content=filled,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+    verifier_id = runtime_config.verifier_signature_user_id(db)
+    verifier = db.get(User, verifier_id) if verifier_id else None
+    resolved = []
+    for f in tpl.fields:
+        kind = print_templates.field_kind(f.field_key)
+        item = {
+            "x_pct": f.x_pct / 10, "y_pct": f.y_pct / 10,
+            "width_pct": f.width_pct / 10, "height_pct": f.height_pct / 10,
+            "page_number": f.page_number, "kind": kind,
+            "align": f.align, "font_size_pt": f.font_size_pt,
+            "erase_background": f.erase_background,
+        }
+        if kind == "text":
+            item["text"] = print_templates.resolve_text_value(db, f, ticket)
+        elif kind == "mark":
+            item["checked"] = print_templates.resolve_mark_checked(f, ticket)
+        elif kind == "image":
+            img = print_templates.resolve_image_bytes(db, f, ticket, verifier)
+            if img:
+                item["image_data_uri"] = f"data:{img[1]};base64,{base64.b64encode(img[0]).decode()}"
+        resolved.append(item)
+    pages = list(range(1, (tpl.page_count if tpl.source_type == PrintTemplateSourceType.PDF else 1) + 1))
+    return templates.TemplateResponse(
+        "print_template_render.html",
+        ctx(request, db, template=tpl, ticket=ticket, resolved_fields=resolved, pages=pages,
+            is_preview=is_preview),
+    )
 
 
 # --- AI Mode (tab=ai, supervisor only) --------------------------------------
@@ -4089,12 +4353,21 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
     topics = (db.query(TicketTopic)
               .order_by(TicketTopic.is_active.desc(),
                         TicketTopic.sort_order, TicketTopic.id).all())
-    valid_tabs = {"mode", "staff", "options", "topics", "system"}
+    valid_tabs = {"mode", "staff", "options", "topics", "system", "print_template"}
     session_role = request.session.get("role", "")
     if session_role == "supervisor":
         valid_tabs.add("purge")
         valid_tabs.add("ai")
     active_tab = tab if tab in valid_tabs else "mode"
+
+    # Print Template Designer tab data -- NOT supervisor-gated (every admin
+    # can manage this), so unlike purge_ctx/ai_ctx below this is computed
+    # unconditionally rather than only for supervisors. Still only needed
+    # once per page load regardless of active_tab, same Bootstrap
+    # renders-every-pane reasoning as those two.
+    print_templates_list = (
+        db.query(PrintTemplate).order_by(PrintTemplate.is_active.desc(), PrintTemplate.name).all()
+    )
 
     # System tab data: never expose secrets back to the page. Booleans show
     # the real current state; secret presence is just a flag.
@@ -4201,6 +4474,8 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         active_tab=active_tab,
         current_user_id=request.session.get("user_id"),
         verifier_signature_user_id=runtime_config.verifier_signature_user_id(db),
+        print_templates_list=print_templates_list,
+        PAPER_SIZE_PRESETS=print_templates.PAPER_SIZE_PRESETS,
         **purge_ctx,
         **ai_ctx,
     )

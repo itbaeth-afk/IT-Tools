@@ -485,6 +485,85 @@ class Branding(Base):
     font_name = Column(String(120))
 
 
+class PrintTemplateSourceType:
+    """How the uploaded template file should be interpreted at render time."""
+    IMAGE = "image"
+    PDF = "pdf"
+    EXCEL = "excel"
+    ALL = (IMAGE, PDF, EXCEL)
+
+
+class PrintTemplate(Base):
+    """An org's own uploaded repair-ticket paper form (see CLAUDE.md "Print
+    template designer"). `source_file` is the original upload as-is --
+    for PDF/image sources it doubles as the print-time background; for
+    Excel it's opened fresh and filled with real values on demand rather
+    than converted to an image (keeps the org's original cell formatting/
+    borders/merges exact instead of rasterizing them away).
+
+    Only one row may have `is_active = True` at a time -- enforced in the
+    route, not a DB constraint, same "app-level, not schema-level" choice
+    already made for AssignmentMode/Setting single-row conventions.
+    """
+    __tablename__ = "print_templates"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(200), nullable=False)
+    source_type = Column(String(10), nullable=False)  # PrintTemplateSourceType
+    source_file = Column(_BigBinary, nullable=False)
+    source_mime = Column(String(100))
+    source_filename = Column(String(300))
+    # Resolved physical page size in mm regardless of how it was chosen
+    # (named preset, custom, or auto-detected from the file) -- the
+    # renderer only ever reads these two numbers, never re-derives them.
+    page_width_mm = Column(Integer, nullable=False)
+    page_height_mm = Column(Integer, nullable=False)
+    page_count = Column(Integer, default=1, nullable=False)  # PDF only; 1 otherwise
+    is_active = Column(Boolean, default=False, nullable=False, index=True)
+    created_by = Column(String(200))
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    fields = relationship("PrintTemplateField", backref="template",
+                           cascade="all, delete-orphan", order_by="PrintTemplateField.id")
+
+
+class PrintTemplateField(Base):
+    """One marked region on a PrintTemplate, bound to a field_key from the
+    catalog in `print_templates.py` (never a raw expression the admin
+    types -- see CLAUDE.md, this is the template-injection boundary).
+
+    Coordinate mode (image/pdf source): x/y/width/height are percentages
+    of the page (0-100), not pixels, so the same marker is resolution-
+    independent between the tagging preview and the print-time render.
+    Cell mode (excel source): sheet_name + cell_ref (e.g. "B4") instead.
+    """
+    __tablename__ = "print_template_fields"
+    id = Column(Integer, primary_key=True)
+    template_id = Column(Integer, ForeignKey("print_templates.id"), nullable=False, index=True)
+    field_key = Column(String(60), nullable=False)  # e.g. "ticket.root_cause", "custom_static"
+    # Only set for enum/checkbox-style fields (ticket.priority_mark,
+    # ticket.category_mark, result.mark) -- the mark only renders when the
+    # ticket's live value matches this, since one physical checkbox on the
+    # paper form represents exactly one possible value.
+    expected_value = Column(String(60))
+    custom_label = Column(String(200))   # only when field_key == "custom_static"
+    custom_text = Column(Text)           # only when field_key == "custom_static"
+    erase_background = Column(Boolean, default=False, nullable=False)
+
+    page_number = Column(Integer, default=1, nullable=False)  # coordinate mode, PDF only
+    x_pct = Column(Integer)       # coordinate mode: 0-1000 (one decimal of %, stored *10)
+    y_pct = Column(Integer)
+    width_pct = Column(Integer)
+    height_pct = Column(Integer)
+    font_size_pt = Column(Integer, default=10, nullable=False)
+    align = Column(String(10), default="left", nullable=False)  # left/center/right
+
+    sheet_name = Column(String(120))   # cell mode
+    cell_ref = Column(String(20))      # cell mode, e.g. "B4"
+
+    created_at = Column(DateTime, server_default=func.now())
+
+
 class KnowledgeSource:
     """Where a TicketKnowledge row's problem/solution text came from."""
     TICKET = "ticket"

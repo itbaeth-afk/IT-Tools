@@ -112,6 +112,7 @@ MySQL-specific spots that used to carry a Postgres branch:
 | `platform/backend/app/assignment.py` | Round-robin / self-pull picker, `web_notify()` helper |
 | `platform/backend/app/telegram_bot.py` | Long-polling worker, `/start /new /status …`, outbox dispatcher |
 | `platform/backend/app/runtime_config.py` | DB-backed runtime settings (bot token, SMTP, app URL) |
+| `platform/backend/app/print_templates.py` | Print Template Designer: field catalog, paper size presets, PDF/Excel/image processing, field-value resolvers |
 | `platform/backend/app/templates/` | Jinja templates — one `base.html` + per-feature pages |
 | `client/ITAssetSync.ps1` | Collector — Windows Forms WMI/CIM, posts to `/exec`. Employee dropdown (`DropDown` style + `AutoCompleteMode=SuggestAppend`/`AutoCompleteSource=ListItems`, so typing filters the list) backed by `getOptions.employees`; selecting/typing a name auto-fills and locks dept/branch/email/phone/Telegram for non-empty fields; empty fields remain editable. Submit button disabled until employee is selected (or stock mode) — gated on `$script:SelectedEmp`, not `$cbUser.SelectedItem` (the latter only reflects an explicit dropdown pick, not "typed the exact name and tabbed away"). If `getAsset` returns an asset that already has an owner, the **entire form is locked** and submit is disabled — user must ask admin to free the machine via web dashboard. No add/remove buttons for dept/branch — managed via web dashboard only. |
 | `client/build.ps1` | ps2exe wrapper. Bakes `config.json` + `settings.ico` into the binary as base64 |
@@ -1717,6 +1718,133 @@ provider — `ai_{provider}_api_key`, `ai_{provider}_embedding_model_id`,
 "blank submit = keep existing" contract as the Telegram token / SMTP
 password.
 
+## Print Template Designer
+
+Settings → **แบบฟอร์มพิมพ์ใบแจ้งซ่อม** tab, positioned right before **AI Mode**
+in the tab order — **not** supervisor-gated (every admin can manage this,
+unlike AI Mode / Backup & Restore next to it). Lets an org upload its own
+real paper form (PDF, Excel, or image) and mark which region is which
+ticket/asset/employee field, so `/tickets/{id}/print` can render that
+org's own layout instead of the one hardcoded F-IT-01 form in
+`ticket_print.html` — different orgs using this self-hosted platform have
+different existing paper forms.
+
+- **`ticket_print()` checks for an active `PrintTemplate` first.** If
+  `db.query(PrintTemplate).filter(PrintTemplate.is_active == True).first()`
+  finds one, it renders through `_render_print_template()` instead of
+  `ticket_print.html` — the built-in F-IT-01 form is otherwise unchanged
+  and stays the default for orgs that never upload a custom template (or
+  that deactivate theirs to fall back to it).
+- **Two tagging modes by source type**, since a PDF/image page and an
+  Excel sheet are fundamentally different shapes:
+  - **Coordinate mode** (PDF/image): drag a resizable box over the
+    rendered page; stored as `x_pct`/`y_pct`/`width_pct`/`height_pct`
+    (0-1000, i.e. one decimal of percent × 10 — resolution-independent
+    between the tagging preview and the print-time render, unlike raw
+    pixels). A PDF page is rasterized to PNG on demand
+    (`print_templates.render_pdf_page_png`, PyMuPDF) for both the tagging
+    UI's background `<img>` and the print-time renderer's background —
+    the original PDF bytes are kept in `PrintTemplate.source_file` but
+    only ever rasterized, never stamped/edited directly.
+  - **Cell mode** (Excel): click a cell in a rendered grid
+    (`print_templates.excel_sheet_grid`); stored as `sheet_name` +
+    `cell_ref` (e.g. `"B4"`) instead of coordinates. At render/print time
+    the *original* workbook is reopened and values are written straight
+    into those cells (`print_templates.fill_excel_template`), then handed
+    back as a **file download**, not `window.print()` — a spreadsheet
+    can't be rendered via the browser's native print the way an HTML page
+    can, and reopening the original file (rather than converting it to an
+    image first) is what keeps the org's own borders/merges/formatting
+    exactly intact instead of rasterizing them away.
+- **Every field must bind to a catalog key, never a raw expression the
+  admin types.** `print_templates.FIELD_CATALOG` (grouped by
+  ticket/reporter/asset/IATF/result/signature/static) is the *only*
+  source of per-ticket dynamic content a `PrintTemplateField.field_key`
+  can reference — this is the template-injection security boundary.
+  Anything not in the catalog uses `field_key = "custom_static"` instead,
+  which prints a fixed `custom_text` typed once at tagging time, **never**
+  live ticket data — there is deliberately no way for an admin to type an
+  arbitrary expression/Jinja snippet that gets evaluated server-side.
+- **Enum/checkbox fields need one marked box per possible value, not one
+  field bound to the whole enum.** `ticket.category_mark` /
+  `ticket.priority_mark` / `result.mark` each require
+  `PrintTemplateField.expected_value` to be set (one of
+  `TicketCategory.ALL` / `Priority.ALL` / `TicketResult.ALL`) — a
+  physical checkbox on a paper form represents exactly one value, so the
+  admin marks a separate box per option and `print_templates
+  .resolve_mark_checked()` only draws a mark on the box whose
+  `expected_value` matches the ticket's live value. The tagging UI's
+  field-picker modal shows an "ค่าที่ตรงกับเครื่องหมายนี้" dropdown
+  (populated from `MARK_FIELD_VALUE_SOURCES`) only when a mark-type field
+  is selected.
+- **`erase_background` exists because the system cannot tell what's
+  already in the uploaded file at a marked position.** Drawing a box only
+  tells the renderer *where* to draw new content — it does not detect or
+  remove whatever's already in the background image at that spot. If the
+  uploaded source is a genuinely *blank* form this never matters, but if
+  only a *filled* sample was available (real logo/date/signature already
+  baked into the image), the new overlay would otherwise visually stack
+  on top of the old content. Ticking `erase_background` on a field fills
+  that box with solid white before drawing the new value — a deliberate,
+  simple mitigation (not an AI-based object-removal / OCR erase), so it
+  can leave visible edges if the surrounding area isn't a plain white
+  background (e.g. a table grid line running through the box). A
+  permanently-printed letterhead logo that never needs to change should
+  **not** be marked as a field at all — leave it in the static background
+  untouched; only mark a logo field (with `erase_background` on) if the
+  org wants this template to track the live Settings → Branding logo
+  dynamically.
+- **Paper size resolves down to plain `page_width_mm`/`page_height_mm`
+  on `PrintTemplate` regardless of how it was chosen** — a named preset
+  (`print_templates.PAPER_SIZE_PRESETS`: A4/A3/A5/B5/Letter/Legal/F4
+  — F4/Folio included since it's still common on older Thai/SEA office
+  forms), a custom typed value, or "เท่ากับต้นฉบับ" auto-detect. Auto-detect
+  accuracy differs sharply by source type and the upload form says so:
+  **PDF** reads the exact physical page size from the file's own MediaBox
+  (`print_templates.pdf_page_size_mm`, via PyMuPDF's `page.rect`) — the
+  most reliable of the three, since a PDF always carries a real physical
+  size. **Excel** reads `worksheet.page_setup.paperSize`/`.orientation` if
+  the org's original file has print setup configured, else falls back to
+  A4. **Image** has no trustworthy physical size in the file at all (a
+  phone photo carries no reliable real-world dimension) — auto-detect
+  isn't offered for images at all in the upload form; an admin wanting
+  exact fidelity should measure the real paper and type the mm manually.
+  The renderer never re-derives size from the source file at print time —
+  it only ever reads the two stored mm columns, so this is a one-time
+  decision made at upload.
+- **Excel cell-grid preview loads the workbook non-read-only**
+  (`excel_sheet_grid`'s `openpyxl.load_workbook(..., read_only=False)`) —
+  `ReadOnlyWorksheet` (what `read_only=True` returns) has no
+  `merged_cells` attribute, and the grid is capped at 60 rows × 30
+  columns anyway, so loading the sheet fully costs nothing meaningful.
+  `excel_sheet_names`/`excel_page_size_mm` stay `read_only=True` since
+  they never touch `merged_cells`.
+- **Preview vs. real print share one renderer** —
+  `_render_print_template(request, db, tpl, ticket, is_preview=...)` in
+  `web.py` is called from both `GET /settings/print-templates/{id}/preview`
+  (`is_preview=True`, picks the most recent real ticket or a supplied
+  `?ticket_id=`) and `ticket_print()` itself (`is_preview=False`, the
+  default). `print_template_render.html` only auto-fires
+  `window.print()` on load when *not* a preview — same "load then print"
+  pattern `ticket_print.html` already uses — so opening a preview to check
+  alignment doesn't immediately pop the browser's print dialog.
+- **Long text auto-shrinks to fit its marked box before anything is
+  truncated** — a small inline script in `print_template_render.html`
+  reduces a text field's font size in 0.5pt steps (down to a 6pt floor)
+  while its content overflows the box, since a marked box's size is
+  whatever the admin drew to match the real paper form, not a size
+  guaranteed to fit arbitrary ticket text.
+- **`_BigBinary` (not bare `LargeBinary`) for `PrintTemplate.source_file`**
+  — same MySQL 64KB `BLOB` ceiling reasoning as `User.signature`/
+  `Branding.logo`/`Branding.font_file` (see "Branding" above); a scanned
+  multi-page PDF or a real Excel file routinely exceeds that.
+- **No DB migration needed for a fresh MySQL environment** —
+  `print_templates`/`print_template_fields` are both plain new tables
+  with no MySQL-specific column types, so `Base.metadata.create_all()`
+  creates them automatically on next app boot, same as
+  `login_qr_tokens` before it. Only relevant if an *existing* MySQL
+  deployment needs these tables before its next `up -d --build app`.
+
 ## Employee self-service login (QR)
 
 Lets a regular employee (no `User` account, no password) log in from
@@ -2601,6 +2729,35 @@ development is unaffected either way.
   `employee_session`/`employee_id`/`employee_name`, and checking for
   `user` there would lock every employee out of the page they're
   supposed to reach.
+- Don't let a `PrintTemplateField.field_key` bind to anything outside
+  `print_templates.FIELD_CATALOG` — see "Print Template Designer". This
+  is the template-injection boundary; an admin-typed raw expression/Jinja
+  snippet evaluated server-side would be a real RCE risk. Anything not in
+  the catalog is `custom_static` (a fixed string typed once), never a new
+  free-form dynamic source.
+- Don't skip `erase_background` handling, and don't assume a marked box
+  is safe to draw new content into without it — see "Print Template
+  Designer". The system has no way to detect existing baked-in content
+  (a sample logo/date/signature already printed on an uploaded *filled*
+  form) at a marked position; new content will visually stack on top of
+  whatever's already there unless that option is on.
+- Don't rasterize an Excel-sourced print template to an image — see
+  "Print Template Designer". `fill_excel_template()` reopens the
+  *original* workbook and writes values straight into the tagged cells so
+  the org's own borders/merges/formatting survive exactly; converting to
+  an image first would throw that away for no benefit (Excel cell-mode
+  fields don't need coordinate-based rendering at all).
+- Don't have `excel_sheet_grid()` load the workbook with `read_only=True`
+  — see "Print Template Designer". `ReadOnlyWorksheet` has no
+  `merged_cells` attribute, and the grid preview is capped at 60×30 cells
+  anyway so loading it fully costs nothing meaningful.
+- Don't have the print-time renderer re-derive `page_width_mm`/
+  `page_height_mm` from the source file — see "Print Template Designer".
+  Those two columns are resolved once at upload time (from a preset,
+  custom input, or auto-detect) and are the only thing the renderer ever
+  reads; re-deriving at render time would make an image-sourced
+  template's imprecise auto-detect potentially disagree with itself
+  between the tagging preview and the real print.
 
 ## Useful one-liners
 
