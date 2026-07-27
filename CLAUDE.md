@@ -880,27 +880,37 @@ helper rather than adding a new ad-hoc test script.
   threaded through as explicit parameters to `$continueAfterItem4` rather
   than relying on closure capture timing, to avoid exactly the kind of
   stale-snapshot bug that closures over mutable state are prone to.
-- **`$script:WCDialogForm` is a script-scoped alias for the dialog's own
-  `$form`, used (instead of `$form` directly) inside `$continueAfterItem4`
-  and its chained completion callbacks (`$onWingetComplete`).** Hit in the
-  field with items 1+2 ticked (no item 4/8 involved, so no async job at
-  all): "The property 'Tag' cannot be found on this object" — PowerShell's
-  error for setting a property on `$null` — right at `$form.Tag = ...`
-  inside `$continueAfterItem4`, freezing the whole app into an unhandled-
-  exception dialog. Never reproduced in isolation despite several attempts
-  to mirror the exact nesting (multiple stacked `.GetNewClosure()` calls,
-  many free variables including `$script:`-qualified ones, `param()`
-  blocks shadowing outer variable names) — so the exact trigger is
-  unconfirmed, but relying on `ScriptBlock.GetNewClosure()` to correctly
-  snapshot a lexically-captured `$form` through several layers of nested
-  scriptblocks is exactly the kind of thing that's fragile in ways hard to
-  pin down. `$script:` scope is a direct, unambiguous lookup at access
-  time regardless of nesting depth, so this removes the dependency
-  entirely rather than leaving it as an unconfirmed guess. The finalization
-  block also gained a `try/catch` safety net around the `.Tag`/`.Close()`
-  calls — if this (or anything like it) still somehow fails, it now shows
-  a normal error `MessageBox` and re-enables `$dialogLock` instead of
-  freezing into a native unhandled-exception dialog with no way out.
+- **`$form` and `$dialogLock` are threaded into `$continueAfterItem4` (and
+  its nested `$onWingetComplete`) as explicit parameters (`$formRef`/
+  `$lockRef`), same as `$applied`/`$errors`/`$needsRestart` above — not
+  read via `$script:` from inside the closure.** Hit in the field with
+  items 1+2 ticked (no item 4/8 involved, so no async job at all): "The
+  property 'Tag' cannot be found on this object" — PowerShell's error for
+  setting a property on `$null` — right at `$form.Tag = ...` inside
+  `$continueAfterItem4`. A first attempt aliased `$form` to a `$script:`
+  variable (`$script:WCDialogForm`) on the theory that `$script:` scope is
+  a direct, closure-proof lookup — **this did not fix it**: a real
+  follow-up field report hit the exact same error afterward (now caught by
+  the added `try/catch` safety net rather than crashing outright, but
+  still firing), and additionally left the dialog completely unresponsive
+  afterward, because `foreach ($c in $dialogLock)` in the catch block was
+  *also* a closure-captured reference and silently iterated over nothing.
+  The actual mechanism: `$continueAfterItem4` and `$onWingetComplete` are
+  built via `.GetNewClosure()`, and a `$script:`-qualified variable
+  reference from *inside* a `.GetNewClosure()`'d block resolves against
+  that closure's own private session state, not the real script-file-level
+  scope the variable was originally set in — so `$script:WCDialogForm`,
+  set once in the outer function body before any closure exists, is never
+  visible from inside a closure built later, regardless of nesting depth.
+  Plain (non-`$script:`) local variables referenced inside a scriptblock
+  *do* get captured correctly by `.GetNewClosure()` — that's exactly why
+  `$applied`/`$errors`/`$needsRestart`/`$deferredApplied` already worked —
+  so the fix generalizes that same pattern to `$form`/`$dialogLock`
+  instead of reaching for `$script:` a second time. The finalization block
+  keeps its `try/catch` safety net around the `.Tag`/`.Close()` calls —
+  if this (or anything like it) still somehow fails, it shows a normal
+  error `MessageBox` and re-enables `$lockRef` instead of freezing into a
+  native unhandled-exception dialog with no way out.
 - If any *applied* item needs a restart (currently: Rename, System Locale —
   tracked via the shared `$needsRestart` flag inside the Apply handler),
   `Show-RestartPrompt` pops up afterward with an explicit choice: "ตกลง
@@ -2883,14 +2893,20 @@ development is unaffected either way.
   see "the shared Apply flow" under "Windows Config dialog". Unlike
   every other dialog in this file, this one needs to be minimizable
   since item 4/8 can lock it for minutes at a time.
-- Don't reference `$form` directly from inside `$continueAfterItem4` or
-  its chained completion callbacks in `Show-SystemSettingsDialog` — use
-  `$script:WCDialogForm` instead. See "the shared Apply flow" under
-  "Windows Config dialog" for the field-reported "property 'Tag' cannot
-  be found on this object" crash this avoids. Don't remove the
-  `try/catch` safety net around the finalization `.Tag`/`.Close()` calls
-  either — a failure there must show an error and unlock the dialog, not
-  freeze the whole app into an unhandled-exception dialog.
+- Don't read `$form`/`$dialogLock` via `$script:`-qualified variables from
+  inside `$continueAfterItem4` or its chained completion callbacks in
+  `Show-SystemSettingsDialog` — pass them in as explicit parameters
+  (`$formRef`/`$lockRef`), same as `$applied`/`$errors`/`$needsRestart`.
+  See "the shared Apply flow" under "Windows Config dialog": a
+  `$script:`-qualified lookup from inside a `.GetNewClosure()`'d block
+  resolves against that closure's own private scope, not the real
+  script-file scope, so a `$script:` alias set outside the closure is
+  invisible from inside it — confirmed by a real field report that still
+  hit the "property 'Tag' cannot be found on this object" error after a
+  first attempt tried exactly that alias. Don't remove the `try/catch`
+  safety net around the finalization `.Tag`/`.Close()` calls either — a
+  failure there must show an error and unlock the dialog, not freeze the
+  whole app into an unhandled-exception dialog.
 - Don't skip the verification step in `Set-WindowsUpdateEnabled` (item 9,
   "Windows Update") — see "Windows Config dialog". Each of its three layers
   (AU policy registry, `wuauserv` service, scheduled tasks) is individually

@@ -2133,21 +2133,6 @@ function Show-SystemSettingsDialog {
     $elevated = Test-IsElevated
 
     $form = New-Object System.Windows.Forms.Form
-    # $script:WCDialogForm is a script-scoped alias for this exact $form
-    # object -- referenced (not $form directly) from inside the deeply
-    # nested closures below ($continueAfterItem4 and the completion
-    # callbacks chained off it), since $script: scope is a direct,
-    # unambiguous lookup at access time, unlike relying on
-    # ScriptBlock.GetNewClosure() to correctly snapshot a lexically-
-    # captured $form through several layers of nested scriptblocks each
-    # with their own .GetNewClosure() call. Hit in the field as "The
-    # property 'Tag' cannot be found on this object" (PowerShell's error
-    # for setting a property on $null) when closing the dialog from
-    # inside $continueAfterItem4 -- never reproduced in isolation despite
-    # several attempts to mirror the exact nesting, so this removes the
-    # dependency on closure capture for this one critical reference
-    # rather than leaving it as an unconfirmed guess.
-    $script:WCDialogForm = $form
     $form.Text = 'Windows Config (ตั้งค่าระบบ Windows)'
     $screen2 = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $formH2  = [Math]::Min(845, $screen2.Height - 40)
@@ -2708,7 +2693,22 @@ function Show-SystemSettingsDialog {
         # and needs to resume this same sequence from its own completion
         # callback instead of falling through linearly.
         $continueAfterItem4 = {
-            param($applied, $errors, $needsRestart)
+            # $formRef/$lockRef are threaded through as explicit parameters,
+            # same reasoning as $applied/$errors/$needsRestart above: this
+            # scriptblock (and $onWingetComplete nested inside it) are built
+            # via .GetNewClosure() and the completion callbacks fire from a
+            # Timer tick deep inside Start-WingetJob/Start-LanguagePackJob,
+            # not from this function's own call stack. A $script:-qualified
+            # lookup from inside a .GetNewClosure() block resolves against
+            # that closure's own private scope, not the real script-level
+            # scope -- confirmed in the field as "The property 'Tag' cannot
+            # be found on this object" (PowerShell's error for a property
+            # set on $null) when closing the dialog from here, even after
+            # aliasing the form to a $script: variable. Passing $form/
+            # $dialogLock in as ordinary parameters sidesteps that entirely:
+            # parameter binding hands the closure the same object reference
+            # directly, with no scope lookup involved.
+            param($applied, $errors, $needsRestart, $formRef, $lockRef)
 
             if ($cb5.Checked) {
                 $lblApplyStatus.Text = 'ข้อ 5) กำลังตั้งค่า Hotkey...'; [System.Windows.Forms.Application]::DoEvents()
@@ -2794,19 +2794,19 @@ function Show-SystemSettingsDialog {
                     $progressBar.Style = 'Blocks'; $progressBar.Value = 100
                     $lblApplyStatus.Text = ''
                     try {
-                        $script:WCDialogForm.Tag = @{ Applied = $deferredApplied; Errors = $deferredErrors; NeedsRestart = $deferredNeedsRestart }
-                        $script:WCDialogForm.Close()
+                        $formRef.Tag = @{ Applied = $deferredApplied; Errors = $deferredErrors; NeedsRestart = $deferredNeedsRestart }
+                        $formRef.Close()
                     } catch {
                         [System.Windows.Forms.MessageBox]::Show(
                             "ปิดหน้าต่างไม่สำเร็จ: $($_.Exception.Message)`nกรุณาปิดโปรแกรมด้วยตนเอง",
                             'ผิดพลาด', 'OK', 'Error') | Out-Null
-                        foreach ($c in $dialogLock) { $c.Enabled = $true }
+                        foreach ($c in $lockRef) { $c.Enabled = $true }
                     }
                 }.GetNewClosure()
                 $script:CurrentWingetJob = Start-WingetJob -ArgumentList @(
                     'upgrade', '--all', '--include-unknown', '--silent',
                     '--accept-package-agreements', '--accept-source-agreements'
-                ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable $dialogLock `
+                ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable $lockRef `
                   -OnComplete $onWingetComplete
                 return
             }
@@ -2814,15 +2814,15 @@ function Show-SystemSettingsDialog {
             if ($applied.Count -eq 0 -and $errors.Count -eq 0) {
                 [System.Windows.Forms.MessageBox]::Show('ยังไม่ได้เลือกข้อใดเลย', 'Nothing to do', 'OK', 'Information') | Out-Null
                 $script:ApplyBatchRunning = $false
-                foreach ($c in $dialogLock) { $c.Enabled = $true }
+                foreach ($c in $lockRef) { $c.Enabled = $true }
                 $lblApplyStatus.Text = ''
                 return
             }
 
             $script:ApplyBatchRunning = $false
             try {
-                $script:WCDialogForm.Tag = @{ Applied = $applied; Errors = $errors; NeedsRestart = $needsRestart }
-                $script:WCDialogForm.Close()
+                $formRef.Tag = @{ Applied = $applied; Errors = $errors; NeedsRestart = $needsRestart }
+                $formRef.Close()
             } catch {
                 # Safety net: if this still somehow fails, surface it as a
                 # normal error dialog and unlock the controls instead of
@@ -2832,7 +2832,7 @@ function Show-SystemSettingsDialog {
                 [System.Windows.Forms.MessageBox]::Show(
                     "ปิดหน้าต่างไม่สำเร็จ: $($_.Exception.Message)`nกรุณาปิดโปรแกรมด้วยตนเอง",
                     'ผิดพลาด', 'OK', 'Error') | Out-Null
-                foreach ($c in $dialogLock) { $c.Enabled = $true }
+                foreach ($c in $lockRef) { $c.Enabled = $true }
             }
         }.GetNewClosure()
 
@@ -2845,7 +2845,7 @@ function Show-SystemSettingsDialog {
                     Set-WinUILanguageOverride -Language 'en-US'
                     $applied += '4) ตั้ง English เป็น Display'
                 } catch { $errors += "4) Display Language ล้มเหลว: $($_.Exception.Message)" }
-                & $continueAfterItem4 $applied $errors $needsRestart
+                & $continueAfterItem4 $applied $errors $needsRestart $form $dialogLock
                 return
             }
             # rbDispAdd or rbDispSetTh -- both need Start-LanguagePackJob.
@@ -2862,7 +2862,7 @@ function Show-SystemSettingsDialog {
                 }
             } catch {
                 $errors += "4) เพิ่มรายการภาษาล้มเหลว: $($_.Exception.Message)"
-                & $continueAfterItem4 $applied $errors $needsRestart
+                & $continueAfterItem4 $applied $errors $needsRestart $form $dialogLock
                 return
             }
             $onLangComplete = {
@@ -2874,13 +2874,13 @@ function Show-SystemSettingsDialog {
                 } else {
                     $errors += "4) Display Language ล้มเหลว: $($res.Error)"
                 }
-                & $continueAfterItem4 $applied $errors $needsRestart
+                & $continueAfterItem4 $applied $errors $needsRestart $form $dialogLock
             }.GetNewClosure()
             $script:CurrentLangJob = Start-LanguagePackJob -Tag $tag -ProgressBar $progressBar -StatusLabel $lblApplyStatus -OnComplete $onLangComplete
             return
         }
 
-        & $continueAfterItem4 $applied $errors $needsRestart
+        & $continueAfterItem4 $applied $errors $needsRestart $form $dialogLock
     })
 
     # Cancel, ตกลง (Apply), and the window's own X all call $form.Close()
