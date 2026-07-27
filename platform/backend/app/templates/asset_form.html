@@ -175,7 +175,9 @@
         </div>
         <button type="button" id="btnRenew" class="btn btn-sm btn-outline-primary w-100"
                 data-bs-toggle="modal" data-bs-target="#renewAntivirusModal"
-                data-current-expiry="{{ a.antivirus_expiry or '' if a else '' }}" disabled>
+                data-current-expiry="{{ a.antivirus_expiry or '' if a else '' }}"
+                data-is-supervisor="{{ 'true' if is_supervisor else 'false' }}"
+                {% if not is_supervisor %}disabled{% endif %}>
           <i class="bi bi-arrow-clockwise"></i> ต่ออายุ
         </button>
         <small id="renewHint" class="text-muted d-block mt-1"></small>
@@ -217,7 +219,16 @@
         <div class="modal-body">
           <p class="text-muted small" id="renewCurrentExpiryText"></p>
           <label class="form-label">วันหมดอายุใหม่</label>
-          <input type="date" class="form-control" name="new_expiry" id="renewNewExpiryInput" required>
+          <input type="date" class="form-control{% if is_supervisor %} mb-3{% endif %}" name="new_expiry" id="renewNewExpiryInput" required>
+          {% if is_supervisor %}
+          <label class="form-label">จำนวนครั้งที่ต่ออายุ</label>
+          <input type="number" min="0" class="form-control" name="renewal_count" id="renewCountInput"
+                 placeholder="เว้นว่าง = เพิ่ม 1 ครั้งอัตโนมัติ">
+          <small class="text-muted">
+            ปัจจุบัน {{ a.antivirus_renewal_count or 0 if a else 0 }} ครั้ง —
+            แก้ไขเป็นตัวเลขใดก็ได้ (เพิ่มหรือลดก็ได้) เฉพาะหัวหน้าเท่านั้นที่แก้ตรงนี้ได้
+          </small>
+          {% endif %}
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
@@ -250,17 +261,27 @@
   const btn = document.getElementById('btnRenew');
   if (!btn) return;
 
-  // Same "not too far ahead of the real expiry" guard as before -- the
-  // button only enables within 1 month of (or past) the *current* expiry,
-  // so an admin can't accidentally renew 6 months early. Everything past
-  // this point is new: one modal, pick the new date, one confirm click,
-  // and the date + renewal count are both updated server-side in a single
-  // POST to /assets/{id}/renew-antivirus -- no more "edit the date field
+  // Admins keep the original "not too far ahead of the real expiry" guard
+  // -- the button only enables within 1 month of (or past) the *current*
+  // expiry, so it can't be clicked 6 months early by accident. Supervisors
+  // get no lock at all here (per explicit user decision, same split as
+  // the server-side rules in asset_renew_antivirus()) -- they can also
+  // freely correct the renewal count in the modal, so gating *when* they
+  // can open it buys nothing extra. Either way, everything past this
+  // point is one modal, pick the new date, one confirm click, and the
+  // date + renewal count update server-side in a single POST to
+  // /assets/{id}/renew-antivirus -- no more "edit the date field
   // yourself first, then click ต่ออายุ, then hit a warning modal" runaround.
   const currentExpiry = btn.dataset.currentExpiry;
+  const isSupervisor = btn.dataset.isSupervisor === 'true';
   const hint = document.getElementById('renewHint');
 
   function updateButtonState() {
+    if (isSupervisor) {
+      btn.disabled = false;
+      hint.textContent = '';
+      return;
+    }
     if (!currentExpiry) {
       btn.disabled = true;
       hint.textContent = 'กรุณาระบุวันหมดอายุก่อน';
@@ -284,13 +305,17 @@
 
   updateButtonState();
 
-  // Reset the modal's date picker + context text fresh every time it opens
-  // (not just once at page load) -- pre-filled with +1 year from the
-  // current expiry (the common AV license length) as a starting point the
-  // admin can still adjust before confirming.
+  // Reset the modal's date picker + count field + context text fresh every
+  // time it opens (not just once at page load) -- date pre-filled with +1
+  // year from the current expiry (the common AV license length) as a
+  // starting point the admin/supervisor can still adjust before
+  // confirming; the count field (supervisor only) always starts blank so
+  // a leftover value from a previous open can't be resubmitted by
+  // accident -- blank means "just +1" server-side.
   const modalEl = document.getElementById('renewAntivirusModal');
   const newExpiryInput = document.getElementById('renewNewExpiryInput');
   const currentExpiryText = document.getElementById('renewCurrentExpiryText');
+  const renewCountInput = document.getElementById('renewCountInput');
   if (modalEl) {
     modalEl.addEventListener('show.bs.modal', function () {
       currentExpiryText.textContent = currentExpiry
@@ -303,6 +328,7 @@
       } else {
         newExpiryInput.value = '';
       }
+      if (renewCountInput) { renewCountInput.value = ''; }
     });
   }
 })();

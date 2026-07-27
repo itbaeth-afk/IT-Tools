@@ -1388,12 +1388,13 @@ adjustable), click "ยืนยันต่ออายุ", and both `antiviru
   would `setattr` every other field (brand, model, serial_number, os, …)
   to `None`. The renew endpoint only ever touches `antivirus_expiry`,
   `antivirus_renewal_count`, and one `AssetHistory` row.
-- **Only counts as a renewal if the new date is genuinely after the old
-  one** (or no expiry was set before) — same "forward-only" semantics
-  `log_asset_changes()` already uses for a date edited through the general
-  form. A same-or-earlier date is rejected with a flash warning rather
-  than silently accepted, so `antivirus_renewal_count` and the
-  `AssetHistory` log can't record a non-renewal as one.
+- **For an admin, only counts as a renewal if the new date is genuinely
+  after the old one** (or no expiry was set before) — same "forward-only"
+  semantics `log_asset_changes()` already uses for a date edited through
+  the general form. A same-or-earlier date is rejected with a flash
+  warning rather than silently accepted, so `antivirus_renewal_count` and
+  the `AssetHistory` log can't record a non-renewal as one. **A supervisor
+  is exempt from this check** — see the supervisor-override bullet below.
 - **Removed the old duplicate/conflicting source of truth.** Before this,
   edit-mode had a hidden `antivirus_renewal_count` input that client JS
   incremented on every "ต่ออายุ" click, and `_override_renewal_count()`
@@ -1418,9 +1419,25 @@ adjustable), click "ยืนยันต่ออายุ", and both `antiviru
   was) purely as a side effect of there being exactly one place that ever
   increments `antivirus_renewal_count` for an edit, instead of two that
   could disagree.
-- The "ต่ออายุ" button stays disabled until today is within 1 month of (or
-  past) the *current* expiry — unchanged from before, still prevents
-  renewing accidentally far ahead of when it's actually due.
+- **The "ต่ออายุ" button's 1-month-before-expiry lock, and the
+  forward-only date rule above, both apply to admins only — a supervisor
+  (`หัวหน้า`) gets neither.** Explicit user decision: a supervisor can
+  click "ต่ออายุ" at any time (no date-proximity gate) and, in the same
+  modal, gets an extra "จำนวนครั้งที่ต่ออายุ" number field — leaving it
+  blank still does the normal +1, but typing a number overwrites
+  `antivirus_renewal_count` outright (up *or* down) to whatever they
+  enter. This is the sanctioned way to fix a wrong count/date after the
+  fact (e.g. an accidental extra renewal, or a typo that happened to land
+  on a forward date and got miscounted) without touching the database
+  directly. `is_supervisor` (already injected into every template context
+  by `ctx()`, computed from `request.session["role"] ==
+  UserRole.SUPERVISOR`) drives the template-side lock removal + count
+  field visibility; `asset_renew_antivirus()` independently re-derives
+  the same check server-side before relaxing either rule — the client
+  state is a convenience, never the actual security boundary, same
+  principle as every other supervisor-gated action in this app. An admin
+  sees the exact original behavior: date-proximity lock, forward-only
+  date requirement, always exactly +1.
 
 ## Branch management
 
@@ -2880,9 +2897,19 @@ development is unaffected either way.
   `AssetHistory` row in the same transaction. `_override_renewal_count()`
   staying on `asset_new_submit()` only is intentional, not an oversight.
 - Don't let `asset_renew_antivirus()` accept a new expiry that's the same
-  as or earlier than the current one — see "Antivirus renewal". Only a
-  genuinely forward date is a real renewal; anything else must flash a
-  warning instead of silently incrementing the count.
+  as or earlier than the current one **for an admin** — see "Antivirus
+  renewal". Only a genuinely forward date is a real renewal for that
+  role; anything else must flash a warning instead of silently
+  incrementing the count. A supervisor is deliberately exempt from this
+  (and from the button's date-proximity lock) — don't apply either
+  restriction to a supervisor, and don't extend the exemption to admins.
+- Don't let an admin submit an explicit `renewal_count` on
+  `/assets/{id}/renew-antivirus` — see "Antivirus renewal". The free-form
+  count override (up or down) is supervisor-only; `asset_renew_antivirus()`
+  must keep re-deriving `is_supervisor` from the session itself rather
+  than trusting that the form field was merely absent (the template hides
+  the input for admins, but that's convenience, not the security
+  boundary).
 - Don't let `/settings/full-reset` touch `User`, `Setting`, `ApiToken`,
   `AuthAttempt`, or `PasswordResetToken` — see "Full system reset". A reset
   clears business data (employees/assets/tickets/consumables/notifications)

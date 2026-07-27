@@ -4178,6 +4178,16 @@ async def asset_renew_antivirus(asset_id: int, request: Request,
     forward through the general form, just without the client-side hidden
     counter + _override_renewal_count() that used to duplicate (and could
     silently desync from) that logic. See "Antivirus renewal" in CLAUDE.md.
+
+    Supervisors get two extra freedoms admins don't (per explicit user
+    decision, mirroring the existing "manual ticket assignment" supervisor
+    split): the button has no date-proximity lock (template-side), and here
+    server-side, a supervisor may (a) pick a date that isn't after the
+    current expiry, and (b) submit an explicit `renewal_count` that
+    overwrites the stored count outright (up or down) instead of the
+    ordinary +1 -- both meant as a direct way to fix a mistaken renewal
+    without having to touch the database by hand. An admin gets neither:
+    the date must move forward and the count always just increments by 1.
     """
     asset = db.get(Asset, asset_id)
     if not asset:
@@ -4190,12 +4200,28 @@ async def asset_renew_antivirus(asset_id: int, request: Request,
     if not new_expiry:
         return flash(edit_url, "กรุณาระบุวันหมดอายุใหม่ที่ถูกต้อง", "warning")
 
+    is_supervisor = request.session.get("role") == UserRole.SUPERVISOR
     old_expiry = asset.antivirus_expiry
-    if old_expiry and new_expiry <= old_expiry:
+    if not is_supervisor and old_expiry and new_expiry <= old_expiry:
         return flash(edit_url, "วันหมดอายุใหม่ต้องอยู่หลังวันหมดอายุเดิม", "warning")
 
     asset.antivirus_expiry = new_expiry
-    asset.antivirus_renewal_count = (asset.antivirus_renewal_count or 0) + 1
+
+    explicit_count = None
+    if is_supervisor:
+        raw_count = (form.get("renewal_count") or "").strip()
+        if raw_count != "":
+            try:
+                explicit_count = int(raw_count)
+            except ValueError:
+                return flash(edit_url, "จำนวนครั้งที่ต่ออายุไม่ถูกต้อง", "warning")
+            if explicit_count < 0:
+                return flash(edit_url, "จำนวนครั้งที่ต่ออายุต้องไม่ติดลบ", "warning")
+
+    asset.antivirus_renewal_count = (
+        explicit_count if explicit_count is not None
+        else (asset.antivirus_renewal_count or 0) + 1
+    )
     db.add(AssetHistory(
         asset_id=asset.id, type=AssetEventType.AV_RENEWAL,
         summary=(f"ต่ออายุ AV: {old_expiry or '(ไม่เคยตั้ง)'} → {new_expiry} "
