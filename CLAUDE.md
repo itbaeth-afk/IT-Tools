@@ -619,22 +619,39 @@ the 4 category labels).
   `try/catch [System.Net.WebException]` and read `$_.Exception.Response`
   stream to extract the actual error body before re-throwing. Without this,
   callers only see "500 Internal Server Error" with no context.
-- **`Set-DOConfig` (the `DeliveryOptimization` module's cmdlet) isn't
-  reliably resolvable in every process context this `.exe` runs under** —
-  hit in production as `The term 'Set-DOConfig' is not recognized...`
-  even on a machine where Delivery Optimization itself works fine and
-  `Get-DOMode` reads its current value correctly. `Get-DOMode` already
-  falls back to reading the registry directly
+- **`Set-DOConfig` — what `Set-DOMode` called until now — has NEVER been a
+  real cmdlet.** Confirmed by direct testing (`Get-Command Set-DOConfig`
+  resolves to nothing, elevated or not, on every machine checked): the
+  `DeliveryOptimization` module only ever exported `Get-DOConfig`,
+  `Get-DODownloadMode`, and `Set-DODownloadMode` — `Set-DOConfig` was a
+  typo/confusion with the (real) `Get-DOConfig`, not a real-but-flaky
+  cmdlet. This is the actual cause of a real production bug: an admin
+  sets item 2 to "ปิด", applies, restarts, and finds it back to the old
+  value. Since `Set-DOConfig` always threw, every use of item 2 was
+  silently falling straight to the registry-only fallback
   (`HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings`
-  → `DownloadMode`) when the module cmdlet throws; `Set-DOMode` now does
-  the same on the write side (`Set-ItemProperty` on that same value)
-  instead of only ever calling `Set-DOConfig` with no fallback. Every
-  other `Set-*`/`Get-*` in this dialog either ships in Windows PowerShell
-  5.1 itself (`Rename-Computer`, `Set-WinSystemLocale`, `Set-TimeZone`,
-  `Set-LocalUser`) or already guards the newer/rarer cmdlet
-  (`Add-LanguageAndDisplay`'s `Install-Language` call is wrapped in
-  `Get-Command ... -ErrorAction SilentlyContinue`) — `Set-DOConfig` was
-  the one unguarded spot.
+  → `DownloadMode`), which does not reliably survive a restart on its own.
+  `Set-DOMode` now calls the real `Set-DODownloadMode -downloadMode
+  <CdnOnly|Lan|Internet>` (a name parameter, not our internal int code —
+  mapped via a small lookup) as the primary path, keeping the registry
+  write only as a last-resort fallback for modes with no
+  `Set-DODownloadMode` equivalent (2/99/100) or a machine old enough to
+  lack the cmdlet entirely. Also now verifies the result (polls
+  `Get-DOMode` for up to 3s) and throws if it doesn't converge — same
+  "confirm, don't assume" principle as items 4/9 below, so a write that
+  doesn't actually stick is a reported error, not a silent false
+  "success". Every other `Set-*`/`Get-*` in this dialog was individually
+  re-verified to be a real, existing cmdlet (`Rename-Computer`,
+  `Set-WinSystemLocale`, `Set-TimeZone`, `Set-LocalUser`,
+  `Get-WinUserLanguageList`/`Set-WinUserLanguageList`,
+  `Install-Language`/`Get-InstalledLanguage`, `Set-Service`,
+  `Get-ScheduledTask`/`Disable-ScheduledTask`/`Enable-ScheduledTask`) —
+  item 2 was the one spot silently calling a name that never existed.
+- **`Test-ValidComputerName` (item 1) mirrors Windows' own real computer-
+  naming rules**, not just "A-Z 0-9 - and ≤15 chars": also rejects a name
+  that's all-digits (Windows disallows this for NetBIOS compatibility)
+  and one that starts or ends with a hyphen. A name this function accepts
+  won't turn around and get rejected by Windows itself a step later.
 - **`cbNoExpiry` ("ไม่มีวันหมดอายุ") checkbox next to `$dtExpire`** — for AV
   that ships free/unlimited with Windows (Defender), which has no real
   expiry date. Checking it disables `$dtExpire` and sends `AVExpireDate=''`
@@ -845,25 +862,51 @@ helper rather than adding a new ad-hoc test script.
   and disabled together with the rest of item 7's controls via `$cb7`'s
   `CheckedChanged` handler, same as every other child control in this
   section.
-- **Item 8 (`อัปเดตโปรแกรม` — winget) breaks the checkbox+shared-Apply
-  pattern every other item follows, on purpose.** `winget upgrade --all` is
-  a long-running action (can take several minutes) with streaming,
-  per-package output, not a single instant value to set — it doesn't fit
-  "tick a box, pick a value, everything applies together from one Apply
-  click." Instead it gets its own two buttons (`ตรวจสอบอัปเดต` /
-  `อัปเดตทั้งหมด`) that run immediately when clicked, independent of `$btnOK`.
-  Not gated on `$elevated` either — user-scope package upgrades work fine
-  unelevated; winget itself just skips whatever system-scope package it
-  can't touch without admin, same "best effort" shape as every other item.
-  - `ตรวจสอบอัปเดต` runs `winget upgrade --include-unknown` (list only,
-    nothing changes) so the tech can see what would update before
-    committing. `อัปเดตทั้งหมด` runs `winget upgrade --all --include-unknown
-    --silent --accept-package-agreements --accept-source-agreements`.
-    `--include-unknown` is included on purpose — without it winget skips
-    any package whose installed version it can't determine (shown as
-    "Unknown" in `winget list`), which silently under-covers "update
-    everything supported." The only downside is an occasional redundant
-    reinstall of something already current, not corruption.
+- **Item 8 (`อัปเดตโปรแกรม` — winget) mostly breaks the checkbox+shared-Apply
+  pattern every other item follows, on purpose — but now has one opt-in
+  hook back into it.** `winget upgrade --all` is a long-running action (can
+  take several minutes) with streaming, per-package output, not a single
+  instant value to set — it doesn't fit "tick a box, pick a value,
+  everything applies together from one Apply click." Its two buttons
+  (`ตรวจสอบอัปเดต` / `อัปเดตทั้งหมด`) still run immediately when clicked,
+  independent of `$btnOK`, same as before. Not gated on `$elevated` either
+  — user-scope package upgrades work fine unelevated; winget itself just
+  skips whatever system-scope package it can't touch without admin, same
+  "best effort" shape as every other item.
+  - `ตรวจสอบอัปเดต` runs `winget upgrade --include-unknown
+    --accept-source-agreements` (list only, nothing changes) so the tech
+    can see what would update before committing. `--accept-source-agreements`
+    was missing here until a real bug report: without it, the very first
+    winget call against the `msstore` source blocks forever on an
+    interactive "Do you agree to all the source agreements terms?" prompt
+    that this streaming setup has no way to answer (nothing writes to the
+    child process's stdin) — read as "ใช้งานไม่ได้" (the output box just sits
+    there showing the unanswered prompt). `อัปเดตทั้งหมด` runs `winget
+    upgrade --all --include-unknown --silent --accept-package-agreements
+    --accept-source-agreements`, which already had it. `--include-unknown`
+    is included on purpose — without it winget skips any package whose
+    installed version it can't determine (shown as "Unknown" in
+    `winget list`), which silently under-covers "update everything
+    supported." The only downside is an occasional redundant reinstall of
+    something already current, not corruption.
+  - **`$cb8` — "รวมข้อนี้ใน 'ตกลง (Apply)' — รออัปเดตเสร็จก่อนค่อยรีสตาร์ท"** is
+    the one opt-in exception, added after a real report of the restart
+    firing (from an unrelated item like Rename/System Locale) while
+    winget was still mid-update in the background. Unchecked (default):
+    nothing changes, item 8 stays fully independent. Checked: `$btnOK`'s
+    handler still applies items 1-7/9 exactly as before, but instead of
+    closing the dialog immediately, it starts the same "อัปเดตทั้งหมด"
+    command via `Start-WingetJob`'s new `-OnComplete` hook and disables
+    `$btnOK` until that hook fires — only then does it fold winget's own
+    result into `$applied`/`$errors` and actually close the dialog (which
+    is what shows the summary popup and, if needed, the restart prompt).
+    Ticking `$cb8` also disables the two standalone buttons (via its own
+    `CheckedChanged` handler) so a manual click can't race the same
+    winget process the Apply flow just started. This does NOT contradict
+    "item 8 doesn't fit the instant-value Apply pattern" above — the two
+    buttons and their immediate/standalone behavior are unchanged; this
+    is an additional, independent completion-gate a batch can opt into,
+    not item 8 being folded into "tick a box, pick a value."
   - `Test-WingetAvailable` (`Get-Command winget`) gates both buttons —
     disabled with an explanatory message in the output box if winget isn't
     present (older/stripped-down images may lack "App Installer").
@@ -966,6 +1009,64 @@ helper rather than adding a new ad-hoc test script.
   - `client/test-syssettings.ps1` only calls `Get-WindowsUpdateStatus` (the
     read-only side) — never `Set-WindowsUpdateEnabled`, same read-only
     convention as every other item in that script.
+- **Item 10 (`SmartCleanAI`) launches an external interactive tool
+  (Win11Debloat's own console menu), same "own immediate button, not part
+  of the checkbox+Apply pattern" shape as item 8.** Gated on `$elevated`
+  like items 1/2/3/6/7/9 — most of what the tool does needs admin rights
+  — and added to the top warning banner's list.
+  - Runs `& ([scriptblock]::Create((irm "https://debloat.raphi.re/")))`
+    in a **new, separate `powershell` process** (`Start-Process powershell
+    -ArgumentList @('-NoExit', '-Command', ...)`), not inline in this
+    process — Win11Debloat presents its own interactive console menu and
+    the user needs a real window to interact with it in, same reasoning
+    as item 8 shelling out to `winget` as a child process rather than
+    trying to embed it.
+  - **No `-Verb RunAs` on that `Start-Process` call** — the button itself
+    is only enabled when `$elevated` is already true, and a child process
+    launched from an already-elevated parent inherits that elevation.
+    Adding `-Verb RunAs` here would trigger a second, redundant UAC
+    prompt for no reason.
+  - **This is the one item that downloads and runs unpinned third-party
+    code from the internet with full admin rights, and its changes are
+    generally not easily reversible** — unlike everything else in this
+    dialog (which either goes through winget's signed package store, or
+    a value this dialog sets/reads directly). `raphi.re` is the real
+    Win11Debloat project's own shortlink (a known, reputable open-source
+    debloat tool, not a random domain), which mitigates the "is this
+    legitimate" concern but not the "no hash/signature pinning at fetch
+    time" one. For that reason it does NOT get to skip confirmation
+    entirely the way item 8's two buttons do: a single Yes/No
+    `MessageBox` fires before launch. This was a deliberate call — the
+    user initially wanted zero friction here (matching item 8's
+    "immediate, no confirmation" shape) but agreed a lightweight confirm
+    was worth keeping given the blast radius, rather than genuinely no
+    prompt at all.
+
+## Asset edit form: `pc_name` is the one collector-reported field that's
+web-editable
+
+Every other hardware field on `/assets/{id}/edit` (`asset_form.html`,
+`{% set collector_touched = true %}` at the top) is rendered as a plain
+read-only display + a hidden input that preserves the value on submit —
+the collector is meant to be the single source of truth for hardware
+data, and letting an admin free-type over it would let the on-screen
+inventory silently drift from the physical machine. `pc_name` (ชื่อเครื่อง)
+is a deliberate, narrow exception: it gets its own pencil-icon toggle
+(`#pcNameEditBtn`) that removes the input's `readonly` attribute and
+reveals a `#pcNameSaveBtn` (a normal `type="submit"` button, so it just
+submits the same form — no separate endpoint) — added because the
+collector's own auto-detected `pc_name` can be wrong or stale (e.g. an
+old value from before a machine was renamed via the collector's own
+Windows Config → item 1) and there was previously no way to correct it
+without waiting for the next real collector sync. No backend change was
+needed: `pc_name` was already in `_ASSET_TEXT_FIELDS` and applied
+generically by `_apply_asset_form()`, since the field's `name="pc_name"`
+attribute is present on the input at all times (readonly or not) — the
+old markup used a separate nameless read-only display + a hidden input
+instead, which is why editing needed a template change, not a route
+change. Don't extend this same "editable" treatment to the *other*
+collector-reported hardware fields (brand/model/cpu/ram/etc.) without a
+deliberate decision to do so — they stay read-only by design.
 
 ## IATF 16949 repair-ticket fields
 
@@ -2570,15 +2671,34 @@ development is unaffected either way.
 - Don't default item 7's account picker to `$env:USERNAME` — it must list
   every local account (`Get-LocalAccountsList`) so IT can target a
   disabled or non-current account on a shared/multi-account machine.
-- Don't call `Set-DOConfig` (or any other newer/optional-module cmdlet)
-  in the collector without a fallback — see the `Set-DOConfig` bullet
-  under "PowerShell quirks". It isn't reliably resolvable in every
-  process context the `.exe` runs under, even on a machine where the
-  underlying feature works fine.
-- Don't fold item 8 (winget update) into the checkbox+shared-`ตกลง (Apply)`
-  pattern the other 7 items use — see "Windows Config dialog", item 8. It's
-  a long-running action with streaming output, not an instant value to
-  set; it needs its own immediate buttons.
+- Don't reintroduce a call to `Set-DOConfig` anywhere — see the
+  `Set-DOConfig` bullet under "PowerShell quirks". It is not a real
+  cmdlet and never has been (confirmed by direct testing); this was the
+  actual cause of item 2 silently reverting after a restart in
+  production. Use the real `Set-DODownloadMode -downloadMode
+  <CdnOnly|Lan|Internet>` instead, and don't remove the verify-after-set
+  poll in `Set-DOMode` either — a write that doesn't converge must throw,
+  not report a silent false "success".
+- Don't call any newer/optional-module cmdlet in the collector without
+  first confirming with `Get-Command` that it's real, and without a
+  fallback for when it isn't — same lesson as the `Set-DOConfig` bug.
+- Don't loosen `Test-ValidComputerName` (item 1) back down to just
+  "A-Z 0-9 - and ≤15 chars" — it must also reject an all-digit name and
+  one starting/ending with a hyphen, matching what Windows itself
+  enforces on a computer name.
+- Don't remove item 8's `$cb8` checkbox or its `CheckedChanged` handler
+  that disables the two standalone winget buttons while it's ticked —
+  see "Windows Config dialog", item 8. Without the disable, a manual
+  click while `$cb8` is checked races the same winget process the Apply
+  flow already started. This checkbox is additive, not a reversal of
+  "item 8 doesn't fit the instant-value Apply pattern" — the standalone
+  buttons and their immediate behavior when `$cb8` is unchecked are
+  unchanged.
+- Don't fold item 8 (winget update) fully into the checkbox+shared-`ตกลง
+  (Apply)` pattern the other 7 items use, beyond the opt-in `$cb8` hook
+  above — see "Windows Config dialog", item 8. It's a long-running action
+  with streaming output, not an instant value to set; it still needs its
+  own immediate buttons for the default (unchecked) case.
 - Don't invoke a PowerShell scriptblock on a raw
   `[System.Threading.Thread]::new([System.Threading.ThreadStart]{...})`
   anywhere in the collector — see item 8 under "Windows Config dialog".
@@ -2758,6 +2878,24 @@ development is unaffected either way.
   reads; re-deriving at render time would make an image-sourced
   template's imprecise auto-detect potentially disagree with itself
   between the tagging preview and the real print.
+- Don't remove the Yes/No `MessageBox` confirmation from item 10's
+  (SmartCleanAI) button — see "Windows Config dialog", item 10. Unlike
+  item 8, this downloads and runs unpinned third-party code from the
+  internet with full admin rights and its changes are generally not
+  easily reversible; it's the one item in this dialog that doesn't get
+  to skip confirmation entirely, even though it otherwise follows item
+  8's "own immediate button, not part of Apply" shape.
+- Don't add `-Verb RunAs` to item 10's `Start-Process powershell` call —
+  see "Windows Config dialog", item 10. The button is only enabled when
+  `$elevated` is already true, and a child process launched from an
+  already-elevated parent inherits that elevation; requesting it again
+  would just pop a second, redundant UAC prompt.
+- Don't extend the `pc_name` "editable via pencil icon" treatment to any
+  other collector-reported hardware field on `asset_form.html`
+  (brand/model/cpu/ram/etc.) — see "Asset edit form: `pc_name` is the one
+  collector-reported field that's web-editable". Those stay read-only by
+  design; letting admins free-type over auto-detected hardware data would
+  let the on-screen inventory silently drift from the physical machine.
 
 ## Useful one-liners
 

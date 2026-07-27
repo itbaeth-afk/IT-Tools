@@ -1612,19 +1612,40 @@ function Get-DOMode {
 
 function Set-DOMode {
     param([int]$Mode)
-    try {
-        Set-DOConfig -DownloadMode $Mode -ErrorAction Stop
-    } catch {
-        # Set-DOConfig (DeliveryOptimization module) isn't reliably
-        # resolvable in every process context this .exe runs under, even
-        # on a machine where DO itself works fine -- Get-DOMode above hits
-        # the exact same problem and already falls back to the registry
-        # value the cmdlet writes under the hood, so do the same here.
+    # `Set-DOConfig` -- what this function called until now -- has NEVER
+    # existed as a real cmdlet (confirmed: `Get-Command Set-DOConfig`
+    # returns nothing on every tested machine, elevated or not). Every
+    # real-world use of item 2 was therefore silently falling straight to
+    # the registry-only fallback below, which does not reliably survive a
+    # restart -- this is the exact "set to off, apply, restart, back to
+    # on" bug reported in production. The real DeliveryOptimization module
+    # cmdlet is `Set-DODownloadMode`, which takes a name
+    # (CdnOnly/Lan/Internet), not our internal integer code.
+    $modeNames = @{ 0 = 'CdnOnly'; 1 = 'Lan'; 3 = 'Internet' }
+    $modeName = $modeNames[$Mode]
+    if ($modeName -and (Get-Command Set-DODownloadMode -ErrorAction SilentlyContinue)) {
+        Set-DODownloadMode -downloadMode $modeName -ErrorAction Stop
+    } else {
+        # Modes with no Set-DODownloadMode equivalent (2/99/100), or a
+        # machine old enough to lack the cmdlet entirely -- best-effort
+        # registry write, same as before.
         $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings'
         if (-not (Test-Path $path)) {
             New-Item -Path $path -Force -ErrorAction Stop | Out-Null
         }
         Set-ItemProperty -Path $path -Name 'DownloadMode' -Value $Mode -Type DWord -ErrorAction Stop
+    }
+    # Verify rather than trust either path above -- same "confirm, don't
+    # assume" principle as item 4 (language pack) / item 9 (Windows
+    # Update). Polled briefly (not a single instant check) since the DO
+    # service may take a moment to pick up a change; a value that never
+    # converges must be a reported error, not a silent false "success".
+    $deadline = [DateTime]::Now.AddSeconds(3)
+    while ((Get-DOMode) -ne $Mode -and [DateTime]::Now -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+    }
+    if ((Get-DOMode) -ne $Mode) {
+        throw "ตั้งค่า Delivery Optimization ไม่สำเร็จ — ตรวจสอบหลังตั้งค่าแล้วค่ายังไม่ตรงกับที่ต้องการ"
     }
 }
 
@@ -1833,7 +1854,13 @@ function Start-WingetJob {
         [string[]]$ArgumentList,
         [System.Windows.Forms.TextBox]$OutputBox,
         [System.Windows.Forms.Label]$StatusLabel,
-        [System.Windows.Forms.Control[]]$ButtonsToDisable
+        [System.Windows.Forms.Control[]]$ButtonsToDisable,
+        # Optional -- invoked with the winget process's exit code once the
+        # Tick handler's natural-completion branch runs. Lets a caller (the
+        # item 8 "wait for this before restarting" checkbox in the shared
+        # Apply handler) hook the real end of the job without duplicating
+        # the Runspace/Timer plumbing above.
+        [scriptblock]$OnComplete = $null
     )
 
     $OutputBox.Clear()
@@ -1893,6 +1920,7 @@ function Start-WingetJob {
             $psErr.Dispose(); $rsErr.Close()
             $timer.Dispose()
             $jobHandle.IsDone = $true
+            if ($OnComplete) { & $OnComplete $proc.ExitCode }
         }
     }.GetNewClosure()
     $timer.Add_Tick($tick)
@@ -2009,6 +2037,22 @@ function Set-WindowsUpdateEnabled {
     }
 }
 
+# --- Computer name validation (item 1) --------------------------------------
+# Mirrors the real rules Windows itself enforces on a computer name
+# (NetBIOS-compatible: 1-15 chars, letters/digits/hyphen only, not all-
+# digit, no leading/trailing hyphen) -- matches what Settings > Rename
+# this PC / Rename-Computer itself would accept, so a name this function
+# passes won't turn around and get rejected by Windows a step later.
+function Test-ValidComputerName {
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
+    if ($Name.Length -gt 15) { return $false }
+    if ($Name -notmatch '^[A-Za-z0-9-]+$') { return $false }
+    if ($Name.StartsWith('-') -or $Name.EndsWith('-')) { return $false }
+    if ($Name -match '^[0-9]+$') { return $false }  # Windows disallows an all-numeric name
+    return $true
+}
+
 # --- The dialog ------------------------------------------------------------
 function Show-SystemSettingsDialog {
     # Replacement design: each section has a master CheckBox ("ทำข้อนี้").
@@ -2037,13 +2081,14 @@ function Show-SystemSettingsDialog {
         $lblWarn.Text = '✔ Administrator — แก้ได้ทุกข้อ'
         $lblWarn.ForeColor = [System.Drawing.Color]::FromArgb(0, 120, 0)
     } else {
-        # Items 6 (Time Zone), 7 (account password), and 9 (Windows Update)
-        # are all gated by $elevated below same as 1/2/3 -- this banner used
-        # to only list 1, 2, 3, and the "เพิ่ม Thai" sub-option of 4, silently
-        # leaving 6 out even though cb6 was already being disabled. Keep this
-        # list in sync with every `if (-not $elevated) { $cbN.Enabled = $false }`
-        # below -- item 9 was added alongside this comment, don't repeat that mistake.
-        $lblWarn.Text = '⚠ ไม่ได้รันแบบ Administrator — ข้อ 1, 2, 3, 6, 7, 9, "เพิ่ม Thai" ของข้อ 4 จะถูกล็อก'
+        # Items 6 (Time Zone), 7 (account password), 9 (Windows Update), and
+        # 10 (SmartCleanAI) are all gated by $elevated below same as 1/2/3 --
+        # this banner used to only list 1, 2, 3, and the "เพิ่ม Thai"
+        # sub-option of 4, silently leaving 6 out even though cb6 was already
+        # being disabled. Keep this list in sync with every
+        # `if (-not $elevated) { ... }` gate below -- items 9 and 10 were
+        # added alongside this comment, don't repeat that mistake.
+        $lblWarn.Text = '⚠ ไม่ได้รันแบบ Administrator — ข้อ 1, 2, 3, 6, 7, 9, 10, "เพิ่ม Thai" ของข้อ 4 จะถูกล็อก'
         $lblWarn.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
     }
     $form.Controls.Add($lblWarn)
@@ -2328,33 +2373,45 @@ function Show-SystemSettingsDialog {
     # this runs immediately when clicked, not queued for the batch Apply.
     $wingetOk = Test-WingetAvailable
     $gb8 = New-Object System.Windows.Forms.GroupBox
-    $gb8.Location = New-Object System.Drawing.Point(15, $y); $gb8.Size = New-Object System.Drawing.Size($bw, 240)
+    $gb8.Location = New-Object System.Drawing.Point(15, $y); $gb8.Size = New-Object System.Drawing.Size($bw, 262)
     $gb8.Text = ''
     $form.Controls.Add($gb8)
 
     $lbl8 = New-Object System.Windows.Forms.Label
-    $lbl8.Text = '8. อัปเดตโปรแกรม (winget) — ทำงานทันทีเมื่อกด ไม่ต้องกด "ตกลง"'
+    $lbl8.Text = '8. อัปเดตโปรแกรม (winget) — ปุ่มด้านล่างทำงานทันทีเมื่อกด ไม่ต้องกด "ตกลง"'
     $lbl8.Location = New-Object System.Drawing.Point(10, 0); $lbl8.Size = New-Object System.Drawing.Size(640, 22)
     $lbl8.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     $gb8.Controls.Add($lbl8)
 
+    # Optional: tie this item into the shared "ตกลง (Apply)" batch below --
+    # unlike the two buttons underneath (still immediate, standalone), this
+    # checkbox tells the Apply handler to run "อัปเดตทั้งหมด" itself and
+    # WAIT for it to finish before showing the restart prompt, instead of
+    # restarting right after items 1-7/9 while winget is still mid-update.
+    # Confirmed requested by the user after seeing a restart fire while
+    # winget was still running under an unrelated item's restart.
+    $cb8 = New-Object System.Windows.Forms.CheckBox
+    $cb8.Text = 'รวมข้อนี้ใน "ตกลง (Apply)" — รออัปเดตเสร็จก่อนค่อยรีสตาร์ท (ถ้าจำเป็น)'
+    $cb8.Location = New-Object System.Drawing.Point(30, 22); $cb8.Size = New-Object System.Drawing.Size(600, 22)
+    $gb8.Controls.Add($cb8)
+
     $btnCheck8 = New-Object System.Windows.Forms.Button
     $btnCheck8.Text = 'ตรวจสอบอัปเดต'
-    $btnCheck8.Location = New-Object System.Drawing.Point(30, 30); $btnCheck8.Size = New-Object System.Drawing.Size(140, 30)
+    $btnCheck8.Location = New-Object System.Drawing.Point(30, 52); $btnCheck8.Size = New-Object System.Drawing.Size(140, 30)
     $gb8.Controls.Add($btnCheck8)
 
     $btnUpgrade8 = New-Object System.Windows.Forms.Button
     $btnUpgrade8.Text = 'อัปเดตทั้งหมด'
-    $btnUpgrade8.Location = New-Object System.Drawing.Point(180, 30); $btnUpgrade8.Size = New-Object System.Drawing.Size(140, 30)
+    $btnUpgrade8.Location = New-Object System.Drawing.Point(180, 52); $btnUpgrade8.Size = New-Object System.Drawing.Size(140, 30)
     $gb8.Controls.Add($btnUpgrade8)
 
     $lblStatus8 = New-Object System.Windows.Forms.Label
-    $lblStatus8.Location = New-Object System.Drawing.Point(335, 35); $lblStatus8.Size = New-Object System.Drawing.Size(300, 20)
+    $lblStatus8.Location = New-Object System.Drawing.Point(335, 57); $lblStatus8.Size = New-Object System.Drawing.Size(300, 20)
     $lblStatus8.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
     $gb8.Controls.Add($lblStatus8)
 
     $tbOutput8 = New-Object System.Windows.Forms.TextBox
-    $tbOutput8.Location = New-Object System.Drawing.Point(30, 68); $tbOutput8.Size = New-Object System.Drawing.Size(600, 160)
+    $tbOutput8.Location = New-Object System.Drawing.Point(30, 90); $tbOutput8.Size = New-Object System.Drawing.Size(600, 160)
     $tbOutput8.Multiline = $true
     $tbOutput8.ReadOnly = $true
     $tbOutput8.ScrollBars = 'Vertical'
@@ -2372,8 +2429,16 @@ function Show-SystemSettingsDialog {
     $script:CurrentWingetJob = $null
 
     $btnCheck8.Add_Click({
-        $script:CurrentWingetJob = Start-WingetJob -ArgumentList @('upgrade', '--include-unknown') `
-            -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable @($btnCheck8, $btnUpgrade8)
+        # --accept-source-agreements is required here too, not just on the
+        # "upgrade --all" button -- confirmed by testing: without it, the
+        # very first winget call against the msstore source blocks forever
+        # on an interactive "Do you agree to all the source agreements
+        # terms?" prompt that this streaming setup never answers (nothing
+        # writes to the child process's stdin), reading as "ใช้งานไม่ได้"
+        # (the output box just sits there showing the unanswered prompt).
+        $script:CurrentWingetJob = Start-WingetJob -ArgumentList @(
+            'upgrade', '--include-unknown', '--accept-source-agreements'
+        ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable @($btnCheck8, $btnUpgrade8)
     })
     $btnUpgrade8.Add_Click({
         $script:CurrentWingetJob = Start-WingetJob -ArgumentList @(
@@ -2381,7 +2446,14 @@ function Show-SystemSettingsDialog {
             '--accept-package-agreements', '--accept-source-agreements'
         ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable @($btnCheck8, $btnUpgrade8)
     })
-    $y += 240 + 14
+    $cb8.Add_CheckedChanged({
+        # When ticked, updates run via the shared Apply button instead of
+        # these two standalone buttons -- disable them to avoid two winget
+        # processes racing each other over the same package cache.
+        $en = -not $cb8.Checked
+        $btnCheck8.Enabled = ($en -and $wingetOk); $btnUpgrade8.Enabled = ($en -and $wingetOk)
+    })
+    $y += 262 + 14
 
     # ----- 9. Windows Update -----
     $curWu = Get-WindowsUpdateStatus
@@ -2412,6 +2484,65 @@ function Show-SystemSettingsDialog {
     })
     $y += 100 + 6
 
+    # ----- 10. SmartCleanAI (Win11Debloat) -----
+    # Deliberately NOT part of the checkbox+shared-Apply flow, same
+    # reasoning as item 8 -- this launches an external interactive tool
+    # (Win11Debloat's own console menu) in its own window, not a value
+    # this dialog itself sets or waits on. Gated on $elevated since most
+    # of what the tool does needs admin rights.
+    #
+    # Unlike every other action in this dialog, this downloads and runs
+    # unpinned third-party PowerShell from the internet (raphi.re -- the
+    # Win11Debloat project's own shortlink; a real, known open-source
+    # debloat tool, not a random domain, but still unsigned/unpinned code
+    # fetched fresh on every click) with full admin rights, and its
+    # changes are generally not easily reversible. It does NOT get to
+    # skip confirmation entirely the way item 8's buttons do -- a single
+    # Yes/No MessageBox fires first (confirmed with the user: they wanted
+    # zero friction here, but agreed a lightweight confirm is worth
+    # keeping given the blast radius, rather than genuinely no prompt at
+    # all).
+    $gb10 = New-Object System.Windows.Forms.GroupBox
+    $gb10.Location = New-Object System.Drawing.Point(15, $y); $gb10.Size = New-Object System.Drawing.Size($bw, 90)
+    $gb10.Text = ''
+    $form.Controls.Add($gb10)
+    $lbl10 = New-Object System.Windows.Forms.Label
+    $lbl10.Text = '10. SmartCleanAI — ล้าง/ปรับแต่ง Windows ด้วยเครื่องมือภายนอก (Win11Debloat)'
+    $lbl10.Location = New-Object System.Drawing.Point(10, 0); $lbl10.Size = New-Object System.Drawing.Size(640, 22)
+    $lbl10.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    if (-not $elevated) { $lbl10.Text += '  [ต้อง Admin]' }
+    $gb10.Controls.Add($lbl10)
+    $lblHint10 = New-Object System.Windows.Forms.Label
+    $lblHint10.Text = 'ดาวน์โหลด+รันสคริปต์จากอินเทอร์เน็ต (raphi.re) แล้วเปิดเมนูของเครื่องมือทันที — ต้องต่ออินเทอร์เน็ต ทำงานทันทีเมื่อกด ไม่ต้องกด "ตกลง"'
+    $lblHint10.Location = New-Object System.Drawing.Point(30, 28); $lblHint10.Size = New-Object System.Drawing.Size(610, 18)
+    $lblHint10.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
+    $gb10.Controls.Add($lblHint10)
+    $btnSmartClean = New-Object System.Windows.Forms.Button
+    $btnSmartClean.Text = 'เปิด SmartCleanAI'
+    $btnSmartClean.Location = New-Object System.Drawing.Point(30, 52); $btnSmartClean.Size = New-Object System.Drawing.Size(180, 30)
+    $btnSmartClean.Enabled = $elevated
+    $gb10.Controls.Add($btnSmartClean)
+    $btnSmartClean.Add_Click({
+        $confirm = [System.Windows.Forms.MessageBox]::Show(
+            "เครื่องมือนี้จะดาวน์โหลดและรันสคริปต์จาก raphi.re (Win11Debloat) เพื่อล้าง/ปรับแต่ง Windows ด้วยสิทธิ์ Administrator เต็มรูปแบบ`nการเปลี่ยนแปลงส่วนใหญ่ย้อนกลับได้ยาก และต้องต่ออินเทอร์เน็ต`n`nต้องการดำเนินการต่อหรือไม่?",
+            'ยืนยัน SmartCleanAI', 'YesNo', 'Warning')
+        if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        try {
+            # No -Verb RunAs -- this dialog only reaches here when already
+            # elevated ($btnSmartClean is disabled otherwise), and a child
+            # process launched from an already-elevated parent inherits
+            # that elevation, so requesting it again would just pop a
+            # second, redundant UAC prompt.
+            Start-Process powershell -ArgumentList @(
+                '-NoExit', '-Command',
+                '& ([scriptblock]::Create((irm "https://debloat.raphi.re/")))'
+            )
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show("เปิด SmartCleanAI ไม่สำเร็จ: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
+        }
+    })
+    $y += 90 + 14
+
     # ----- Bottom row -----
     $btnElev = New-Object System.Windows.Forms.Button
     $btnElev.Text = 'เปิดใหม่แบบ Administrator'
@@ -2440,8 +2571,8 @@ function Show-SystemSettingsDialog {
 
         if ($cb1.Checked) {
             $n = $tbNewName.Text.Trim()
-            if ([string]::IsNullOrWhiteSpace($n) -or $n -notmatch '^[A-Za-z0-9-]{1,15}$') {
-                $errors += '1) ชื่อใหม่ต้องเป็น A-Z 0-9 - และไม่เกิน 15 ตัว'
+            if (-not (Test-ValidComputerName $n)) {
+                $errors += '1) ชื่อใหม่ไม่ถูกต้อง — ใช้ได้เฉพาะ A-Z, 0-9, - (ขีดกลาง) ไม่เกิน 15 ตัว, ห้ามขึ้นต้น/ลงท้ายด้วย -, ห้ามเป็นตัวเลขล้วน'
             } else {
                 try {
                     Rename-Computer -NewName $n -Force -ErrorAction Stop
@@ -2539,10 +2670,41 @@ function Show-SystemSettingsDialog {
             }
         }
 
-        if ($applied.Count -eq 0 -and $errors.Count -eq 0) {
+        if ($applied.Count -eq 0 -and $errors.Count -eq 0 -and -not ($cb8.Checked -and $wingetOk)) {
             [System.Windows.Forms.MessageBox]::Show('ยังไม่ได้เลือกข้อใดเลย', 'Nothing to do', 'OK', 'Information') | Out-Null
             return
         }
+
+        if ($cb8.Checked -and $wingetOk) {
+            # Items 1-7/9 above are already fully applied by this point --
+            # defer closing the dialog (and showing the summary/restart
+            # prompt) until winget's own "อัปเดตทั้งหมด" run actually
+            # finishes (Start-WingetJob's -OnComplete hook), instead of
+            # restarting immediately while an update the user explicitly
+            # asked to wait for is still running in the background.
+            $btnOK.Enabled = $false
+            $deferredApplied = $applied
+            $deferredErrors = $errors
+            $deferredNeedsRestart = $needsRestart
+            $onWingetComplete = {
+                param($exitCode)
+                if ($exitCode -eq 0) {
+                    $deferredApplied += '8) อัปเดตโปรแกรมเสร็จสิ้น'
+                } else {
+                    $deferredErrors += "8) อัปเดตโปรแกรมจบด้วย exit code $exitCode (ดูรายละเอียดในกล่องข้อความของข้อ 8)"
+                }
+                $btnOK.Enabled = $true
+                $form.Tag = @{ Applied = $deferredApplied; Errors = $deferredErrors; NeedsRestart = $deferredNeedsRestart }
+                $form.Close()
+            }.GetNewClosure()
+            $script:CurrentWingetJob = Start-WingetJob -ArgumentList @(
+                'upgrade', '--all', '--include-unknown', '--silent',
+                '--accept-package-agreements', '--accept-source-agreements'
+            ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable @($btnCheck8, $btnUpgrade8) `
+              -OnComplete $onWingetComplete
+            return
+        }
+
         $form.Tag = @{ Applied=$applied; Errors=$errors; NeedsRestart=$needsRestart }
         $form.Close()
     })

@@ -62,12 +62,17 @@
       </div>
       <div class="col-md-4">
         <label class="form-label">ชื่อเครื่อง (PC Name)</label>
-        {% if collector_touched %}
-          <input class="form-control" value="{{ a.pc_name or '—' }}" readonly>
-          <input type="hidden" name="pc_name" value="{{ a.pc_name or '' }}">
-        {% else %}
-          <input class="form-control" name="pc_name" value="{{ a.pc_name or '' if a else '' }}">
-        {% endif %}
+        <div class="input-group">
+          <input class="form-control" id="pcNameInput" name="pc_name"
+                 value="{{ a.pc_name or '' if a else '' }}" readonly>
+          <button class="btn btn-outline-secondary" type="button" id="pcNameEditBtn" title="แก้ไขชื่อเครื่อง">
+            <i class="bi bi-pencil"></i>
+          </button>
+          <button class="btn btn-primary d-none" type="submit" id="pcNameSaveBtn" title="บันทึกชื่อเครื่อง">
+            <i class="bi bi-check2"></i> บันทึก
+          </button>
+        </div>
+        <small class="text-muted">ค่านี้ปกติมาจากเครื่องที่ซิงค์ผ่านโปรแกรมเก็บข้อมูล — กดไอคอนดินสอเพื่อแก้ไขเอง</small>
       </div>
     </div>
   </div>
@@ -289,6 +294,22 @@
   document.getElementById('btnConfirmRenewAnyway').addEventListener('click', function () {
     if (warningModal) warningModal.hide();
     doRenew();
+  });
+})();
+</script>
+
+<script>
+(function () {
+  const input = document.getElementById('pcNameInput');
+  const editBtn = document.getElementById('pcNameEditBtn');
+  const saveBtn = document.getElementById('pcNameSaveBtn');
+  if (!input || !editBtn || !saveBtn) return;
+  editBtn.addEventListener('click', function () {
+    input.readOnly = false;
+    input.focus();
+    input.select();
+    editBtn.classList.add('d-none');
+    saveBtn.classList.remove('d-none');
   });
 })();
 </script>
