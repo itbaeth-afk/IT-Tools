@@ -807,79 +807,79 @@ helper rather than adding a new ad-hoc test script.
   non-admin user will tick a checkbox that's actually still disabled and
   get no explanation why. Item 9 (Windows Update, below) was added to this
   same list when it was introduced — don't repeat the item-6 omission.
-- **Item 4 (`เพิ่ม Thai เข้ารายการ` / `ตั้ง Thai เป็น Display`) blocks until the
-  language pack is actually confirmed installed, and reports real failures —
-  it does not silently "succeed" on a failed download anymore.**
-  `Install-Language -Language $Tag -CopyToSettings:$true -ErrorAction Stop`
-  in `Add-LanguageAndDisplay` used to be wrapped in a swallowing
-  `try { ... } catch {}`, so a failed/interrupted download (no internet,
-  Windows Update servicing busy, etc.) still reported "4) เพิ่ม Thai เข้า
-  รายการ" as applied with no error, and — since item 4 never set
-  `$needsRestart` either — a machine with only item 1/3 also ticked could
-  hit the 10-second restart countdown before anyone could tell the language
-  pack hadn't actually landed. Fixed: the `try/catch` around
-  `Install-Language` was removed (a real failure now propagates to the
-  caller's own `try/catch` in the `btnOK` handler and lands in `$errors`,
-  same as every other item), and a new `Test-LanguagePackInstalled` helper
-  (checks `Get-InstalledLanguage` first, falls back to
-  `Get-WindowsCapability -Online -Name "Language.Basic~~~$Tag~*"` for
-  builds where that module is missing) is polled for up to 90s after
-  `Install-Language` returns before `Add-LanguageAndDisplay` reports
-  success — `Install-Language` itself is synchronous, but on some builds
-  the servicing stack finishes committing the capability a few seconds
-  after the cmdlet returns, so trusting the return value alone wasn't
-  enough. If verification never succeeds, it throws instead of returning
-  normally. Both install branches (`rbDispAdd`, `rbDispSetTh`) now also set
-  `$needsRestart = $true` on success — a newly-installed language pack
-  needs a restart to fully apply system-wide (spell check, handwriting,
-  etc.), the same reasoning already applied to Rename/System Locale. On
-  pre-Windows 11 builds with no `Install-Language` cmdlet at all,
-  `Add-LanguageAndDisplay` now throws immediately instead of silently
-  adding the tag to the preference list and calling that "success" — no
-  real pack is ever installed on those builds, so the UI must say so.
-- **`Install-Language`/`Get-WindowsCapability` (DISM under the hood) throw
-  `Cannot change thread mode after it is set` (`RPC_E_CHANGED_MODE`) if
-  called on the same thread as the "international settings" cmdlets
-  (`Get/Set-WinUserLanguageList`, `Get/Set-WinUILanguageOverride`) also
-  used in `Add-LanguageAndDisplay` — a real, documented conflict, not a
-  timing/flakiness issue. DISM wants an MTA apartment; the main thread
-  here is STA (required by ps2exe's `-STA` build flag and the WinForms
-  message loop, which is also why the international-settings cmdlets work
-  at all — they're STA-only). A .NET thread can only commit to one COM
-  apartment model for its life, so the first real DISM call after an
-  international-settings call on that same thread throws. Confirmed by
-  testing: `Add-LanguageAndDisplay` called non-elevated reproduced the
-  exact error until fixed; after the fix, the same non-elevated call
-  fails with a plain "Access is denied" instead (the real barrier
-  elevation exists to solve), confirming the thread-mode conflict itself
-  is gone. Fixed via `Invoke-InMTARunspace` — a small helper that runs a
-  scriptblock synchronously on a brand-new background thread with its
-  `ApartmentState` explicitly set to `MTA`, so the DISM-touching half of
-  `Add-LanguageAndDisplay` (the `Install-Language` call and the
-  `Test-LanguagePackInstalled` poll) runs on a thread that never touched
-  STA at all, while `Get/Set-WinUserLanguageList` and
-  `Get/Set-WinUILanguageOverride` stay on the main STA thread exactly as
-  before. Still fully synchronous from the caller's side (`.Invoke()`
-  blocks until done) — this is a thread-isolation fix, not a behavior
-  change. Since a freshly created Runspace has no visibility into the
-  calling scope's functions, `Test-LanguagePackInstalled` is re-declared
-  inside the new runspace via `-Preamble @("function Test-LanguagePackInstalled
-  { ${function:Test-LanguagePackInstalled} }")` rather than duplicating
-  its logic — `${function:Name}` yields a function's body as text,
-  addable as an earlier statement on the same `[powershell]` instance
-  (statements on one instance share that instance's session state).
-- **This does NOT need the same async "-OnComplete, wait for it" treatment
-  item 8 (winget) got.** Item 4 was already fully synchronous/blocking
-  inside the `btnOK` handler before the RPC_E_CHANGED_MODE fix — the fix
-  only changes *which thread* runs the DISM work, not whether the Apply
-  handler waits for it. So ticking items 4 and 8 together already
-  sequences correctly with no further engineering: item 4 runs to
-  completion (or throws, landing in `$errors`) before the Apply handler
-  even reaches item 8's deferred-close branch, and item 8's own
-  `-OnComplete` hook is what defers the restart prompt until *it*
-  finishes. The restart prompt only ever appears after both are done,
-  by construction — this was never a "can't check if it's done"
-  limitation, the actual blocker was the crash above.
+- **Item 4 (`เพิ่ม Thai เข้ารายการ` / `ตั้ง Thai เป็น Display`) runs
+  asynchronously via `Start-LanguagePackJob`, verifies the language pack
+  is actually confirmed installed, and reports real failures — it does
+  not silently "succeed" on a failed download anymore.** This replaced an
+  earlier synchronous `Add-LanguageAndDisplay` (now deleted entirely) in
+  two stages:
+  1. First, `Install-Language`'s swallowing `try { ... } catch {}` was
+     removed so a real failure (no internet, Windows Update servicing
+     busy, etc.) reached the caller instead of silently reporting
+     "success" with nothing actually installed, and a `Test-LanguagePackInstalled`
+     helper (checks `Get-InstalledLanguage` first, falls back to
+     `Get-WindowsCapability -Online -Name "Language.Basic~~~$Tag~*"` for
+     builds missing that module) was polled for up to 90s after
+     `Install-Language` returns, since some builds finish committing the
+     capability a few seconds after the cmdlet returns.
+  2. That synchronous version then hit a second, real, separate bug:
+     **`Install-Language`/`Get-WindowsCapability` (DISM under the hood)
+     throw `Cannot change thread mode after it is set` (`RPC_E_CHANGED_MODE`)
+     if called on the same thread as the "international settings" cmdlets
+     (`Get/Set-WinUserLanguageList`, `Get/Set-WinUILanguageOverride`)** —
+     a real, documented conflict, not a timing/flakiness issue. DISM wants
+     an MTA apartment; the main thread is STA (required by ps2exe's
+     `-STA` build flag, the WinForms message loop, and the
+     international-settings cmdlets themselves, which are STA-only). A
+     .NET thread can only commit to one COM apartment model for its life.
+     Confirmed by testing: calling the DISM-touching calls non-elevated
+     reproduced the exact error; moving them to a fresh thread with
+     `ApartmentState = MTA` made the same non-elevated call fail with a
+     plain "Access is denied" instead (the real barrier elevation exists
+     to solve), confirming the thread-mode conflict itself was gone.
+  3. **Then a third, real, production report: with the crash fixed, item
+     4 could for the first time actually reach a real multi-minute
+     language-pack download — and the whole dialog froze solid for that
+     entire duration with zero visible feedback**, since the synchronous
+     version blocked the UI thread's own message pump (no repaint, no
+     Timer ticks, nothing) for as long as `Install-Language` took. This
+     is what `Start-LanguagePackJob` actually fixes: `Install-Language` +
+     the verification poll now run on a background MTA Runspace via
+     `BeginInvoke` (not a blocking `Invoke`), with a `System.Windows.Forms.Timer`
+     on the main thread polling for completion — same architecture as
+     `Start-WingetJob` for item 8, and it's what makes a live status
+     label, a progress bar, mouse-wheel scrolling, and moving/minimizing
+     the window all keep working *while the pack downloads*, instead of
+     the dialog appearing hung. Confirmed by testing: a watch `Timer` on
+     the same form kept ticking throughout the job's run, proving the UI
+     thread's message loop never blocks. `Test-LanguagePackInstalled` is
+     re-declared inside the Runspace via
+     `$ps.AddScript("function Test-LanguagePackInstalled { ${function:Test-LanguagePackInstalled} }")`
+     as an earlier statement on the same `[powershell]` instance (a fresh
+     Runspace has no visibility into the caller's functions;
+     `${function:Name}` yields a function's body as text).
+  Adding the language to the preference list (`Get/Set-WinUserLanguageList`)
+  stays inline in the `btnOK` handler before starting the job — that part
+  is fast and STA-only, no reason to move it off the main thread. On
+  success, `$needsRestart` is set — a newly-installed language pack needs
+  a restart to fully apply system-wide (spell check, handwriting, etc.),
+  same reasoning as Rename/System Locale. `Start-LanguagePackJob`'s
+  progress bar fill is **deliberately simulated (not real %)** — there is
+  no percentage available from `Install-Language` itself, so it creeps
+  toward 90% over ~30-40s and holds until the job actually completes,
+  then jumps to 100.
+- **Ticking items 4 and 8 together now genuinely requires the sequencing
+  it looks like it needs, unlike before this rewrite.** Because item 4 is
+  now async too, `$btnOK`'s handler can't just fall through linearly from
+  item 4 to items 5-9 to item 8 the way it did when item 4 was
+  synchronous — the items after 4 (5/6/7/9, then item 8 if ticked) are
+  factored into a shared `$continueAfterItem4` scriptblock, called either
+  immediately (item 4 not ticked, or its instant `rbDispSetEn` branch) or
+  from `Start-LanguagePackJob`'s own `-OnComplete` (the two branches that
+  actually install something). `$applied`/`$errors`/`$needsRestart` are
+  threaded through as explicit parameters to `$continueAfterItem4` rather
+  than relying on closure capture timing, to avoid exactly the kind of
+  stale-snapshot bug that closures over mutable state are prone to.
 - If any *applied* item needs a restart (currently: Rename, System Locale —
   tracked via the shared `$needsRestart` flag inside the Apply handler),
   `Show-RestartPrompt` pops up afterward with an explicit choice: "ตกลง
@@ -905,6 +905,45 @@ helper rather than adding a new ad-hoc test script.
   and disabled together with the rest of item 7's controls via `$cb7`'s
   `CheckedChanged` handler, same as every other child control in this
   section.
+- **The shared Apply flow (`$btnOK`'s handler) always confirms before
+  doing anything, locks the whole dialog for its entire run (not just
+  while item 8's job is active), and shows live per-item status +
+  progress.** All three were added after real usage feedback:
+  - **A Yes/No `MessageBox` fires before any item runs**, regardless of
+    which items are ticked — a stray click must never start applying
+    changes (some hard to reverse) with no chance to back out. Answering
+    anything but Yes is a no-op; nothing is locked or touched.
+  - **`$script:ApplyBatchRunning` is set `true` right after that
+    confirmation, before item 1 even runs — not only when item 8 ends up
+    ticked.** Every item's group box (`$gb1`-`$gb7`, `$gb9`, `$gb10`),
+    `$cb8` itself, and `$btnElev`/`$btnCancel`/`$btnOK` are disabled at
+    that point and stay disabled until the whole run finishes, because
+    item 4 (like item 8) can now run for minutes in the background (see
+    item 4 above) — the dialog must stay fully locked for that whole
+    window, not just during item 8's own job. `Add_FormClosing`'s
+    `$script:ApplyBatchRunning` check (see item 8 below) is what actually
+    enforces "can't close at all" for this whole span.
+  - **A shared `$lblApplyStatus` label and `$progressBar`** (added above
+    the bottom button row) show which item is currently running,
+    refreshed via `[System.Windows.Forms.Application]::DoEvents()` right
+    after each status-text update so it's visible even between fast,
+    synchronous items. For item 4 specifically, `$progressBar` shows the
+    simulated 0-100 fill described above; for item 8, it switches to
+    `Marquee` style (real per-package progress isn't worth parsing out of
+    winget's text output) while `$gb8`'s own status label + output box
+    keep showing the real detail as before.
+  - **`$form.MinimizeBox = $true`** (every other dialog in this file
+    leaves it `$false`) — added specifically so the window can be gotten
+    out of the way during a multi-minute item 4/8 run instead of sitting
+    there locked and unusable on screen.
+  - **A `$form.Add_MouseWheel` handler manually adjusts `AutoScrollPosition`**
+    so scrolling the dialog's content keeps working even when the mouse
+    is over a disabled `GroupBox` — a disabled child control can swallow
+    the wheel event before the Form's own `AutoScroll` ever sees it.
+    Moving the window via its title bar and (per the point above)
+    minimizing it are unaffected by any of this either way, since both
+    are handled by the Form's own non-client chrome, entirely separate
+    from child-control `Enabled` state.
 - **Item 8 (`อัปเดตโปรแกรม` — winget) went through two designs before landing
   on the current one: standalone-only, then a hybrid opt-in checkbox
   alongside standalone buttons, and finally fully folded into the
@@ -926,14 +965,13 @@ helper rather than adding a new ad-hoc test script.
   user-scope package upgrades work fine unelevated; winget itself just
   skips whatever system-scope package it can't touch without admin, same
   "best effort" shape as every other item.
-  - **The entire rest of the dialog is locked while the ticked job runs,
-    and the window refuses to close at all — confirmed as wanted, not
-    just "disable while busy."** `$script:ApplyBatchRunning` is set `true`
-    right before the job starts; every other item's group box
-    (`$gb1`-`$gb7`, `$gb9`, `$gb10`), `$cb8` itself, and the bottom-row
-    `$btnElev`/`$btnCancel`/`$btnOK` are all passed to `Start-WingetJob`'s
-    `-ButtonsToDisable` (disabling a `GroupBox` disables every child
-    control inside it) so nothing else in the dialog is touchable.
+  - **The window refuses to close at all while the ticked job runs —
+    confirmed as wanted, not just "disable while busy."** The whole dialog
+    is already locked for the entire Apply run by this point (see "the
+    shared Apply flow" above, not something item 8 sets up itself); item
+    8 passes that same `$dialogLock` array (`$gb1`-`$gb7`, `$gb9`, `$gb10`,
+    `$cb8`, `$btnElev`/`$btnCancel`/`$btnOK`) to `Start-WingetJob`'s
+    `-ButtonsToDisable` so it gets re-enabled at the right moment.
     `$gb8` itself (item 8's own box, holding the status label + output
     box) is deliberately **not** in that list — the user explicitly wants
     to see live status/output while it runs, not have it grey out too.
@@ -1042,7 +1080,7 @@ helper rather than adding a new ad-hoc test script.
     state must never read as "เปิดใช้งาน"). After applying,
     `Set-WindowsUpdateEnabled` re-checks `Get-WindowsUpdateStatus` against
     what was requested and `throw`s if it doesn't match — same "confirm,
-    don't assume" principle as `Add-LanguageAndDisplay` above (see item
+    don't assume" principle as `Start-LanguagePackJob` above (see item
     4). A scheduled task that individually failed to toggle doesn't fail
     the whole operation on its own, since the policy keys alone already
     stop real update checks/installs and the UI access to trigger them.
@@ -2782,23 +2820,48 @@ development is unaffected either way.
   long-running background job added to this dialog needs the same
   job-handle-plus-`FormClosing`-cleanup treatment, not just item 8.
 - Don't wrap `Install-Language` back in a swallowing `try { ... } catch {}`
-  inside `Add-LanguageAndDisplay` — see item 4 under "Windows Config
+  inside `Start-LanguagePackJob` — see item 4 under "Windows Config
   dialog". A real failure (no internet, WU servicing busy) must reach the
   caller and land in `$errors`, not report "success" with no language pack
   actually installed. Don't remove the `Test-LanguagePackInstalled` polling
   check after `Install-Language` returns, either — the cmdlet can return
   before the servicing stack finishes committing the capability.
 - Don't set `$needsRestart` for item 4 (Display Language) before
-  `Add-LanguageAndDisplay` has actually returned successfully (i.e. the
-  pack is verified installed) — a restart must never be offered for a
-  language pack install that silently failed.
+  `Start-LanguagePackJob`'s `-OnComplete` has actually reported success
+  (i.e. the pack is verified installed) — a restart must never be
+  offered for a language pack install that silently failed.
 - Don't call `Install-Language`/`Get-WindowsCapability` on the same
   thread as `Get/Set-WinUserLanguageList`/`Get/Set-WinUILanguageOverride`
   — confirmed by testing to throw `RPC_E_CHANGED_MODE` ("Cannot change
   thread mode after it is set"), a real conflict between DISM (wants
   MTA) and the international-settings cmdlets (STA-only), not a
-  timing issue. Route DISM-touching calls through `Invoke-InMTARunspace`
-  instead, same as `Add-LanguageAndDisplay` already does.
+  timing issue. `Start-LanguagePackJob` already routes the DISM-touching
+  calls onto their own `ApartmentState = MTA` Runspace — don't move them
+  back onto the main thread.
+- Don't make `Start-LanguagePackJob` (item 4) block the calling thread
+  again — see item 4 under "Windows Config dialog". A real production
+  report showed the whole dialog freezing solid with zero feedback for
+  as long as the actual language-pack download took, once the
+  RPC_E_CHANGED_MODE crash above was fixed and item 4 could reach a real
+  multi-minute download for the first time. `Install-Language` must run
+  via `BeginInvoke` on a background Runspace with a `Timer` polling for
+  completion on the main thread (same shape as `Start-WingetJob`), not a
+  blocking `Invoke()`.
+- Don't lock the dialog only while item 8's job is running — see "the
+  shared Apply flow" under "Windows Config dialog". `$script:ApplyBatchRunning`
+  must be set `true` right after the confirmation prompt, before item 1
+  even runs, since item 4 can now also run for minutes in the background;
+  the whole dialog needs to stay locked for that entire span, not just
+  during item 8's own job.
+- Don't remove the Yes/No confirmation at the very top of `$btnOK`'s
+  handler — see "the shared Apply flow" under "Windows Config dialog".
+  It must fire before *any* item runs, regardless of which ones are
+  ticked, so a stray click never starts applying hard-to-reverse changes
+  with no chance to back out.
+- Don't set `$form.MinimizeBox = $false` on the Windows Config dialog —
+  see "the shared Apply flow" under "Windows Config dialog". Unlike
+  every other dialog in this file, this one needs to be minimizable
+  since item 4/8 can lock it for minutes at a time.
 - Don't skip the verification step in `Set-WindowsUpdateEnabled` (item 9,
   "Windows Update") — see "Windows Config dialog". Each of its three layers
   (AU policy registry, `wuauserv` service, scheduled tasks) is individually
