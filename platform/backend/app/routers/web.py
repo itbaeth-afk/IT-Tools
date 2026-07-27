@@ -119,7 +119,7 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
                  "color": "", "color2": "", "effect": "none", "size": "",
                  "bold": False, "underline": False, "italic": False,
                  "has_logo": False, "has_font": False, "logo_ver": "0",
-                 "font_format": ""}
+                 "font_ver": "0", "font_format": ""}
     base = {
         "request": request,
         "app_name": brand["name"],
@@ -991,13 +991,13 @@ _LOGO_MAX_BYTES = 500 * 1024  # 500KB -- a logo, not a hero image
 _LOGO_ALLOWED_MIME = {"image/png", "image/jpeg", "image/svg+xml", "image/webp"}
 
 
-def _bump_logo_version(db: Session) -> None:
-    """Increment the logo cache-buster so a just-changed logo shows at once
-    despite the long browser cache on /branding/logo (see KEY_BRAND_LOGO_VER).
-    Caller commits."""
-    cur = runtime_config.get_value(db, runtime_config.KEY_BRAND_LOGO_VER, "0")
+def _bump_brand_version(db: Session, key: str) -> None:
+    """Increment a branding asset's cache-buster so a just-changed logo/font
+    shows at once despite the long browser cache on /branding/* (see
+    KEY_BRAND_LOGO_VER / KEY_BRAND_FONT_VER). Caller commits."""
+    cur = runtime_config.get_value(db, key, "0")
     nxt = (int(cur) + 1) if cur.isdigit() else 1
-    runtime_config.set_value(db, runtime_config.KEY_BRAND_LOGO_VER, str(nxt))
+    runtime_config.set_value(db, key, str(nxt))
 
 
 @router.post("/system/logo")
@@ -1022,7 +1022,7 @@ async def system_logo_upload(request: Request, db: Session = Depends(get_db)):
         db.add(row)
     row.logo = data
     row.logo_mime = content_type
-    _bump_logo_version(db)
+    _bump_brand_version(db, runtime_config.KEY_BRAND_LOGO_VER)
     db.commit()
     return flash(_SYS_FLASH, "บันทึกโลโก้แล้ว", "success")
 
@@ -1034,7 +1034,7 @@ def system_logo_delete(request: Request, db: Session = Depends(get_db)):
     if row:
         row.logo = None
         row.logo_mime = None
-        _bump_logo_version(db)
+        _bump_brand_version(db, runtime_config.KEY_BRAND_LOGO_VER)
         db.commit()
     return flash(_SYS_FLASH, "ลบโลโก้แล้ว", "success")
 
@@ -1101,6 +1101,7 @@ async def system_font_upload(request: Request, db: Session = Depends(get_db)):
     row.font_file = data
     row.font_mime = mime or "font/ttf"
     row.font_name = getattr(upload, "filename", "") or "custom-font"
+    _bump_brand_version(db, runtime_config.KEY_BRAND_FONT_VER)
     db.commit()
     return flash(_SYS_FLASH, "อัปโหลดฟอนต์แล้ว — เลือก “ฟอนต์ที่อัปโหลด” ในช่องฟอนต์เพื่อใช้งาน", "success")
 
@@ -1113,6 +1114,7 @@ def system_font_delete(request: Request, db: Session = Depends(get_db)):
         row.font_file = None
         row.font_mime = None
         row.font_name = None
+        _bump_brand_version(db, runtime_config.KEY_BRAND_FONT_VER)
         db.commit()
     return flash(_SYS_FLASH, "ลบฟอนต์ที่อัปโหลดแล้ว", "success")
 
@@ -1123,7 +1125,14 @@ def branding_font(db: Session = Depends(get_db)):
     row = db.get(Branding, 1)
     if not row or not row.font_file:
         return Response(status_code=404)
-    return Response(content=row.font_file, media_type=row.font_mime or "font/ttf")
+    # Same reasoning as /branding/logo: cache hard, bust via the ?v= the
+    # @font-face url carries. Without this the font re-downloaded on every
+    # navigation and the app name visibly flickered (fallback font -> swap).
+    return Response(
+        content=row.font_file,
+        media_type=row.font_mime or "font/ttf",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
 
 
 # --- เจ้าหน้าที่ดูแลระบบ (Users) — operates inside the Settings page tab ---

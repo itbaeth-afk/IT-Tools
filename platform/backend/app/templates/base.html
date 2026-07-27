@@ -23,7 +23,7 @@
   <style>
     @font-face {
       font-family: 'BrandCustomFont';
-      src: url('/branding/font'){% if brand.font_format %} format('{{ brand.font_format }}'){% endif %};
+      src: url('/branding/font?v={{ brand.font_ver }}'){% if brand.font_format %} format('{{ brand.font_format }}'){% endif %};
       font-display: swap;
     }
   </style>

@@ -462,7 +462,7 @@ def _render_error(request: Request, code: int, detail: str | None = None):
              "color": "", "color2": "", "effect": "none", "size": "",
              "bold": False, "underline": False, "italic": False,
              "has_logo": False, "has_font": False, "logo_ver": "0",
-             "font_format": ""}
+             "font_ver": "0", "font_format": ""}
     return _error_templates.TemplateResponse(
         "error.html",
         {

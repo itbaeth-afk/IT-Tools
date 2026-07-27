@@ -58,11 +58,13 @@ KEY_BRAND_SIZE = "brand_size"          # px; "" = per-context default
 KEY_BRAND_BOLD = "brand_bold"          # 'true'/'false'
 KEY_BRAND_UNDERLINE = "brand_underline"
 KEY_BRAND_ITALIC = "brand_italic"
-# Bumped on every logo upload/delete. Appended as ?v= to the /branding/logo
-# <img> src so the browser can cache the image aggressively (no re-fetch =
-# no flicker when navigating between pages) yet still pick up a changed logo
-# immediately, since the URL itself changes.
+# Bumped on every logo/font upload/delete. Appended as ?v= to the
+# /branding/logo <img> src and the /branding/font @font-face url so the
+# browser can cache them aggressively (no re-fetch = no flicker when
+# navigating between pages) yet still pick up a change immediately, since the
+# URL itself changes.
 KEY_BRAND_LOGO_VER = "brand_logo_ver"
+KEY_BRAND_FONT_VER = "brand_font_ver"
 
 DEFAULT_BRAND_FONT = "'Sarabun', sans-serif"
 BRAND_EFFECTS = ("none", "gradient", "glow", "shadow", "outline")
@@ -156,7 +158,7 @@ def brand_bundle(db: Session) -> dict[str, Any]:
     keys = (KEY_APP_NAME, KEY_BRAND_FONT, KEY_BRAND_COLOR,
             KEY_BRAND_COLOR2, KEY_BRAND_EFFECT, KEY_BRAND_SIZE,
             KEY_BRAND_BOLD, KEY_BRAND_UNDERLINE, KEY_BRAND_ITALIC,
-            KEY_BRAND_LOGO_VER)
+            KEY_BRAND_LOGO_VER, KEY_BRAND_FONT_VER)
     rows = dict(db.query(Setting.key, Setting.value)
                 .filter(Setting.key.in_(keys)).all())
     effect = (rows.get(KEY_BRAND_EFFECT) or "none")
@@ -191,6 +193,7 @@ def brand_bundle(db: Session) -> dict[str, Any]:
         "has_logo": has_logo,
         "has_font": has_font,
         "logo_ver": (rows.get(KEY_BRAND_LOGO_VER) or "0"),
+        "font_ver": (rows.get(KEY_BRAND_FONT_VER) or "0"),
         "font_format": _FONT_FORMATS.get((b[2] if b else None) or "", ""),
     }
 
