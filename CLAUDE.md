@@ -619,68 +619,87 @@ the 4 category labels).
   `try/catch [System.Net.WebException]` and read `$_.Exception.Response`
   stream to extract the actual error body before re-throwing. Without this,
   callers only see "500 Internal Server Error" with no context.
-- **`Set-DOConfig` has NEVER been a real cmdlet — and the two real cmdlets
-  that replaced it each turned out to have their own dealbreaker, which is
-  why item 2 ended up as read-only status + a shortcut button instead.**
-  Confirmed by direct testing (`Get-Command Set-DOConfig` resolves to
-  nothing, elevated or not, on every machine checked): the
-  `DeliveryOptimization` module only ever exported `Get-DOConfig`,
-  `Get-DODownloadMode`, and `Set-DODownloadMode` — `Set-DOConfig` was a
-  typo/confusion with the (real) `Get-DOConfig`. This was the cause of a
-  real production bug (admin sets item 2 to "ปิด", applies, restarts, and
-  finds it back to the old value) — every use of item 2 was silently
-  falling straight to a registry-only fallback whose restart-reliability
-  was never conclusively confirmed one way or the other. Two fixes were
-  tried in turn, each shipped and then hit a real, confirmed problem in
-  the field:
-  1. **Call the real `Set-DODownloadMode -downloadMode <CdnOnly|Lan|Internet>`.**
-     This is genuinely the correct, documented cmdlet for the job — but
-     it runs `Invoke-CimMethod` under the hood, which **hung indefinitely
+- **`Set-DOConfig` has NEVER been a real cmdlet.** Confirmed by direct
+  testing (`Get-Command Set-DOConfig` resolves to nothing, elevated or
+  not, on every machine checked): the `DeliveryOptimization` module only
+  ever exported `Get-DOConfig`, `Get-DODownloadMode`, and
+  `Set-DODownloadMode` — `Set-DOConfig` was a typo/confusion with the
+  (real) `Get-DOConfig`. This was the cause of a real production bug
+  (admin sets item 2 to "ปิด", applies, restarts, and finds it back to the
+  old value) — every use of item 2 was silently falling straight to a
+  registry-only fallback whose restart-reliability was never conclusively
+  confirmed one way or the other. Fixed by calling the real
+  `Set-DODownloadMode -downloadMode <CdnOnly|Internet>` — but that surfaced
+  two further, real, confirmed problems in turn:
+  1. **It runs `Invoke-CimMethod` under the hood, which hung indefinitely
      — no error, no UI update, whole dialog frozen — when called directly
      on this dialog's STA UI thread**, confirmed with items 1+2 ticked (a
      background job running the identical CIM call from a plain console
      process completed in well under a second, ruling out "the WMI
      provider itself is slow" — same class of apartment conflict as item
      4's DISM/RPC_E_CHANGED_MODE below, just manifesting as a silent hang
-     instead of a thrown error). Moving it to a background MTA Runspace
-     with a 10s timeout (mirroring `Start-LanguagePackJob`) fixed the
-     hang, but surfaced problem 2:
+     instead of a thrown error). Fixed the same way as item 4: item 2 is
+     `Start-DOModeJob`, an async job on a background MTA Runspace via
+     `BeginInvoke`, with a `System.Windows.Forms.Timer` polling for
+     completion (simulated progress on the shared `$progressBar`/
+     `$lblApplyStatus`) and a hard 10s cutoff so a hang there can never
+     freeze the dialog again — it surfaces as a normal, reported timeout
+     instead. Because item 2 is no longer synchronous, item 4's own
+     dispatch and everything after it (items 5/6/7/9/8, the final close)
+     had to move into a `$continueAfterItem2` continuation — same "resume
+     the rest of the sequence from an async completion callback instead of
+     falling through linearly" shape `$continueAfterItem4` already uses
+     one level in for item 4.
   2. **`Set-DODownloadMode` writes to the same registry tree Group
      Policy/Intune uses for this setting.** The instant anything writes
      there, Windows Settings' "Allow downloads from other devices" page
      shows "Some of these settings are managed by your organization" and
-     **permanently greys out the real toggle** — confirmed in the field
-     immediately after the hang was fixed. This has nothing to do with
-     this dialog's own control-locking (`$dialogLock`/`$batchState` only
-     ever disable buttons *inside* the IT-Tools window itself) — it's a
-     genuine side effect of that specific cmdlet on the live OS setting,
-     and it doesn't matter who calls it or how.
-  A raw registry write to the *non-policy* key
-  (`HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings`
-  → `DownloadMode` — what the original pre-`Set-DOConfig`-fix fallback
-  already used) avoids both of the above, but whether it reliably
-  survives a restart was never conclusively pinned down either way — so
-  rather than ship a third guess, item 2 now has **no write path of its
-  own at all**: it shows the current mode (read via the already-working
-  `Get-DOMode`) as plain text, plus a button that runs `Start-Process
-  'ms-settings:delivery-optimization'` to open the real Windows Settings
-  page for the admin to flip themselves — the one path guaranteed correct
-  and guaranteed not to trigger the org-managed lock, since it's the exact
-  code path a manual toggle already uses. A "รีเฟรชสถานะ" button re-reads
-  `Get-DOMode` on demand, since the dialog has no way to know when the
-  admin finishes in the Settings window. Item 2 is no longer part of the
-  Apply batch at all (removed from the top elevation-warning banner too —
-  opening a `ms-settings:` URI needs no admin rights), and `Start-DOModeJob`
-  along with the whole `$continueAfterItem2` continuation layer this
-  required were both removed again once item 2 stopped needing an async
-  completion callback. Every other `Set-*`/`Get-*` in this dialog was
-  individually re-verified to be a real, existing cmdlet (`Rename-Computer`,
-  `Set-WinSystemLocale`, `Set-TimeZone`, `Set-LocalUser`,
-  `Get-WinUserLanguageList`/`Set-WinUserLanguageList`,
-  `Install-Language`/`Get-InstalledLanguage`, `Set-Service`,
-  `Get-ScheduledTask`/`Disable-ScheduledTask`/`Enable-ScheduledTask`) —
-  item 2 was the one spot silently calling a name that never existed, and
-  then the one item that turned out not to be safely automatable at all.
+     **permanently greys out the real toggle** — confirmed in the field,
+     and confirmed via `Get-DOConfig`'s `DownloadModeProvider` reporting
+     `AdminProvider` after the fact. This has nothing to do with this
+     dialog's own control-locking (`$dialogLock`/`$batchState` only ever
+     disable buttons *inside* the IT-Tools window itself) — it's a genuine
+     side effect of that specific cmdlet on the live OS setting, and it
+     doesn't matter who calls it or how. **There is no supported way to
+     clear an `AdminProvider`-set value back to "editable via the Settings
+     UI"** — the `DeliveryOptimization` module exposes no
+     clear/unset/reset method for this (confirmed via
+     `Get-CimClass MSFT_DeliveryOptimizationConfig`: only `SetDownloadMode`
+     and three rate-limit setters exist, nothing that removes a value),
+     and the state isn't a plain registry key either — it lives in
+     `dosvc`'s own state store
+     (`...\ServiceProfiles\NetworkService\...\DeliveryOptimization\State\*.dat`),
+     and even wiping those files (service stopped, all three `.dat` files
+     deleted, service restarted) did **not** clear `AdminProvider` in the
+     field, so the real backing store for that tag is still unknown.
+     **This was an explicit, informed user decision, not an oversight**:
+     a read-only-status-plus-"open the real Settings page" version was
+     shipped first specifically to avoid this lock, then explicitly
+     reverted back to writing via `Set-DODownloadMode` once the tradeoff
+     was understood — controlling item 2 the same way every other item in
+     this dialog works was judged worth more than keeping that one
+     Settings page's toggle clickable. Only two options are offered
+     (ปิด/เปิด → `CdnOnly`/`Internet`) rather than the original three —
+     "LAN เท่านั้น" was dropped at the user's request to keep this a simple
+     on/off choice.
+  Every other `Set-*`/`Get-*` in this dialog was individually re-verified
+  to be a real, existing cmdlet (`Rename-Computer`, `Set-WinSystemLocale`,
+  `Set-TimeZone`, `Set-LocalUser`, `Get-WinUserLanguageList`/
+  `Set-WinUserLanguageList`, `Install-Language`/`Get-InstalledLanguage`,
+  `Set-Service`, `Get-ScheduledTask`/`Disable-ScheduledTask`/
+  `Enable-ScheduledTask`) — item 2 was the one spot silently calling a
+  name that never existed. Separately, item 6's `Sync-NtpTime`
+  (`sc.exe`/`w32tm.exe`, external processes) and item 9's
+  `Get-ScheduledTask`/`Enable-ScheduledTask`/`Disable-ScheduledTask` (CIM-
+  based, same general technology as `Set-DODownloadMode`) were both
+  audited for the same STA-thread-hang risk: external process calls don't
+  need the calling thread to pump messages at all (categorically
+  different from in-process `Invoke-CimMethod`), and the `ScheduledTask`
+  cmdlets were directly reproduction-tested — a WinForms form calling them
+  from its own `Shown` event (i.e. from inside an active `ShowDialog()`
+  message pump, the same condition item 9 actually runs under) completed
+  in ~2-3s for both the read and the write path, no hang. Neither item
+  needed a fix.
 - **`Test-ValidComputerName` (item 1) mirrors Windows' own real computer-
   naming rules**, not just "A-Z 0-9 - and ≤15 chars": also rejects a name
   that's all-digits (Windows disallows this for NetBIOS compatibility)
@@ -2819,22 +2838,27 @@ development is unaffected either way.
   disabled or non-current account on a shared/multi-account machine.
 - Don't reintroduce a call to `Set-DOConfig` anywhere — it is not a real
   cmdlet and never has been (confirmed by direct testing).
-- Don't give item 2 a write path of its own again (neither
-  `Set-DODownloadMode` nor a raw registry `Set-ItemProperty`) — see the
-  `Set-DOConfig` bullet under "PowerShell quirks" for the full history.
-  `Set-DODownloadMode` hangs the whole dialog indefinitely when called on
-  `Show-SystemSettingsDialog`'s STA UI thread (same apartment-conflict
-  class as item 4's DISM/RPC_E_CHANGED_MODE), and even moved to a
-  background job, it permanently greys out the real Windows Settings
-  toggle as "managed by your organization" — confirmed in the field both
-  times, independently. A raw registry write avoids both of those but its
-  restart-reliability was never confirmed. Item 2 is read-only status + a
-  "เปิดหน้าตั้งค่า Delivery Optimization" button
-  (`Start-Process 'ms-settings:delivery-optimization'`) and a "รีเฟรชสถานะ"
-  button that re-reads `Get-DOMode` — not part of the Apply batch, no
-  elevation gate, no `Start-DOModeJob`/`$continueAfterItem2` continuation.
-  Don't add any of those back without a genuinely new way to set this
-  value that avoids both confirmed failure modes.
+- Don't call `Set-DODownloadMode` directly on `Show-SystemSettingsDialog`'s
+  own STA UI thread — see the `Set-DOConfig` bullet under "PowerShell
+  quirks" for the full history. It hangs indefinitely (same
+  apartment-conflict class as item 4's DISM/RPC_E_CHANGED_MODE) when
+  called synchronously there. Item 2 is `Start-DOModeJob`, an async MTA
+  Runspace job with a 10s hard timeout, same shape as
+  `Start-LanguagePackJob` — don't collapse it back into a synchronous call
+  on the main thread.
+- Don't try to "fix" item 2 locking the real Windows Settings Delivery
+  Optimization page as "managed by your organization" — this is a known,
+  accepted tradeoff (explicit user decision), not a bug. `Set-DODownloadMode`
+  writes via `AdminProvider`, which the `DeliveryOptimization` module has
+  no documented way to clear/unset, and it isn't a plain registry key
+  either (confirmed: wiping `dosvc`'s state `.dat` files and restarting the
+  service did not clear it in the field). A read-only-status version that
+  avoided this lock entirely was tried and deliberately reverted — don't
+  re-revert to it without the user asking again.
+- Only two Delivery Optimization options are offered on item 2 (ปิด/เปิด →
+  `CdnOnly`/`Internet`) — don't add "LAN เท่านั้น" back as a third radio;
+  it was dropped at the user's explicit request to keep this a simple
+  on/off choice.
 - Don't call any newer/optional-module cmdlet in the collector without
   first confirming with `Get-Command` that it's real, and without a
   fallback for when it isn't — same lesson as the `Set-DOConfig` bug.
