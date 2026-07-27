@@ -1610,43 +1610,134 @@ function Get-DOMode {
     }
 }
 
-function Set-DOMode {
-    param([int]$Mode)
-    # `Set-DOConfig` -- what this function called until now -- has NEVER
-    # existed as a real cmdlet (confirmed: `Get-Command Set-DOConfig`
-    # returns nothing on every tested machine, elevated or not). Every
-    # real-world use of item 2 was therefore silently falling straight to
-    # the registry-only fallback below, which does not reliably survive a
+function Start-DOModeJob {
+    # Async version of the old (removed) synchronous Set-DOMode.
+    # `Set-DOConfig` -- what item 2 called until now -- has NEVER existed
+    # as a real cmdlet (confirmed: `Get-Command Set-DOConfig` returns
+    # nothing on every tested machine, elevated or not). Every real-world
+    # use of item 2 was therefore silently falling straight to the
+    # registry-only fallback below, which does not reliably survive a
     # restart -- this is the exact "set to off, apply, restart, back to
     # on" bug reported in production. The real DeliveryOptimization module
     # cmdlet is `Set-DODownloadMode`, which takes a name
     # (CdnOnly/Lan/Internet), not our internal integer code.
-    $modeNames = @{ 0 = 'CdnOnly'; 1 = 'Lan'; 3 = 'Internet' }
-    $modeName = $modeNames[$Mode]
-    if ($modeName -and (Get-Command Set-DODownloadMode -ErrorAction SilentlyContinue)) {
-        Set-DODownloadMode -downloadMode $modeName -ErrorAction Stop
-    } else {
-        # Modes with no Set-DODownloadMode equivalent (2/99/100), or a
-        # machine old enough to lack the cmdlet entirely -- best-effort
-        # registry write, same as before.
-        $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings'
-        if (-not (Test-Path $path)) {
-            New-Item -Path $path -Force -ErrorAction Stop | Out-Null
+    #
+    # `Set-DODownloadMode` runs `Invoke-CimMethod` under the hood --
+    # confirmed in the field to hang indefinitely with no error and no UI
+    # update at all when called directly on this dialog's STA UI thread,
+    # freezing the whole Apply flow (a background job running the
+    # identical CIM call from a plain console process completes in well
+    # under a second, ruling out "the WMI provider itself is slow/broken"
+    # as the cause). Same class of apartment conflict as item 4's
+    # DISM/RPC_E_CHANGED_MODE -- the CIM client needs message-pump
+    # reentrancy this thread can't give it while blocked inside a
+    # synchronous call -- it just manifests as a silent hang here instead
+    # of a thrown error. Isolated on a fresh MTA Runspace and started via
+    # BeginInvoke (not a blocking Invoke), same architecture as
+    # Start-LanguagePackJob/Start-WingetJob, so a hang there can never
+    # freeze the dialog: the Timer below enforces its own 10s hard cutoff
+    # and reports a timeout as a normal error instead.
+    #
+    # -OnComplete receives one argument: @{ Success = [bool]; Error =
+    # [string] }.
+    param(
+        [int]$Mode,
+        [System.Windows.Forms.ProgressBar]$ProgressBar,
+        [System.Windows.Forms.Label]$StatusLabel,
+        [scriptblock]$OnComplete
+    )
+    $StatusLabel.Text = 'ข้อ 2) กำลังตั้งค่า Delivery Optimization...'
+    $ProgressBar.Style = 'Blocks'
+    $ProgressBar.Value = 2
+
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.ApartmentState = [System.Threading.ApartmentState]::MTA
+    $rs.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    # Get-DOMode must be re-declared inside this Runspace -- it has no
+    # visibility into functions defined in the caller's scope (same
+    # reasoning as Test-LanguagePackInstalled in Start-LanguagePackJob).
+    [void]$ps.AddScript("function Get-DOMode { ${function:Get-DOMode} }")
+    [void]$ps.AddScript({
+        param($Mode)
+        $result = @{ Success = $false; Error = $null }
+        try {
+            $modeNames = @{ 0 = 'CdnOnly'; 1 = 'Lan'; 3 = 'Internet' }
+            $modeName = $modeNames[$Mode]
+            if ($modeName -and (Get-Command Set-DODownloadMode -ErrorAction SilentlyContinue)) {
+                Set-DODownloadMode -downloadMode $modeName -ErrorAction Stop
+            } else {
+                # Modes with no Set-DODownloadMode equivalent (2/99/100), or
+                # a machine old enough to lack the cmdlet entirely --
+                # best-effort registry write, same as before.
+                $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings'
+                if (-not (Test-Path $path)) {
+                    New-Item -Path $path -Force -ErrorAction Stop | Out-Null
+                }
+                Set-ItemProperty -Path $path -Name 'DownloadMode' -Value $Mode -Type DWord -ErrorAction Stop
+            }
+        } catch {
+            $result.Error = $_.Exception.Message
+            return $result
         }
-        Set-ItemProperty -Path $path -Name 'DownloadMode' -Value $Mode -Type DWord -ErrorAction Stop
-    }
-    # Verify rather than trust either path above -- same "confirm, don't
-    # assume" principle as item 4 (language pack) / item 9 (Windows
-    # Update). Polled briefly (not a single instant check) since the DO
-    # service may take a moment to pick up a change; a value that never
-    # converges must be a reported error, not a silent false "success".
-    $deadline = [DateTime]::Now.AddSeconds(3)
-    while ((Get-DOMode) -ne $Mode -and [DateTime]::Now -lt $deadline) {
-        Start-Sleep -Milliseconds 500
-    }
-    if ((Get-DOMode) -ne $Mode) {
-        throw "ตั้งค่า Delivery Optimization ไม่สำเร็จ — ตรวจสอบหลังตั้งค่าแล้วค่ายังไม่ตรงกับที่ต้องการ"
-    }
+        # Verify rather than trust either path above -- same "confirm,
+        # don't assume" principle as item 4 (language pack) / item 9
+        # (Windows Update). Polled briefly (not a single instant check)
+        # since the DO service may take a moment to pick up a change.
+        $deadline = [DateTime]::Now.AddSeconds(3)
+        while ((Get-DOMode) -ne $Mode -and [DateTime]::Now -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+        }
+        $result.Success = ((Get-DOMode) -eq $Mode)
+        if (-not $result.Success -and -not $result.Error) {
+            $result.Error = 'ตรวจสอบหลังตั้งค่าแล้วค่ายังไม่ตรงกับที่ต้องการ'
+        }
+        return $result
+    })
+    [void]$ps.AddArgument($Mode)
+    $handle = $ps.BeginInvoke()
+
+    $jobHandle = [pscustomobject]@{ IsDone = $false }
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 300
+    $elapsedMs = 0
+    $timeoutMs = 10000
+    $tick = {
+        $elapsedMs += $timer.Interval
+        if (-not $handle.IsCompleted -and $elapsedMs -lt $timeoutMs) {
+            if ($ProgressBar.Value -lt 90) { $ProgressBar.Value += 8 }
+            return
+        }
+        $timer.Stop()
+        if ($handle.IsCompleted) {
+            $out = $null
+            try { $out = $ps.EndInvoke($handle) } catch {}
+            $res = if ($out -and $out.Count -gt 0) { $out[0] } else { @{ Success = $false; Error = 'ไม่ทราบสาเหตุ' } }
+        } else {
+            # Hit the 10s hard cutoff -- stop the pipeline rather than
+            # leaving it running unattended in the background, and report
+            # a timeout instead of hanging forever.
+            try { $ps.Stop() } catch {}
+            $res = @{ Success = $false; Error = 'หมดเวลารอ (10 วิ)' }
+        }
+        $ps.Dispose(); $rs.Close(); $timer.Dispose()
+        $jobHandle.IsDone = $true
+        $ProgressBar.Value = 100
+        $StatusLabel.Text = if ($res.Success) { 'ข้อ 2) ตั้งค่า Delivery Optimization สำเร็จ' } else { 'ข้อ 2) ตั้งค่า Delivery Optimization ล้มเหลว' }
+        & $OnComplete $res
+    }.GetNewClosure()
+    $timer.Add_Tick($tick)
+    $timer.Start()
+
+    $cleanup = {
+        try { $ps.Stop() } catch {}
+        try { $ps.Dispose() } catch {}
+        try { $rs.Close() } catch {}
+        try { $timer.Stop(); $timer.Dispose() } catch {}
+    }.GetNewClosure()
+    Add-Member -InputObject $jobHandle -MemberType NoteProperty -Name Cleanup -Value $cleanup
+    return $jobHandle
 }
 
 # --- System locale (Language for non-Unicode programs) ---------------------
@@ -2673,214 +2764,232 @@ function Show-SystemSettingsDialog {
                 } catch { $errors += "1) Rename ล้มเหลว: $($_.Exception.Message)" }
             }
         }
-        if ($cb2.Checked) {
-            $lblApplyStatus.Text = 'ข้อ 2) กำลังตั้งค่า Delivery Optimization...'; [System.Windows.Forms.Application]::DoEvents()
-            $m = if ($rbDO0.Checked) { 0 } elseif ($rbDO1.Checked) { 1 } elseif ($rbDO3.Checked) { 3 } else { -1 }
-            if ($m -ge 0) {
-                try { Set-DOMode -Mode $m; $applied += "2) DOMode → $m ($($script:DOModeLabels[$m]))" }
-                catch { $errors += "2) DO Mode ล้มเหลว: $($_.Exception.Message)" }
-            }
-        }
-        if ($cb3.Checked) {
-            $lblApplyStatus.Text = 'ข้อ 3) กำลังตั้งค่า System Locale...'; [System.Windows.Forms.Application]::DoEvents()
-            $tag = if ($rbLocTH.Checked) { 'th-TH' } else { 'en-US' }
-            try { Set-SystemLocaleName -Tag $tag; $applied += "3) System Locale → $tag"; $needsRestart = $true }
-            catch { $errors += "3) System Locale ล้มเหลว: $($_.Exception.Message)" }
-        }
-
-        # Items 5/6/7/9, then item 8 (if ticked), then close -- shared as
-        # one continuation because item 4 (below) may finish asynchronously
+        # Item 3, then items 5/6/7/9, then item 4's own dispatch, then item
+        # 8 (if ticked), then close -- all bundled into one continuation
+        # because item 2 (below) now runs asynchronously (Start-DOModeJob)
         # and needs to resume this same sequence from its own completion
-        # callback instead of falling through linearly.
-        $continueAfterItem4 = {
-            # $formRef/$lockRef are threaded through as explicit parameters,
-            # same reasoning as $applied/$errors/$needsRestart above: this
-            # scriptblock (and $onWingetComplete nested inside it) are built
-            # via .GetNewClosure() and the completion callbacks fire from a
-            # Timer tick deep inside Start-WingetJob/Start-LanguagePackJob,
-            # not from this function's own call stack. A $script:-qualified
-            # lookup from inside a .GetNewClosure() block resolves against
-            # that closure's own private scope, not the real script-level
-            # scope -- confirmed in the field as "The property 'Tag' cannot
-            # be found on this object" (PowerShell's error for a property
-            # set on $null) when closing the dialog from here, even after
-            # aliasing the form to a $script: variable. Passing $form/
-            # $dialogLock in as ordinary parameters sidesteps that entirely:
-            # parameter binding hands the closure the same object reference
-            # directly, with no scope lookup involved.
+        # callback instead of falling through linearly, same shape as
+        # $continueAfterItem4 one level further in.
+        $continueAfterItem2 = {
             param($applied, $errors, $needsRestart, $formRef, $lockRef)
 
-            if ($cb5.Checked) {
-                $lblApplyStatus.Text = 'ข้อ 5) กำลังตั้งค่า Hotkey...'; [System.Windows.Forms.Application]::DoEvents()
-                $code = if ($rbHk1.Checked) { '1' } elseif ($rbHk2.Checked) { '2' } elseif ($rbHk3.Checked) { '3' } elseif ($rbHk4.Checked) { '4' } else { '3' }
-                try { Set-InputHotkeyCode -Code $code; $applied += "5) Hotkey → $($script:HotkeyLabels[$code])" }
-                catch { $errors += "5) Hotkey ล้มเหลว: $($_.Exception.Message)" }
-            }
-            if ($cb6.Checked) {
-                $lblApplyStatus.Text = 'ข้อ 6) กำลังตั้งค่า Time Zone...'; [System.Windows.Forms.Application]::DoEvents()
-                $tzDisp = [string]$cbTZ.SelectedItem
-                $tzId = if ($tzDisp) { $script:_TZDisplayToId[$tzDisp] } else { $null }
-                if (-not $tzId) {
-                    $errors += '6) ยังไม่ได้เลือก Time Zone'
-                } else {
-                    try {
-                        Set-CurrentTimeZoneId -Id $tzId
-                        $applied += "6) Time Zone → $tzDisp"
-                        if ($cbSyncNtp.Checked) {
-                            $out = Sync-NtpTime
-                            $applied += "   • ซิงค์เวลา: $out"
-                        }
-                    } catch {
-                        $errors += "6) Time Zone ล้มเหลว: $($_.Exception.Message)"
-                    }
-                }
-            }
-            if ($cb7.Checked) {
-                $lblApplyStatus.Text = 'ข้อ 7) กำลังตั้งรหัสผ่าน...'; [System.Windows.Forms.Application]::DoEvents()
-                $selUser = [string]$cbUser7.SelectedItem
-                $uName = if ($selUser) { $selUser -replace ' \(ปิดใช้งาน\)$', '' } else { $null }
-                if (-not $uName) {
-                    $errors += '7) ยังไม่ได้เลือกบัญชี'
-                } elseif ([string]::IsNullOrEmpty($tbPw1.Text)) {
-                    $errors += '7) กรุณากรอกรหัสผ่านใหม่'
-                } elseif ($tbPw1.Text -ne $tbPw2.Text) {
-                    $errors += '7) รหัสผ่านทั้งสองช่องไม่ตรงกัน'
-                } else {
-                    try {
-                        $securePw7 = ConvertTo-SecureString $tbPw1.Text -AsPlainText -Force
-                        Set-LocalAccountPassword -UserName $uName -Password $securePw7 -ForceChangeAtLogon:$cbForceChange7.Checked
-                        $applied += "7) ตั้งรหัสผ่านใหม่ให้ $uName" + $(if ($cbForceChange7.Checked) { ' (บังคับเปลี่ยนตอน login ครั้งถัดไป)' } else { '' })
-                    } catch {
-                        $errors += "7) ตั้งรหัสผ่านล้มเหลว: $($_.Exception.Message)"
-                    }
-                }
-            }
-            if ($cb9.Checked) {
-                $lblApplyStatus.Text = 'ข้อ 9) กำลังตั้งค่า Windows Update...'; [System.Windows.Forms.Application]::DoEvents()
-                $wantOn = $rbWuOn.Checked
-                try {
-                    # Set-WindowsUpdateEnabled verifies the resulting state
-                    # itself (same "confirm, don't assume" pattern as
-                    # Start-LanguagePackJob) and throws if it doesn't
-                    # match, so reaching the $applied line means it's
-                    # confirmed, not just requested.
-                    Set-WindowsUpdateEnabled -Enabled $wantOn
-                    $applied += "9) Windows Update → $(if ($wantOn) { 'เปิดใช้งาน' } else { 'ปิดใช้งาน' }) (ยืนยันแล้ว)"
-                } catch {
-                    $errors += "9) Windows Update ล้มเหลว: $($_.Exception.Message)"
-                }
+            if ($cb3.Checked) {
+                $lblApplyStatus.Text = 'ข้อ 3) กำลังตั้งค่า System Locale...'; [System.Windows.Forms.Application]::DoEvents()
+                $tag = if ($rbLocTH.Checked) { 'th-TH' } else { 'en-US' }
+                try { Set-SystemLocaleName -Tag $tag; $applied += "3) System Locale → $tag"; $needsRestart = $true }
+                catch { $errors += "3) System Locale ล้มเหลว: $($_.Exception.Message)" }
             }
 
-            if ($cb8.Checked -and $wingetOk) {
-                # Items 1-7/9 are already fully applied by this point --
-                # defer closing the dialog (and showing the summary/
-                # restart prompt) until winget's own "อัปเดตทั้งหมด" run
-                # actually finishes (Start-WingetJob's -OnComplete hook),
-                # instead of restarting immediately while an update the
-                # user explicitly asked to wait for is still running.
-                $lblApplyStatus.Text = 'ข้อ 8) กำลังอัปเดตโปรแกรม (winget)...'
-                $progressBar.Style = 'Marquee'; $progressBar.MarqueeAnimationSpeed = 30
-                $deferredApplied = $applied
-                $deferredErrors = $errors
-                $deferredNeedsRestart = $needsRestart
-                $onWingetComplete = {
-                    param($exitCode)
-                    if ($exitCode -eq 0) {
-                        $deferredApplied += '8) อัปเดตโปรแกรมเสร็จสิ้น'
+            # Items 5/6/7/9, then item 8 (if ticked), then close -- shared as
+            # one continuation because item 4 (below) may finish asynchronously
+            # and needs to resume this same sequence from its own completion
+            # callback instead of falling through linearly.
+            $continueAfterItem4 = {
+                # $formRef/$lockRef are threaded through as explicit parameters,
+                # same reasoning as $applied/$errors/$needsRestart above: this
+                # scriptblock (and $onWingetComplete nested inside it) are built
+                # via .GetNewClosure() and the completion callbacks fire from a
+                # Timer tick deep inside Start-WingetJob/Start-LanguagePackJob,
+                # not from this function's own call stack. A $script:-qualified
+                # lookup from inside a .GetNewClosure() block resolves against
+                # that closure's own private scope, not the real script-level
+                # scope -- confirmed in the field as "The property 'Tag' cannot
+                # be found on this object" (PowerShell's error for a property
+                # set on $null) when closing the dialog from here, even after
+                # aliasing the form to a $script: variable. Passing $form/
+                # $dialogLock in as ordinary parameters sidesteps that entirely:
+                # parameter binding hands the closure the same object reference
+                # directly, with no scope lookup involved.
+                param($applied, $errors, $needsRestart, $formRef, $lockRef)
+
+                if ($cb5.Checked) {
+                    $lblApplyStatus.Text = 'ข้อ 5) กำลังตั้งค่า Hotkey...'; [System.Windows.Forms.Application]::DoEvents()
+                    $code = if ($rbHk1.Checked) { '1' } elseif ($rbHk2.Checked) { '2' } elseif ($rbHk3.Checked) { '3' } elseif ($rbHk4.Checked) { '4' } else { '3' }
+                    try { Set-InputHotkeyCode -Code $code; $applied += "5) Hotkey → $($script:HotkeyLabels[$code])" }
+                    catch { $errors += "5) Hotkey ล้มเหลว: $($_.Exception.Message)" }
+                }
+                if ($cb6.Checked) {
+                    $lblApplyStatus.Text = 'ข้อ 6) กำลังตั้งค่า Time Zone...'; [System.Windows.Forms.Application]::DoEvents()
+                    $tzDisp = [string]$cbTZ.SelectedItem
+                    $tzId = if ($tzDisp) { $script:_TZDisplayToId[$tzDisp] } else { $null }
+                    if (-not $tzId) {
+                        $errors += '6) ยังไม่ได้เลือก Time Zone'
                     } else {
-                        $deferredErrors += "8) อัปเดตโปรแกรมจบด้วย exit code $exitCode (ดูรายละเอียดในกล่องข้อความของข้อ 8)"
+                        try {
+                            Set-CurrentTimeZoneId -Id $tzId
+                            $applied += "6) Time Zone → $tzDisp"
+                            if ($cbSyncNtp.Checked) {
+                                $out = Sync-NtpTime
+                                $applied += "   • ซิงค์เวลา: $out"
+                            }
+                        } catch {
+                            $errors += "6) Time Zone ล้มเหลว: $($_.Exception.Message)"
+                        }
                     }
-                    $script:ApplyBatchRunning = $false
-                    $progressBar.Style = 'Blocks'; $progressBar.Value = 100
-                    $lblApplyStatus.Text = ''
+                }
+                if ($cb7.Checked) {
+                    $lblApplyStatus.Text = 'ข้อ 7) กำลังตั้งรหัสผ่าน...'; [System.Windows.Forms.Application]::DoEvents()
+                    $selUser = [string]$cbUser7.SelectedItem
+                    $uName = if ($selUser) { $selUser -replace ' \(ปิดใช้งาน\)$', '' } else { $null }
+                    if (-not $uName) {
+                        $errors += '7) ยังไม่ได้เลือกบัญชี'
+                    } elseif ([string]::IsNullOrEmpty($tbPw1.Text)) {
+                        $errors += '7) กรุณากรอกรหัสผ่านใหม่'
+                    } elseif ($tbPw1.Text -ne $tbPw2.Text) {
+                        $errors += '7) รหัสผ่านทั้งสองช่องไม่ตรงกัน'
+                    } else {
+                        try {
+                            $securePw7 = ConvertTo-SecureString $tbPw1.Text -AsPlainText -Force
+                            Set-LocalAccountPassword -UserName $uName -Password $securePw7 -ForceChangeAtLogon:$cbForceChange7.Checked
+                            $applied += "7) ตั้งรหัสผ่านใหม่ให้ $uName" + $(if ($cbForceChange7.Checked) { ' (บังคับเปลี่ยนตอน login ครั้งถัดไป)' } else { '' })
+                        } catch {
+                            $errors += "7) ตั้งรหัสผ่านล้มเหลว: $($_.Exception.Message)"
+                        }
+                    }
+                }
+                if ($cb9.Checked) {
+                    $lblApplyStatus.Text = 'ข้อ 9) กำลังตั้งค่า Windows Update...'; [System.Windows.Forms.Application]::DoEvents()
+                    $wantOn = $rbWuOn.Checked
                     try {
-                        $formRef.Tag = @{ Applied = $deferredApplied; Errors = $deferredErrors; NeedsRestart = $deferredNeedsRestart }
-                        $formRef.Close()
+                        # Set-WindowsUpdateEnabled verifies the resulting state
+                        # itself (same "confirm, don't assume" pattern as
+                        # Start-LanguagePackJob) and throws if it doesn't
+                        # match, so reaching the $applied line means it's
+                        # confirmed, not just requested.
+                        Set-WindowsUpdateEnabled -Enabled $wantOn
+                        $applied += "9) Windows Update → $(if ($wantOn) { 'เปิดใช้งาน' } else { 'ปิดใช้งาน' }) (ยืนยันแล้ว)"
                     } catch {
-                        [System.Windows.Forms.MessageBox]::Show(
-                            "ปิดหน้าต่างไม่สำเร็จ: $($_.Exception.Message)`nกรุณาปิดโปรแกรมด้วยตนเอง",
-                            'ผิดพลาด', 'OK', 'Error') | Out-Null
-                        foreach ($c in $lockRef) { $c.Enabled = $true }
+                        $errors += "9) Windows Update ล้มเหลว: $($_.Exception.Message)"
                     }
-                }.GetNewClosure()
-                $script:CurrentWingetJob = Start-WingetJob -ArgumentList @(
-                    'upgrade', '--all', '--include-unknown', '--silent',
-                    '--accept-package-agreements', '--accept-source-agreements'
-                ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable $lockRef `
-                  -OnComplete $onWingetComplete
-                return
-            }
+                }
 
-            if ($applied.Count -eq 0 -and $errors.Count -eq 0) {
-                [System.Windows.Forms.MessageBox]::Show('ยังไม่ได้เลือกข้อใดเลย', 'Nothing to do', 'OK', 'Information') | Out-Null
+                if ($cb8.Checked -and $wingetOk) {
+                    # Items 1-7/9 are already fully applied by this point --
+                    # defer closing the dialog (and showing the summary/
+                    # restart prompt) until winget's own "อัปเดตทั้งหมด" run
+                    # actually finishes (Start-WingetJob's -OnComplete hook),
+                    # instead of restarting immediately while an update the
+                    # user explicitly asked to wait for is still running.
+                    $lblApplyStatus.Text = 'ข้อ 8) กำลังอัปเดตโปรแกรม (winget)...'
+                    $progressBar.Style = 'Marquee'; $progressBar.MarqueeAnimationSpeed = 30
+                    $deferredApplied = $applied
+                    $deferredErrors = $errors
+                    $deferredNeedsRestart = $needsRestart
+                    $onWingetComplete = {
+                        param($exitCode)
+                        if ($exitCode -eq 0) {
+                            $deferredApplied += '8) อัปเดตโปรแกรมเสร็จสิ้น'
+                        } else {
+                            $deferredErrors += "8) อัปเดตโปรแกรมจบด้วย exit code $exitCode (ดูรายละเอียดในกล่องข้อความของข้อ 8)"
+                        }
+                        $script:ApplyBatchRunning = $false
+                        $progressBar.Style = 'Blocks'; $progressBar.Value = 100
+                        $lblApplyStatus.Text = ''
+                        try {
+                            $formRef.Tag = @{ Applied = $deferredApplied; Errors = $deferredErrors; NeedsRestart = $deferredNeedsRestart }
+                            $formRef.Close()
+                        } catch {
+                            [System.Windows.Forms.MessageBox]::Show(
+                                "ปิดหน้าต่างไม่สำเร็จ: $($_.Exception.Message)`nกรุณาปิดโปรแกรมด้วยตนเอง",
+                                'ผิดพลาด', 'OK', 'Error') | Out-Null
+                            foreach ($c in $lockRef) { $c.Enabled = $true }
+                        }
+                    }.GetNewClosure()
+                    $script:CurrentWingetJob = Start-WingetJob -ArgumentList @(
+                        'upgrade', '--all', '--include-unknown', '--silent',
+                        '--accept-package-agreements', '--accept-source-agreements'
+                    ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable $lockRef `
+                      -OnComplete $onWingetComplete
+                    return
+                }
+
+                if ($applied.Count -eq 0 -and $errors.Count -eq 0) {
+                    [System.Windows.Forms.MessageBox]::Show('ยังไม่ได้เลือกข้อใดเลย', 'Nothing to do', 'OK', 'Information') | Out-Null
+                    $script:ApplyBatchRunning = $false
+                    foreach ($c in $lockRef) { $c.Enabled = $true }
+                    $lblApplyStatus.Text = ''
+                    return
+                }
+
                 $script:ApplyBatchRunning = $false
-                foreach ($c in $lockRef) { $c.Enabled = $true }
-                $lblApplyStatus.Text = ''
+                try {
+                    $formRef.Tag = @{ Applied = $applied; Errors = $errors; NeedsRestart = $needsRestart }
+                    $formRef.Close()
+                } catch {
+                    # Safety net: if this still somehow fails, surface it as a
+                    # normal error dialog and unlock the controls instead of
+                    # letting an unhandled exception freeze the whole app --
+                    # matches the "always report, never silently hang"
+                    # principle used everywhere else in this dialog.
+                    [System.Windows.Forms.MessageBox]::Show(
+                        "ปิดหน้าต่างไม่สำเร็จ: $($_.Exception.Message)`nกรุณาปิดโปรแกรมด้วยตนเอง",
+                        'ผิดพลาด', 'OK', 'Error') | Out-Null
+                    foreach ($c in $lockRef) { $c.Enabled = $true }
+                }
+            }.GetNewClosure()
+
+            if ($cb4.Checked) {
+                if ($rbDispSetEn.Checked) {
+                    # No install needed for this branch -- instant, stays
+                    # synchronous, no job/progress bar involved.
+                    $lblApplyStatus.Text = 'ข้อ 4) กำลังตั้งค่า Display Language...'; [System.Windows.Forms.Application]::DoEvents()
+                    try {
+                        Set-WinUILanguageOverride -Language 'en-US'
+                        $applied += '4) ตั้ง English เป็น Display'
+                    } catch { $errors += "4) Display Language ล้มเหลว: $($_.Exception.Message)" }
+                    & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef
+                    return
+                }
+                # rbDispAdd or rbDispSetTh -- both need Start-LanguagePackJob.
+                $tag = 'th-TH'
+                $setDisplay = $rbDispSetTh.Checked
+                $lblApplyStatus.Text = 'ข้อ 4) กำลังเพิ่ม Thai เข้ารายการภาษา...'; [System.Windows.Forms.Application]::DoEvents()
+                try {
+                    # Adding to the preference list is fast and STA-only --
+                    # stays inline here rather than inside the async job.
+                    $list = Get-WinUserLanguageList
+                    if (-not ($list | Where-Object { $_.LanguageTag -eq $tag })) {
+                        $list.Add($tag)
+                        Set-WinUserLanguageList $list -Force
+                    }
+                } catch {
+                    $errors += "4) เพิ่มรายการภาษาล้มเหลว: $($_.Exception.Message)"
+                    & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef
+                    return
+                }
+                $onLangComplete = {
+                    param($res)
+                    if ($res.Success) {
+                        if ($setDisplay) { Set-WinUILanguageOverride -Language $tag }
+                        $applied += if ($setDisplay) { '4) ตั้ง Thai เป็น Display (ยืนยันแล้ว)' } else { '4) เพิ่ม Thai เข้ารายการ (ยืนยันแล้ว)' }
+                        $needsRestart = $true
+                    } else {
+                        $errors += "4) Display Language ล้มเหลว: $($res.Error)"
+                    }
+                    & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef
+                }.GetNewClosure()
+                $script:CurrentLangJob = Start-LanguagePackJob -Tag $tag -ProgressBar $progressBar -StatusLabel $lblApplyStatus -OnComplete $onLangComplete
                 return
             }
 
-            $script:ApplyBatchRunning = $false
-            try {
-                $formRef.Tag = @{ Applied = $applied; Errors = $errors; NeedsRestart = $needsRestart }
-                $formRef.Close()
-            } catch {
-                # Safety net: if this still somehow fails, surface it as a
-                # normal error dialog and unlock the controls instead of
-                # letting an unhandled exception freeze the whole app --
-                # matches the "always report, never silently hang"
-                # principle used everywhere else in this dialog.
-                [System.Windows.Forms.MessageBox]::Show(
-                    "ปิดหน้าต่างไม่สำเร็จ: $($_.Exception.Message)`nกรุณาปิดโปรแกรมด้วยตนเอง",
-                    'ผิดพลาด', 'OK', 'Error') | Out-Null
-                foreach ($c in $lockRef) { $c.Enabled = $true }
-            }
+            & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef
         }.GetNewClosure()
 
-        if ($cb4.Checked) {
-            if ($rbDispSetEn.Checked) {
-                # No install needed for this branch -- instant, stays
-                # synchronous, no job/progress bar involved.
-                $lblApplyStatus.Text = 'ข้อ 4) กำลังตั้งค่า Display Language...'; [System.Windows.Forms.Application]::DoEvents()
-                try {
-                    Set-WinUILanguageOverride -Language 'en-US'
-                    $applied += '4) ตั้ง English เป็น Display'
-                } catch { $errors += "4) Display Language ล้มเหลว: $($_.Exception.Message)" }
-                & $continueAfterItem4 $applied $errors $needsRestart $form $dialogLock
+        if ($cb2.Checked) {
+            $m = if ($rbDO0.Checked) { 0 } elseif ($rbDO1.Checked) { 1 } elseif ($rbDO3.Checked) { 3 } else { -1 }
+            if ($m -ge 0) {
+                $onDOComplete = {
+                    param($res)
+                    if ($res.Success) { $applied += "2) DOMode → $m ($($script:DOModeLabels[$m]))" }
+                    else { $errors += "2) DO Mode ล้มเหลว: $($res.Error)" }
+                    & $continueAfterItem2 $applied $errors $needsRestart $form $dialogLock
+                }.GetNewClosure()
+                $script:CurrentDOJob = Start-DOModeJob -Mode $m -ProgressBar $progressBar -StatusLabel $lblApplyStatus -OnComplete $onDOComplete
                 return
             }
-            # rbDispAdd or rbDispSetTh -- both need Start-LanguagePackJob.
-            $tag = 'th-TH'
-            $setDisplay = $rbDispSetTh.Checked
-            $lblApplyStatus.Text = 'ข้อ 4) กำลังเพิ่ม Thai เข้ารายการภาษา...'; [System.Windows.Forms.Application]::DoEvents()
-            try {
-                # Adding to the preference list is fast and STA-only --
-                # stays inline here rather than inside the async job.
-                $list = Get-WinUserLanguageList
-                if (-not ($list | Where-Object { $_.LanguageTag -eq $tag })) {
-                    $list.Add($tag)
-                    Set-WinUserLanguageList $list -Force
-                }
-            } catch {
-                $errors += "4) เพิ่มรายการภาษาล้มเหลว: $($_.Exception.Message)"
-                & $continueAfterItem4 $applied $errors $needsRestart $form $dialogLock
-                return
-            }
-            $onLangComplete = {
-                param($res)
-                if ($res.Success) {
-                    if ($setDisplay) { Set-WinUILanguageOverride -Language $tag }
-                    $applied += if ($setDisplay) { '4) ตั้ง Thai เป็น Display (ยืนยันแล้ว)' } else { '4) เพิ่ม Thai เข้ารายการ (ยืนยันแล้ว)' }
-                    $needsRestart = $true
-                } else {
-                    $errors += "4) Display Language ล้มเหลว: $($res.Error)"
-                }
-                & $continueAfterItem4 $applied $errors $needsRestart $form $dialogLock
-            }.GetNewClosure()
-            $script:CurrentLangJob = Start-LanguagePackJob -Tag $tag -ProgressBar $progressBar -StatusLabel $lblApplyStatus -OnComplete $onLangComplete
-            return
         }
 
-        & $continueAfterItem4 $applied $errors $needsRestart $form $dialogLock
+        & $continueAfterItem2 $applied $errors $needsRestart $form $dialogLock
     })
 
     # Cancel, ตกลง (Apply), and the window's own X all call $form.Close()

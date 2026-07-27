@@ -619,8 +619,8 @@ the 4 category labels).
   `try/catch [System.Net.WebException]` and read `$_.Exception.Response`
   stream to extract the actual error body before re-throwing. Without this,
   callers only see "500 Internal Server Error" with no context.
-- **`Set-DOConfig` — what `Set-DOMode` called until now — has NEVER been a
-  real cmdlet.** Confirmed by direct testing (`Get-Command Set-DOConfig`
+- **`Set-DOConfig` — what item 2's Apply logic called until now — has
+  NEVER been a real cmdlet.** Confirmed by direct testing (`Get-Command Set-DOConfig`
   resolves to nothing, elevated or not, on every machine checked): the
   `DeliveryOptimization` module only ever exported `Get-DOConfig`,
   `Get-DODownloadMode`, and `Set-DODownloadMode` — `Set-DOConfig` was a
@@ -631,13 +631,13 @@ the 4 category labels).
   silently falling straight to the registry-only fallback
   (`HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings`
   → `DownloadMode`), which does not reliably survive a restart on its own.
-  `Set-DOMode` now calls the real `Set-DODownloadMode -downloadMode
-  <CdnOnly|Lan|Internet>` (a name parameter, not our internal int code —
-  mapped via a small lookup) as the primary path, keeping the registry
-  write only as a last-resort fallback for modes with no
+  What's now `Start-DOModeJob` calls the real `Set-DODownloadMode
+  -downloadMode <CdnOnly|Lan|Internet>` (a name parameter, not our internal
+  int code — mapped via a small lookup) as the primary path, keeping the
+  registry write only as a last-resort fallback for modes with no
   `Set-DODownloadMode` equivalent (2/99/100) or a machine old enough to
-  lack the cmdlet entirely. Also now verifies the result (polls
-  `Get-DOMode` for up to 3s) and throws if it doesn't converge — same
+  lack the cmdlet entirely. Also verifies the result (polls `Get-DOMode`
+  for up to 3s) and reports an error if it doesn't converge — same
   "confirm, don't assume" principle as items 4/9 below, so a write that
   doesn't actually stick is a reported error, not a silent false
   "success". Every other `Set-*`/`Get-*` in this dialog was individually
@@ -647,6 +647,37 @@ the 4 category labels).
   `Install-Language`/`Get-InstalledLanguage`, `Set-Service`,
   `Get-ScheduledTask`/`Disable-ScheduledTask`/`Enable-ScheduledTask`) —
   item 2 was the one spot silently calling a name that never existed.
+  **A second, separate real bug turned up right after this fix shipped:**
+  `Set-DODownloadMode` (`Invoke-CimMethod` under the hood) hung
+  indefinitely — no error, no UI update, whole dialog frozen — when called
+  directly on the dialog's STA UI thread, confirmed in the field with
+  items 1+2 ticked. A background job running the identical CIM call from
+  a plain console process completed in well under a second, ruling out
+  "the WMI provider itself is slow" — this is the same class of apartment
+  conflict as item 4's DISM/RPC_E_CHANGED_MODE (see "Windows Config
+  dialog" below), just manifesting as a silent hang instead of a thrown
+  error. Item 2 is now `Start-DOModeJob`, an async job with the exact same
+  shape as `Start-LanguagePackJob`: the mode-set + verify-poll run on a
+  fresh MTA Runspace via `BeginInvoke`, with a `System.Windows.Forms.Timer`
+  polling for completion (and a simulated progress fill on the dialog's
+  shared `$progressBar`/`$lblApplyStatus`) so a hang there can never
+  freeze the dialog again — a hard 10s cutoff in the Timer tick stops the
+  pipeline and reports a timeout as a normal error instead of waiting
+  forever. Because item 2 is no longer synchronous, item 3 (previously
+  right after it) and everything downstream had to move into a new
+  `$continueAfterItem2` continuation — same "resume the rest of the
+  sequence from an async completion callback instead of falling through
+  linearly" shape `$continueAfterItem4` already uses for item 4, just one
+  level further out (`$continueAfterItem2` wraps item 3, `$continueAfterItem4`,
+  and item 4's own dispatch; `$continueAfterItem4` still wraps items
+  5/6/7/9/8 and the final close). Considered and rejected: automating the
+  real Windows Settings "Delivery Optimization" page via UI automation
+  instead of calling the cmdlet at all — rejected as far more fragile
+  (element layout differs across Windows 10/11 builds and locales) and it
+  would require bringing a separate window to the foreground mid-batch,
+  contradicting this dialog's "one locked, silent Apply batch" design; the
+  async-job fix keeps using the real cmdlet and just gets it off the UI
+  thread instead.
 - **`Test-ValidComputerName` (item 1) mirrors Windows' own real computer-
   naming rules**, not just "A-Z 0-9 - and ≤15 chars": also rejects a name
   that's all-digits (Windows disallows this for NetBIOS compatibility)
@@ -2789,8 +2820,18 @@ development is unaffected either way.
   actual cause of item 2 silently reverting after a restart in
   production. Use the real `Set-DODownloadMode -downloadMode
   <CdnOnly|Lan|Internet>` instead, and don't remove the verify-after-set
-  poll in `Set-DOMode` either — a write that doesn't converge must throw,
-  not report a silent false "success".
+  poll either — a write that doesn't converge must be reported, not a
+  silent false "success".
+- Don't call `Set-DODownloadMode` (or anything else that shells out to
+  `Invoke-CimMethod`) directly on `Show-SystemSettingsDialog`'s own STA UI
+  thread — see the `Set-DOConfig` bullet under "PowerShell quirks". This
+  hung indefinitely in the field (no error, no UI update, whole dialog
+  frozen) even though the identical CIM call completes in under a second
+  from a plain background job — same apartment-conflict class as item 4's
+  DISM/RPC_E_CHANGED_MODE. Item 2 is `Start-DOModeJob`, an async MTA
+  Runspace job with a 10s hard timeout, same shape as
+  `Start-LanguagePackJob` — don't collapse it back into a synchronous
+  call on the main thread.
 - Don't call any newer/optional-module cmdlet in the collector without
   first confirming with `Get-Command` that it's real, and without a
   fallback for when it isn't — same lesson as the `Set-DOConfig` bug.
