@@ -880,6 +880,27 @@ helper rather than adding a new ad-hoc test script.
   threaded through as explicit parameters to `$continueAfterItem4` rather
   than relying on closure capture timing, to avoid exactly the kind of
   stale-snapshot bug that closures over mutable state are prone to.
+- **`$script:WCDialogForm` is a script-scoped alias for the dialog's own
+  `$form`, used (instead of `$form` directly) inside `$continueAfterItem4`
+  and its chained completion callbacks (`$onWingetComplete`).** Hit in the
+  field with items 1+2 ticked (no item 4/8 involved, so no async job at
+  all): "The property 'Tag' cannot be found on this object" — PowerShell's
+  error for setting a property on `$null` — right at `$form.Tag = ...`
+  inside `$continueAfterItem4`, freezing the whole app into an unhandled-
+  exception dialog. Never reproduced in isolation despite several attempts
+  to mirror the exact nesting (multiple stacked `.GetNewClosure()` calls,
+  many free variables including `$script:`-qualified ones, `param()`
+  blocks shadowing outer variable names) — so the exact trigger is
+  unconfirmed, but relying on `ScriptBlock.GetNewClosure()` to correctly
+  snapshot a lexically-captured `$form` through several layers of nested
+  scriptblocks is exactly the kind of thing that's fragile in ways hard to
+  pin down. `$script:` scope is a direct, unambiguous lookup at access
+  time regardless of nesting depth, so this removes the dependency
+  entirely rather than leaving it as an unconfirmed guess. The finalization
+  block also gained a `try/catch` safety net around the `.Tag`/`.Close()`
+  calls — if this (or anything like it) still somehow fails, it now shows
+  a normal error `MessageBox` and re-enables `$dialogLock` instead of
+  freezing into a native unhandled-exception dialog with no way out.
 - If any *applied* item needs a restart (currently: Rename, System Locale —
   tracked via the shared `$needsRestart` flag inside the Apply handler),
   `Show-RestartPrompt` pops up afterward with an explicit choice: "ตกลง
@@ -2862,6 +2883,14 @@ development is unaffected either way.
   see "the shared Apply flow" under "Windows Config dialog". Unlike
   every other dialog in this file, this one needs to be minimizable
   since item 4/8 can lock it for minutes at a time.
+- Don't reference `$form` directly from inside `$continueAfterItem4` or
+  its chained completion callbacks in `Show-SystemSettingsDialog` — use
+  `$script:WCDialogForm` instead. See "the shared Apply flow" under
+  "Windows Config dialog" for the field-reported "property 'Tag' cannot
+  be found on this object" crash this avoids. Don't remove the
+  `try/catch` safety net around the finalization `.Tag`/`.Close()` calls
+  either — a failure there must show an error and unlock the dialog, not
+  freeze the whole app into an unhandled-exception dialog.
 - Don't skip the verification step in `Set-WindowsUpdateEnabled` (item 9,
   "Windows Update") — see "Windows Config dialog". Each of its three layers
   (AU policy registry, `wuauserv` service, scheduled tasks) is individually
