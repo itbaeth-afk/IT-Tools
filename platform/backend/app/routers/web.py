@@ -118,7 +118,8 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
         brand = {"name": settings.app_name, "font": runtime_config.DEFAULT_BRAND_FONT,
                  "color": "", "color2": "", "effect": "none", "size": "",
                  "bold": False, "underline": False, "italic": False,
-                 "has_logo": False, "has_font": False, "font_format": ""}
+                 "has_logo": False, "has_font": False, "logo_ver": "0",
+                 "font_format": ""}
     base = {
         "request": request,
         "app_name": brand["name"],
@@ -990,6 +991,15 @@ _LOGO_MAX_BYTES = 500 * 1024  # 500KB -- a logo, not a hero image
 _LOGO_ALLOWED_MIME = {"image/png", "image/jpeg", "image/svg+xml", "image/webp"}
 
 
+def _bump_logo_version(db: Session) -> None:
+    """Increment the logo cache-buster so a just-changed logo shows at once
+    despite the long browser cache on /branding/logo (see KEY_BRAND_LOGO_VER).
+    Caller commits."""
+    cur = runtime_config.get_value(db, runtime_config.KEY_BRAND_LOGO_VER, "0")
+    nxt = (int(cur) + 1) if cur.isdigit() else 1
+    runtime_config.set_value(db, runtime_config.KEY_BRAND_LOGO_VER, str(nxt))
+
+
 @router.post("/system/logo")
 async def system_logo_upload(request: Request, db: Session = Depends(get_db)):
     """Upload the branding logo (shown on login, QR login, and above the app
@@ -1012,6 +1022,7 @@ async def system_logo_upload(request: Request, db: Session = Depends(get_db)):
         db.add(row)
     row.logo = data
     row.logo_mime = content_type
+    _bump_logo_version(db)
     db.commit()
     return flash(_SYS_FLASH, "บันทึกโลโก้แล้ว", "success")
 
@@ -1023,6 +1034,7 @@ def system_logo_delete(request: Request, db: Session = Depends(get_db)):
     if row:
         row.logo = None
         row.logo_mime = None
+        _bump_logo_version(db)
         db.commit()
     return flash(_SYS_FLASH, "ลบโลโก้แล้ว", "success")
 
@@ -1035,7 +1047,15 @@ def branding_logo(db: Session = Depends(get_db)):
     row = db.get(Branding, 1)
     if not row or not row.logo:
         return Response(status_code=404)
-    return Response(content=row.logo, media_type=row.logo_mime or "image/png")
+    # Cache aggressively: the <img> src carries a ?v= version that changes on
+    # every upload/delete (see KEY_BRAND_LOGO_VER), so a stale cached logo can
+    # never outlive a change. Without this the browser re-fetched on every
+    # full-page navigation, making the logo visibly flicker/reload.
+    return Response(
+        content=row.logo,
+        media_type=row.logo_mime or "image/png",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
 
 
 _FONT_MAX_BYTES = 2 * 1024 * 1024  # 2MB -- covers a TTF; woff2 is far smaller

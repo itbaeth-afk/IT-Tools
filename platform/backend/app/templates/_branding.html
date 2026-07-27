@@ -10,7 +10,7 @@
    renders nothing here and the surrounding layout stays exactly as before
    (no empty box, no shift). `extra_class` tunes the size per location. #}
 {% macro brand_logo(extra_class='', max_h='40px') -%}
-{% if brand.has_logo %}<img src="/branding/logo" alt="โลโก้" class="brand-logo {{ extra_class }}" style="max-height:{{ max_h }};max-width:100%;width:auto;height:auto;object-fit:contain;">{% endif %}
+{% if brand.has_logo %}<img src="/branding/logo?v={{ brand.logo_ver }}" alt="โลโก้" class="brand-logo {{ extra_class }}" style="max-height:{{ max_h }};max-width:100%;width:auto;height:auto;object-fit:contain;">{% endif %}
 {%- endmacro %}
 
 {# The app name, styled by the admin's font / colour / effect choices.

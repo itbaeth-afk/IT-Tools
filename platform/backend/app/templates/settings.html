@@ -917,7 +917,7 @@
         <p class="text-muted small">แสดงในหน้าเข้าสู่ระบบ หน้าสแกน QR และเหนือชื่อระบบในแถบด้านซ้าย — ถ้าไม่อัปโหลด ระบบจะแสดงเหมือนเดิมทุกอย่าง (ไม่มีการขยับ) ใส่แล้วจึงจะเห็นโลโก้</p>
         {% if system.has_logo %}
         <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
-          <img src="/branding/logo" alt="โลโก้ปัจจุบัน" style="max-height:64px;max-width:220px;" class="border rounded p-1 bg-white">
+          <img src="/branding/logo?v={{ brand.logo_ver }}" alt="โลโก้ปัจจุบัน" style="max-height:64px;max-width:220px;" class="border rounded p-1 bg-white">
           <form method="post" action="/system/logo/delete">
             <button class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i> ลบโลโก้</button>
           </form>
