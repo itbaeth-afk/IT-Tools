@@ -619,65 +619,68 @@ the 4 category labels).
   `try/catch [System.Net.WebException]` and read `$_.Exception.Response`
   stream to extract the actual error body before re-throwing. Without this,
   callers only see "500 Internal Server Error" with no context.
-- **`Set-DOConfig` — what item 2's Apply logic called until now — has
-  NEVER been a real cmdlet.** Confirmed by direct testing (`Get-Command Set-DOConfig`
-  resolves to nothing, elevated or not, on every machine checked): the
+- **`Set-DOConfig` has NEVER been a real cmdlet — and the two real cmdlets
+  that replaced it each turned out to have their own dealbreaker, which is
+  why item 2 ended up as read-only status + a shortcut button instead.**
+  Confirmed by direct testing (`Get-Command Set-DOConfig` resolves to
+  nothing, elevated or not, on every machine checked): the
   `DeliveryOptimization` module only ever exported `Get-DOConfig`,
   `Get-DODownloadMode`, and `Set-DODownloadMode` — `Set-DOConfig` was a
-  typo/confusion with the (real) `Get-DOConfig`, not a real-but-flaky
-  cmdlet. This is the actual cause of a real production bug: an admin
-  sets item 2 to "ปิด", applies, restarts, and finds it back to the old
-  value. Since `Set-DOConfig` always threw, every use of item 2 was
-  silently falling straight to the registry-only fallback
+  typo/confusion with the (real) `Get-DOConfig`. This was the cause of a
+  real production bug (admin sets item 2 to "ปิด", applies, restarts, and
+  finds it back to the old value) — every use of item 2 was silently
+  falling straight to a registry-only fallback whose restart-reliability
+  was never conclusively confirmed one way or the other. Two fixes were
+  tried in turn, each shipped and then hit a real, confirmed problem in
+  the field:
+  1. **Call the real `Set-DODownloadMode -downloadMode <CdnOnly|Lan|Internet>`.**
+     This is genuinely the correct, documented cmdlet for the job — but
+     it runs `Invoke-CimMethod` under the hood, which **hung indefinitely
+     — no error, no UI update, whole dialog frozen — when called directly
+     on this dialog's STA UI thread**, confirmed with items 1+2 ticked (a
+     background job running the identical CIM call from a plain console
+     process completed in well under a second, ruling out "the WMI
+     provider itself is slow" — same class of apartment conflict as item
+     4's DISM/RPC_E_CHANGED_MODE below, just manifesting as a silent hang
+     instead of a thrown error). Moving it to a background MTA Runspace
+     with a 10s timeout (mirroring `Start-LanguagePackJob`) fixed the
+     hang, but surfaced problem 2:
+  2. **`Set-DODownloadMode` writes to the same registry tree Group
+     Policy/Intune uses for this setting.** The instant anything writes
+     there, Windows Settings' "Allow downloads from other devices" page
+     shows "Some of these settings are managed by your organization" and
+     **permanently greys out the real toggle** — confirmed in the field
+     immediately after the hang was fixed. This has nothing to do with
+     this dialog's own control-locking (`$dialogLock`/`$batchState` only
+     ever disable buttons *inside* the IT-Tools window itself) — it's a
+     genuine side effect of that specific cmdlet on the live OS setting,
+     and it doesn't matter who calls it or how.
+  A raw registry write to the *non-policy* key
   (`HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings`
-  → `DownloadMode`), which does not reliably survive a restart on its own.
-  What's now `Start-DOModeJob` calls the real `Set-DODownloadMode
-  -downloadMode <CdnOnly|Lan|Internet>` (a name parameter, not our internal
-  int code — mapped via a small lookup) as the primary path, keeping the
-  registry write only as a last-resort fallback for modes with no
-  `Set-DODownloadMode` equivalent (2/99/100) or a machine old enough to
-  lack the cmdlet entirely. Also verifies the result (polls `Get-DOMode`
-  for up to 3s) and reports an error if it doesn't converge — same
-  "confirm, don't assume" principle as items 4/9 below, so a write that
-  doesn't actually stick is a reported error, not a silent false
-  "success". Every other `Set-*`/`Get-*` in this dialog was individually
-  re-verified to be a real, existing cmdlet (`Rename-Computer`,
+  → `DownloadMode` — what the original pre-`Set-DOConfig`-fix fallback
+  already used) avoids both of the above, but whether it reliably
+  survives a restart was never conclusively pinned down either way — so
+  rather than ship a third guess, item 2 now has **no write path of its
+  own at all**: it shows the current mode (read via the already-working
+  `Get-DOMode`) as plain text, plus a button that runs `Start-Process
+  'ms-settings:delivery-optimization'` to open the real Windows Settings
+  page for the admin to flip themselves — the one path guaranteed correct
+  and guaranteed not to trigger the org-managed lock, since it's the exact
+  code path a manual toggle already uses. A "รีเฟรชสถานะ" button re-reads
+  `Get-DOMode` on demand, since the dialog has no way to know when the
+  admin finishes in the Settings window. Item 2 is no longer part of the
+  Apply batch at all (removed from the top elevation-warning banner too —
+  opening a `ms-settings:` URI needs no admin rights), and `Start-DOModeJob`
+  along with the whole `$continueAfterItem2` continuation layer this
+  required were both removed again once item 2 stopped needing an async
+  completion callback. Every other `Set-*`/`Get-*` in this dialog was
+  individually re-verified to be a real, existing cmdlet (`Rename-Computer`,
   `Set-WinSystemLocale`, `Set-TimeZone`, `Set-LocalUser`,
   `Get-WinUserLanguageList`/`Set-WinUserLanguageList`,
   `Install-Language`/`Get-InstalledLanguage`, `Set-Service`,
   `Get-ScheduledTask`/`Disable-ScheduledTask`/`Enable-ScheduledTask`) —
-  item 2 was the one spot silently calling a name that never existed.
-  **A second, separate real bug turned up right after this fix shipped:**
-  `Set-DODownloadMode` (`Invoke-CimMethod` under the hood) hung
-  indefinitely — no error, no UI update, whole dialog frozen — when called
-  directly on the dialog's STA UI thread, confirmed in the field with
-  items 1+2 ticked. A background job running the identical CIM call from
-  a plain console process completed in well under a second, ruling out
-  "the WMI provider itself is slow" — this is the same class of apartment
-  conflict as item 4's DISM/RPC_E_CHANGED_MODE (see "Windows Config
-  dialog" below), just manifesting as a silent hang instead of a thrown
-  error. Item 2 is now `Start-DOModeJob`, an async job with the exact same
-  shape as `Start-LanguagePackJob`: the mode-set + verify-poll run on a
-  fresh MTA Runspace via `BeginInvoke`, with a `System.Windows.Forms.Timer`
-  polling for completion (and a simulated progress fill on the dialog's
-  shared `$progressBar`/`$lblApplyStatus`) so a hang there can never
-  freeze the dialog again — a hard 10s cutoff in the Timer tick stops the
-  pipeline and reports a timeout as a normal error instead of waiting
-  forever. Because item 2 is no longer synchronous, item 3 (previously
-  right after it) and everything downstream had to move into a new
-  `$continueAfterItem2` continuation — same "resume the rest of the
-  sequence from an async completion callback instead of falling through
-  linearly" shape `$continueAfterItem4` already uses for item 4, just one
-  level further out (`$continueAfterItem2` wraps item 3, `$continueAfterItem4`,
-  and item 4's own dispatch; `$continueAfterItem4` still wraps items
-  5/6/7/9/8 and the final close). Considered and rejected: automating the
-  real Windows Settings "Delivery Optimization" page via UI automation
-  instead of calling the cmdlet at all — rejected as far more fragile
-  (element layout differs across Windows 10/11 builds and locales) and it
-  would require bringing a separate window to the foreground mid-batch,
-  contradicting this dialog's "one locked, silent Apply batch" design; the
-  async-job fix keeps using the real cmdlet and just gets it off the UI
-  thread instead.
+  item 2 was the one spot silently calling a name that never existed, and
+  then the one item that turned out not to be safely automatable at all.
 - **`Test-ValidComputerName` (item 1) mirrors Windows' own real computer-
   naming rules**, not just "A-Z 0-9 - and ≤15 chars": also rejects a name
   that's all-digits (Windows disallows this for NetBIOS compatibility)
@@ -2814,24 +2817,24 @@ development is unaffected either way.
 - Don't default item 7's account picker to `$env:USERNAME` — it must list
   every local account (`Get-LocalAccountsList`) so IT can target a
   disabled or non-current account on a shared/multi-account machine.
-- Don't reintroduce a call to `Set-DOConfig` anywhere — see the
-  `Set-DOConfig` bullet under "PowerShell quirks". It is not a real
-  cmdlet and never has been (confirmed by direct testing); this was the
-  actual cause of item 2 silently reverting after a restart in
-  production. Use the real `Set-DODownloadMode -downloadMode
-  <CdnOnly|Lan|Internet>` instead, and don't remove the verify-after-set
-  poll either — a write that doesn't converge must be reported, not a
-  silent false "success".
-- Don't call `Set-DODownloadMode` (or anything else that shells out to
-  `Invoke-CimMethod`) directly on `Show-SystemSettingsDialog`'s own STA UI
-  thread — see the `Set-DOConfig` bullet under "PowerShell quirks". This
-  hung indefinitely in the field (no error, no UI update, whole dialog
-  frozen) even though the identical CIM call completes in under a second
-  from a plain background job — same apartment-conflict class as item 4's
-  DISM/RPC_E_CHANGED_MODE. Item 2 is `Start-DOModeJob`, an async MTA
-  Runspace job with a 10s hard timeout, same shape as
-  `Start-LanguagePackJob` — don't collapse it back into a synchronous
-  call on the main thread.
+- Don't reintroduce a call to `Set-DOConfig` anywhere — it is not a real
+  cmdlet and never has been (confirmed by direct testing).
+- Don't give item 2 a write path of its own again (neither
+  `Set-DODownloadMode` nor a raw registry `Set-ItemProperty`) — see the
+  `Set-DOConfig` bullet under "PowerShell quirks" for the full history.
+  `Set-DODownloadMode` hangs the whole dialog indefinitely when called on
+  `Show-SystemSettingsDialog`'s STA UI thread (same apartment-conflict
+  class as item 4's DISM/RPC_E_CHANGED_MODE), and even moved to a
+  background job, it permanently greys out the real Windows Settings
+  toggle as "managed by your organization" — confirmed in the field both
+  times, independently. A raw registry write avoids both of those but its
+  restart-reliability was never confirmed. Item 2 is read-only status + a
+  "เปิดหน้าตั้งค่า Delivery Optimization" button
+  (`Start-Process 'ms-settings:delivery-optimization'`) and a "รีเฟรชสถานะ"
+  button that re-reads `Get-DOMode` — not part of the Apply batch, no
+  elevation gate, no `Start-DOModeJob`/`$continueAfterItem2` continuation.
+  Don't add any of those back without a genuinely new way to set this
+  value that avoids both confirmed failure modes.
 - Don't call any newer/optional-module cmdlet in the collector without
   first confirming with `Get-Command` that it's real, and without a
   fallback for when it isn't — same lesson as the `Set-DOConfig` bug.
