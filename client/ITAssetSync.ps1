@@ -1666,6 +1666,60 @@ function Get-LanguageListTags {
     return @(Get-WinUserLanguageList | ForEach-Object { $_.LanguageTag })
 }
 
+function Invoke-InMTARunspace {
+    # Runs a scriptblock synchronously on a brand-new MTA background
+    # thread (its own Runspace) and returns its result.
+    #
+    # Why this exists: Install-Language / Get-WindowsCapability (DISM
+    # under the hood) want to run in an MTA apartment, but the main
+    # thread here is STA -- required by ps2exe's -STA build, the WinForms
+    # message loop, AND the Get/Set-WinUserLanguageList /
+    # Get/Set-WinUILanguageOverride "international settings" cmdlets used
+    # earlier in Add-LanguageAndDisplay. A single .NET thread can only
+    # ever commit to ONE COM apartment model for its lifetime -- calling
+    # an STA-only API and then a real (elevated, actually-doing-DISM-work)
+    # call through Install-Language/Get-WindowsCapability on that SAME
+    # thread throws "Cannot change thread mode after it is set"
+    # (RPC_E_CHANGED_MODE) the moment the second one tries to establish a
+    # different apartment than what's already set. Confirmed as a real,
+    # documented conflict between the international-settings API and DISM
+    # -- not a timing/flakiness issue a retry or longer wait can fix.
+    # Running the DISM side on a fresh thread sidesteps it entirely, since
+    # apartment state is per-thread, not per-process.
+    #
+    # $ScriptBlock must be fully self-contained -- a brand-new Runspace
+    # has no visibility into functions/variables from the caller's scope.
+    # To call an existing function (e.g. Test-LanguagePackInstalled)
+    # inside it, pass `-Preamble @("function Name { ${function:Name} }")`
+    # -- each preamble string is added as its own earlier statement on the
+    # same [powershell] instance, and statements on one instance share
+    # that instance's session state, so a function defined in an earlier
+    # AddScript call is visible to a later one.
+    param(
+        [scriptblock]$ScriptBlock,
+        [object[]]$ArgumentList = @(),
+        [string[]]$Preamble = @()
+    )
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.ApartmentState = [System.Threading.ApartmentState]::MTA
+    $rs.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    foreach ($p in $Preamble) { [void]$ps.AddScript($p) }
+    [void]$ps.AddScript($ScriptBlock)
+    foreach ($a in $ArgumentList) { [void]$ps.AddArgument($a) }
+    try {
+        $out = $ps.Invoke()
+        if ($ps.HadErrors) {
+            throw ($ps.Streams.Error | Select-Object -First 1).ToString()
+        }
+        return $out
+    } finally {
+        $ps.Dispose()
+        $rs.Close()
+    }
+}
+
 function Test-LanguagePackInstalled {
     param([string]$Tag)
     # LanguagePackManagement's own status cmdlet is the most direct source
@@ -1698,22 +1752,33 @@ function Add-LanguageAndDisplay {
         # failure instead so the admin knows the pack was never installed.
         throw "เครื่องนี้ไม่รองรับการติดตั้งแพ็คภาษาอัตโนมัติ (ต้องใช้ Windows 11 ขึ้นไป) — เพิ่มเข้ารายการภาษาเท่านั้น ยังไม่ได้ติดตั้งแพ็คภาษาจริง"
     }
-    # Install-Language blocks until the pack finishes downloading/installing
-    # or throws -- do NOT wrap this in a swallowing try/catch. A real
-    # failure (no internet, WU servicing busy, etc.) must reach the caller
-    # so it's reported as an error instead of silently claiming success
-    # with no language pack actually installed.
-    Install-Language -Language $Tag -CopyToSettings:$true -ErrorAction Stop | Out-Null
-    # Belt-and-braces: on some builds the servicing stack finishes
-    # committing the capability a few seconds after Install-Language
-    # returns, so poll briefly rather than trusting the cmdlet's return
-    # value alone before telling the caller (and the restart prompt) it's
-    # safe to proceed.
-    $deadline = [DateTime]::Now.AddSeconds(90)
-    while (-not (Test-LanguagePackInstalled -Tag $Tag) -and [DateTime]::Now -lt $deadline) {
-        Start-Sleep -Seconds 2
+    # Install-Language + its verification poll both drive DISM under the
+    # hood, which conflicts with the STA apartment this thread already
+    # committed to (see Invoke-InMTARunspace above) -- run both on a
+    # fresh MTA thread instead of inline here. Still fully synchronous
+    # from the caller's point of view (Invoke-InMTARunspace blocks until
+    # done), so this is a thread-isolation fix, not a behavior change.
+    $testInstalledDef = "function Test-LanguagePackInstalled { ${function:Test-LanguagePackInstalled} }"
+    $installed = Invoke-InMTARunspace -Preamble @($testInstalledDef) -ArgumentList @($Tag) -ScriptBlock {
+        param($Tag)
+        # Install-Language blocks until the pack finishes downloading/
+        # installing or throws -- do NOT wrap this in a swallowing
+        # try/catch. A real failure (no internet, WU servicing busy,
+        # etc.) must reach the caller so it's reported as an error
+        # instead of silently claiming success with no pack installed.
+        Install-Language -Language $Tag -CopyToSettings:$true -ErrorAction Stop | Out-Null
+        # Belt-and-braces: on some builds the servicing stack finishes
+        # committing the capability a few seconds after Install-Language
+        # returns, so poll briefly rather than trusting the cmdlet's
+        # return value alone before telling the caller it's safe to
+        # proceed.
+        $deadline = [DateTime]::Now.AddSeconds(90)
+        while (-not (Test-LanguagePackInstalled -Tag $Tag) -and [DateTime]::Now -lt $deadline) {
+            Start-Sleep -Seconds 2
+        }
+        return [bool](Test-LanguagePackInstalled -Tag $Tag)
     }
-    if (-not (Test-LanguagePackInstalled -Tag $Tag)) {
+    if (-not $installed) {
         throw "ติดตั้งแพ็คภาษา $Tag ไม่สำเร็จ — ตรวจสอบหลังติดตั้งแล้วไม่พบว่าติดตั้งจริง"
     }
     if ($SetDisplay) { Set-WinUILanguageOverride -Language $Tag }

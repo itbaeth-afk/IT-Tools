@@ -837,6 +837,49 @@ helper rather than adding a new ad-hoc test script.
   `Add-LanguageAndDisplay` now throws immediately instead of silently
   adding the tag to the preference list and calling that "success" — no
   real pack is ever installed on those builds, so the UI must say so.
+- **`Install-Language`/`Get-WindowsCapability` (DISM under the hood) throw
+  `Cannot change thread mode after it is set` (`RPC_E_CHANGED_MODE`) if
+  called on the same thread as the "international settings" cmdlets
+  (`Get/Set-WinUserLanguageList`, `Get/Set-WinUILanguageOverride`) also
+  used in `Add-LanguageAndDisplay` — a real, documented conflict, not a
+  timing/flakiness issue. DISM wants an MTA apartment; the main thread
+  here is STA (required by ps2exe's `-STA` build flag and the WinForms
+  message loop, which is also why the international-settings cmdlets work
+  at all — they're STA-only). A .NET thread can only commit to one COM
+  apartment model for its life, so the first real DISM call after an
+  international-settings call on that same thread throws. Confirmed by
+  testing: `Add-LanguageAndDisplay` called non-elevated reproduced the
+  exact error until fixed; after the fix, the same non-elevated call
+  fails with a plain "Access is denied" instead (the real barrier
+  elevation exists to solve), confirming the thread-mode conflict itself
+  is gone. Fixed via `Invoke-InMTARunspace` — a small helper that runs a
+  scriptblock synchronously on a brand-new background thread with its
+  `ApartmentState` explicitly set to `MTA`, so the DISM-touching half of
+  `Add-LanguageAndDisplay` (the `Install-Language` call and the
+  `Test-LanguagePackInstalled` poll) runs on a thread that never touched
+  STA at all, while `Get/Set-WinUserLanguageList` and
+  `Get/Set-WinUILanguageOverride` stay on the main STA thread exactly as
+  before. Still fully synchronous from the caller's side (`.Invoke()`
+  blocks until done) — this is a thread-isolation fix, not a behavior
+  change. Since a freshly created Runspace has no visibility into the
+  calling scope's functions, `Test-LanguagePackInstalled` is re-declared
+  inside the new runspace via `-Preamble @("function Test-LanguagePackInstalled
+  { ${function:Test-LanguagePackInstalled} }")` rather than duplicating
+  its logic — `${function:Name}` yields a function's body as text,
+  addable as an earlier statement on the same `[powershell]` instance
+  (statements on one instance share that instance's session state).
+- **This does NOT need the same async "-OnComplete, wait for it" treatment
+  item 8 (winget) got.** Item 4 was already fully synchronous/blocking
+  inside the `btnOK` handler before the RPC_E_CHANGED_MODE fix — the fix
+  only changes *which thread* runs the DISM work, not whether the Apply
+  handler waits for it. So ticking items 4 and 8 together already
+  sequences correctly with no further engineering: item 4 runs to
+  completion (or throws, landing in `$errors`) before the Apply handler
+  even reaches item 8's deferred-close branch, and item 8's own
+  `-OnComplete` hook is what defers the restart prompt until *it*
+  finishes. The restart prompt only ever appears after both are done,
+  by construction — this was never a "can't check if it's done"
+  limitation, the actual blocker was the crash above.
 - If any *applied* item needs a restart (currently: Rename, System Locale —
   tracked via the shared `$needsRestart` flag inside the Apply handler),
   `Show-RestartPrompt` pops up afterward with an explicit choice: "ตกลง
@@ -2749,6 +2792,13 @@ development is unaffected either way.
   `Add-LanguageAndDisplay` has actually returned successfully (i.e. the
   pack is verified installed) — a restart must never be offered for a
   language pack install that silently failed.
+- Don't call `Install-Language`/`Get-WindowsCapability` on the same
+  thread as `Get/Set-WinUserLanguageList`/`Get/Set-WinUILanguageOverride`
+  — confirmed by testing to throw `RPC_E_CHANGED_MODE` ("Cannot change
+  thread mode after it is set"), a real conflict between DISM (wants
+  MTA) and the international-settings cmdlets (STA-only), not a
+  timing issue. Route DISM-touching calls through `Invoke-InMTARunspace`
+  instead, same as `Add-LanguageAndDisplay` already does.
 - Don't skip the verification step in `Set-WindowsUpdateEnabled` (item 9,
   "Windows Update") — see "Windows Config dialog". Each of its three layers
   (AU policy registry, `wuauserv` service, scheduled tasks) is individually
