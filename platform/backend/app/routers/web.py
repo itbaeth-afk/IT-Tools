@@ -50,6 +50,7 @@ from ..models import (
     WebNotificationKind,
     AssignmentMode,
     Asset,
+    AssetEventType,
     AssetHistory,
     AssetStatus,
     AssetType,
@@ -4159,9 +4160,50 @@ async def asset_edit_submit(asset_id: int, request: Request,
         return flash(detail_url, violation, "warning")
     log_asset_changes(db, asset, before,
                       actor=request.session.get("user", "web"))
-    _override_renewal_count(asset, form)
     db.commit()
     return flash(detail_url, "บันทึกแล้ว")
+
+
+@router.post("/assets/{asset_id}/renew-antivirus")
+async def asset_renew_antivirus(asset_id: int, request: Request,
+                                 db: Session = Depends(get_db)):
+    """Dedicated action for the "ต่ออายุ" button on the edit page -- pick a
+    new expiry date and confirm, done in one step. Deliberately independent
+    of _apply_asset_form()/asset_edit_submit(): that route re-applies every
+    text/date field present in the posted form, so a small form carrying
+    only antivirus_expiry would null out brand/model/serial/etc. This route
+    touches only antivirus_expiry + antivirus_renewal_count + one
+    AssetHistory row -- the same increment-and-log semantics
+    log_asset_changes() already applies when antivirus_expiry is edited
+    forward through the general form, just without the client-side hidden
+    counter + _override_renewal_count() that used to duplicate (and could
+    silently desync from) that logic. See "Antivirus renewal" in CLAUDE.md.
+    """
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        return RedirectResponse("/assets?msg=ไม่พบอุปกรณ์&kind=danger", status_code=303)
+    form = dict(await request.form())
+    back = (form.get("back") or "").strip()
+    edit_url = f"/assets/{asset_id}/edit" + (f"?back={urllib.parse.quote(back)}" if back else "")
+
+    new_expiry = parse_date(form.get("new_expiry"))
+    if not new_expiry:
+        return flash(edit_url, "กรุณาระบุวันหมดอายุใหม่ที่ถูกต้อง", "warning")
+
+    old_expiry = asset.antivirus_expiry
+    if old_expiry and new_expiry <= old_expiry:
+        return flash(edit_url, "วันหมดอายุใหม่ต้องอยู่หลังวันหมดอายุเดิม", "warning")
+
+    asset.antivirus_expiry = new_expiry
+    asset.antivirus_renewal_count = (asset.antivirus_renewal_count or 0) + 1
+    db.add(AssetHistory(
+        asset_id=asset.id, type=AssetEventType.AV_RENEWAL,
+        summary=(f"ต่ออายุ AV: {old_expiry or '(ไม่เคยตั้ง)'} → {new_expiry} "
+                 f"(ครั้งที่ {asset.antivirus_renewal_count})"),
+        actor=request.session.get("user", "web"),
+    ))
+    db.commit()
+    return flash(edit_url, f"ต่ออายุ Antivirus เรียบร้อย (ครั้งที่ {asset.antivirus_renewal_count})")
 
 
 @router.post("/assets/{asset_id}/release")

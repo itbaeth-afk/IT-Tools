@@ -1364,6 +1364,64 @@ for branch/antivirus — see the JS in `settings.html`). When set,
   problem, that's where to add one.
 - Migration for existing environments: `ALTER TABLE departments ADD COLUMN IF NOT EXISTS code_prefix VARCHAR(20);`
 
+## Antivirus renewal (asset edit page)
+
+The "ต่ออายุ" button next to `antivirus_renewal_count` on `/assets/{id}/edit`
+(`asset_form.html`) is a **dedicated one-step action** — click it, a modal
+opens with a date picker (pre-filled +1 year from the current expiry,
+adjustable), click "ยืนยันต่ออายุ", and both `antivirus_expiry` and
+`antivirus_renewal_count` update immediately via their own POST
+(`/assets/{id}/renew-antivirus`) — no need to also click the page's main
+"บันทึก" button afterward.
+
+- **This replaced a much clunkier flow**: the old version required
+  editing the `antivirus_expiry` field by hand *first*, then clicking
+  "ต่ออายุ" (which only bumped a client-side hidden counter, not the date),
+  and if the date still matched what it was at page load, a warning modal
+  popped up forcing the admin back to the date field — confirmed by the
+  user as too many steps for what should be one action.
+- **`asset_renew_antivirus()` in `web.py` is deliberately separate from
+  `asset_edit_submit()`/`_apply_asset_form()`**, not a smaller version of
+  the same form post. `_apply_asset_form()` calls `form.get(k)` for every
+  field in `_ASSET_TEXT_FIELDS`/`_ASSET_DATE_FIELDS` with no
+  keep-existing-value fallback — a POST carrying only `antivirus_expiry`
+  would `setattr` every other field (brand, model, serial_number, os, …)
+  to `None`. The renew endpoint only ever touches `antivirus_expiry`,
+  `antivirus_renewal_count`, and one `AssetHistory` row.
+- **Only counts as a renewal if the new date is genuinely after the old
+  one** (or no expiry was set before) — same "forward-only" semantics
+  `log_asset_changes()` already uses for a date edited through the general
+  form. A same-or-earlier date is rejected with a flash warning rather
+  than silently accepted, so `antivirus_renewal_count` and the
+  `AssetHistory` log can't record a non-renewal as one.
+- **Removed the old duplicate/conflicting source of truth.** Before this,
+  edit-mode had a hidden `antivirus_renewal_count` input that client JS
+  incremented on every "ต่ออายุ" click, and `_override_renewal_count()`
+  in `web.py` then unconditionally overwrote whatever
+  `log_asset_changes()`'s own forward-date diff had just computed — two
+  independent counters that could silently drift apart (e.g. the old
+  "ต่ออายุโดยไม่แก้วันที่" escape hatch bumped the client counter with **no**
+  corresponding `AssetHistory` row at all, since the server never saw a
+  forward date change). `_override_renewal_count()` is now called only
+  from `asset_new_submit()` — still legitimate there, since it lets an
+  admin seed an explicit starting count when entering a pre-existing
+  machine into the system (a fresh asset's first AV date shouldn't count
+  as "renewal #1" the way `log_asset_changes()` would otherwise log it).
+  Editing `antivirus_expiry` directly through the general edit form still
+  works and still auto-bumps the count on a forward move via
+  `log_asset_changes()`, unchanged — the renew button is a shortcut for
+  the common case, not the only way to change the date.
+- **The "ประวัติต่ออายุ Antivirus" card on `asset_detail.html`** (filtered
+  to `AssetHistory` rows with `type == AssetEventType.AV_RENEWAL`) already
+  existed and needed no changes — it now reads as a complete, accurate log
+  of every renewal (which date it moved to and which renewal number that
+  was) purely as a side effect of there being exactly one place that ever
+  increments `antivirus_renewal_count` for an edit, instead of two that
+  could disagree.
+- The "ต่ออายุ" button stays disabled until today is within 1 month of (or
+  past) the *current* expiry — unchanged from before, still prevents
+  renewing accidentally far ahead of when it's actually due.
+
 ## Branch management
 
 `Branch` model has an `enabled` Boolean column (default `True`). Key rules:
@@ -2803,6 +2861,28 @@ development is unaffected either way.
   on every reassignment would both create needless churn and break the
   "roughly how many seats does this department have" reading admins get
   from the sequence.
+- Don't post a *partial* asset form (e.g. just `antivirus_expiry`) to
+  `/assets/{id}/edit` to implement a smaller/quicker action — see
+  "Antivirus renewal". `_apply_asset_form()` sets every field in
+  `_ASSET_TEXT_FIELDS`/`_ASSET_DATE_FIELDS` from `form.get(k)` with no
+  keep-existing fallback, so any field missing from the posted form gets
+  nulled out. A dedicated route that touches only the fields it needs
+  (like `asset_renew_antivirus()`) is the correct pattern, not a smaller
+  version of the general edit form.
+- Don't bring back the hidden `antivirus_renewal_count` input + client-JS
+  increment for the edit-mode "ต่ออายุ" button, or call
+  `_override_renewal_count()` from `asset_edit_submit()` again — see
+  "Antivirus renewal". That was two independent counters that could
+  desync (a client-side bump with no corresponding `AssetHistory` row).
+  `log_asset_changes()`'s own forward-date diff (general edit form) and
+  `asset_renew_antivirus()` (the ต่ออายุ button) are now the only two
+  places that ever increment it, and both always write a matching
+  `AssetHistory` row in the same transaction. `_override_renewal_count()`
+  staying on `asset_new_submit()` only is intentional, not an oversight.
+- Don't let `asset_renew_antivirus()` accept a new expiry that's the same
+  as or earlier than the current one — see "Antivirus renewal". Only a
+  genuinely forward date is a real renewal; anything else must flash a
+  warning instead of silently incrementing the count.
 - Don't let `/settings/full-reset` touch `User`, `Setting`, `ApiToken`,
   `AuthAttempt`, or `PasswordResetToken` — see "Full system reset". A reset
   clears business data (employees/assets/tickets/consumables/notifications)
