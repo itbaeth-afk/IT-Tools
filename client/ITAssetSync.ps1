@@ -2369,49 +2369,44 @@ function Show-SystemSettingsDialog {
     $y += 130 + 14
 
     # ----- 8. Update Programs (winget) -----
-    # No shared "ตกลง (Apply)" here -- see the comment above Start-WingetJob:
-    # this runs immediately when clicked, not queued for the batch Apply.
+    # Folded fully into the checkbox+shared-"ตกลง (Apply)" pattern now --
+    # the two standalone "ตรวจสอบอัปเดต"/"อัปเดตทั้งหมด" buttons from the
+    # first version of this item were removed (per explicit user request:
+    # having both a checkbox AND separate immediate buttons that did
+    # overlapping work was redundant/confusing). Ticking $cb8 + clicking
+    # Apply is now the ONLY way to trigger a winget update from this
+    # dialog; unticked, item 8 does nothing at all, same as any other
+    # unticked item.
     $wingetOk = Test-WingetAvailable
     $gb8 = New-Object System.Windows.Forms.GroupBox
-    $gb8.Location = New-Object System.Drawing.Point(15, $y); $gb8.Size = New-Object System.Drawing.Size($bw, 262)
+    $gb8.Location = New-Object System.Drawing.Point(15, $y); $gb8.Size = New-Object System.Drawing.Size($bw, 240)
     $gb8.Text = ''
     $form.Controls.Add($gb8)
 
     $lbl8 = New-Object System.Windows.Forms.Label
-    $lbl8.Text = '8. อัปเดตโปรแกรม (winget) — ปุ่มด้านล่างทำงานทันทีเมื่อกด ไม่ต้องกด "ตกลง"'
+    $lbl8.Text = '8. อัปเดตโปรแกรม (winget)'
     $lbl8.Location = New-Object System.Drawing.Point(10, 0); $lbl8.Size = New-Object System.Drawing.Size(640, 22)
     $lbl8.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     $gb8.Controls.Add($lbl8)
 
-    # Optional: tie this item into the shared "ตกลง (Apply)" batch below --
-    # unlike the two buttons underneath (still immediate, standalone), this
-    # checkbox tells the Apply handler to run "อัปเดตทั้งหมด" itself and
-    # WAIT for it to finish before showing the restart prompt, instead of
-    # restarting right after items 1-7/9 while winget is still mid-update.
-    # Confirmed requested by the user after seeing a restart fire while
-    # winget was still running under an unrelated item's restart.
+    # Ticking this tells the Apply handler to run "อัปเดตทั้งหมด" itself
+    # and WAIT for it to finish before showing the restart prompt, instead
+    # of restarting right after items 1-7/9 while winget is still
+    # mid-update. Unticked, Apply skips item 8 entirely and restarts (if
+    # needed) immediately, same as before this item existed.
     $cb8 = New-Object System.Windows.Forms.CheckBox
-    $cb8.Text = 'รวมข้อนี้ใน "ตกลง (Apply)" — รออัปเดตเสร็จก่อนค่อยรีสตาร์ท (ถ้าจำเป็น)'
+    $cb8.Text = 'อัปเดตโปรแกรมทั้งหมด (winget) — รอจนเสร็จก่อนค่อยรีสตาร์ท (ถ้าจำเป็น)'
     $cb8.Location = New-Object System.Drawing.Point(30, 22); $cb8.Size = New-Object System.Drawing.Size(600, 22)
     $gb8.Controls.Add($cb8)
 
-    $btnCheck8 = New-Object System.Windows.Forms.Button
-    $btnCheck8.Text = 'ตรวจสอบอัปเดต'
-    $btnCheck8.Location = New-Object System.Drawing.Point(30, 52); $btnCheck8.Size = New-Object System.Drawing.Size(140, 30)
-    $gb8.Controls.Add($btnCheck8)
-
-    $btnUpgrade8 = New-Object System.Windows.Forms.Button
-    $btnUpgrade8.Text = 'อัปเดตทั้งหมด'
-    $btnUpgrade8.Location = New-Object System.Drawing.Point(180, 52); $btnUpgrade8.Size = New-Object System.Drawing.Size(140, 30)
-    $gb8.Controls.Add($btnUpgrade8)
-
     $lblStatus8 = New-Object System.Windows.Forms.Label
-    $lblStatus8.Location = New-Object System.Drawing.Point(335, 57); $lblStatus8.Size = New-Object System.Drawing.Size(300, 20)
+    $lblStatus8.Text = 'สถานะ: ยังไม่เริ่ม'
+    $lblStatus8.Location = New-Object System.Drawing.Point(30, 48); $lblStatus8.Size = New-Object System.Drawing.Size(600, 20)
     $lblStatus8.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
     $gb8.Controls.Add($lblStatus8)
 
     $tbOutput8 = New-Object System.Windows.Forms.TextBox
-    $tbOutput8.Location = New-Object System.Drawing.Point(30, 90); $tbOutput8.Size = New-Object System.Drawing.Size(600, 160)
+    $tbOutput8.Location = New-Object System.Drawing.Point(30, 70); $tbOutput8.Size = New-Object System.Drawing.Size(600, 160)
     $tbOutput8.Multiline = $true
     $tbOutput8.ReadOnly = $true
     $tbOutput8.ScrollBars = 'Vertical'
@@ -2419,41 +2414,25 @@ function Show-SystemSettingsDialog {
     $gb8.Controls.Add($tbOutput8)
 
     if (-not $wingetOk) {
-        $btnCheck8.Enabled = $false; $btnUpgrade8.Enabled = $false
+        $cb8.Enabled = $false
         $tbOutput8.Text = 'ไม่พบ winget บนเครื่องนี้ — ต้องติดตั้ง "App Installer" จาก Microsoft Store ก่อน'
     }
 
     # Tracks the currently-running Start-WingetJob (if any) so the dialog's
-    # FormClosing handler below can force-clean it if the dialog closes
-    # before winget finishes -- see Start-WingetJob's $cleanup comment.
+    # FormClosing handler below can refuse to close while it's active --
+    # see $script:ApplyBatchRunning below. There is no longer any way to
+    # start a job outside the Apply flow, so this is only ever non-null
+    # while that flow is running.
     $script:CurrentWingetJob = $null
-
-    $btnCheck8.Add_Click({
-        # --accept-source-agreements is required here too, not just on the
-        # "upgrade --all" button -- confirmed by testing: without it, the
-        # very first winget call against the msstore source blocks forever
-        # on an interactive "Do you agree to all the source agreements
-        # terms?" prompt that this streaming setup never answers (nothing
-        # writes to the child process's stdin), reading as "ใช้งานไม่ได้"
-        # (the output box just sits there showing the unanswered prompt).
-        $script:CurrentWingetJob = Start-WingetJob -ArgumentList @(
-            'upgrade', '--include-unknown', '--accept-source-agreements'
-        ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable @($btnCheck8, $btnUpgrade8)
-    })
-    $btnUpgrade8.Add_Click({
-        $script:CurrentWingetJob = Start-WingetJob -ArgumentList @(
-            'upgrade', '--all', '--include-unknown', '--silent',
-            '--accept-package-agreements', '--accept-source-agreements'
-        ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable @($btnCheck8, $btnUpgrade8)
-    })
-    $cb8.Add_CheckedChanged({
-        # When ticked, updates run via the shared Apply button instead of
-        # these two standalone buttons -- disable them to avoid two winget
-        # processes racing each other over the same package cache.
-        $en = -not $cb8.Checked
-        $btnCheck8.Enabled = ($en -and $wingetOk); $btnUpgrade8.Enabled = ($en -and $wingetOk)
-    })
-    $y += 262 + 14
+    # Set true for the entire time an Apply-triggered winget job is
+    # running (between "ตกลง" being clicked with $cb8 checked, and that
+    # job's -OnComplete firing). While true, FormClosing refuses to close
+    # the dialog at all -- confirmed as wanted: the user should not be
+    # able to Cancel, click the window's X, or click any other control
+    # until the update finishes; the only way out is ending the process
+    # itself (Task Manager), not a graceful close.
+    $script:ApplyBatchRunning = $false
+    $y += 240 + 14
 
     # ----- 9. Windows Update -----
     $curWu = Get-WindowsUpdateStatus
@@ -2682,7 +2661,16 @@ function Show-SystemSettingsDialog {
             # finishes (Start-WingetJob's -OnComplete hook), instead of
             # restarting immediately while an update the user explicitly
             # asked to wait for is still running in the background.
-            $btnOK.Enabled = $false
+            #
+            # Everything else in the dialog is locked for the duration --
+            # every other item's group box, both bottom buttons, and $cb8
+            # itself -- confirmed as wanted: no other control should be
+            # touchable, and (via $script:ApplyBatchRunning + FormClosing
+            # below) the window itself must refuse to close, until the
+            # update finishes. The only way out during this time is ending
+            # the process (Task Manager), not Cancel/X/anything graceful.
+            $script:ApplyBatchRunning = $true
+            $dialogLock = @($gb1, $gb2, $gb3, $gb4, $gb5, $gb6, $gb7, $gb9, $gb10, $cb8, $btnElev, $btnCancel, $btnOK)
             $deferredApplied = $applied
             $deferredErrors = $errors
             $deferredNeedsRestart = $needsRestart
@@ -2693,14 +2681,14 @@ function Show-SystemSettingsDialog {
                 } else {
                     $deferredErrors += "8) อัปเดตโปรแกรมจบด้วย exit code $exitCode (ดูรายละเอียดในกล่องข้อความของข้อ 8)"
                 }
-                $btnOK.Enabled = $true
+                $script:ApplyBatchRunning = $false
                 $form.Tag = @{ Applied = $deferredApplied; Errors = $deferredErrors; NeedsRestart = $deferredNeedsRestart }
                 $form.Close()
             }.GetNewClosure()
             $script:CurrentWingetJob = Start-WingetJob -ArgumentList @(
                 'upgrade', '--all', '--include-unknown', '--silent',
                 '--accept-package-agreements', '--accept-source-agreements'
-            ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable @($btnCheck8, $btnUpgrade8) `
+            ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable $dialogLock `
               -OnComplete $onWingetComplete
             return
         }
@@ -2711,14 +2699,24 @@ function Show-SystemSettingsDialog {
 
     # Cancel, ตกลง (Apply), and the window's own X all call $form.Close()
     # (or trigger it natively) -- FormClosing fires uniformly for all three,
-    # so one handler here covers every way this dialog can close. Without
-    # this, closing the dialog while a winget job (item 8) is still running
-    # left both the winget.exe child process and its two reader Runspaces
-    # running orphaned in the background -- confirmed by testing; the
-    # Runspaces' worker threads even kept the whole .exe process from
-    # exiting. Item 8's Apply-less design (see Start-WingetJob) means a job
-    # can genuinely still be running when the user clicks any of these.
+    # so one handler here covers every way this dialog can close.
+    #
+    # While an Apply-triggered winget job (item 8) is running,
+    # $script:ApplyBatchRunning is true and this refuses to close AT ALL
+    # ($_.Cancel = $true, no cleanup) -- confirmed as wanted: every other
+    # control is already locked (see the $cb8.Checked branch in $btnOK's
+    # handler above), and the window itself must not be closeable via
+    # Cancel/X/Alt+F4 either. The only way out during this time is ending
+    # the process itself (Task Manager), not a graceful close -- so there
+    # is deliberately no cleanup call in this branch. $onWingetComplete
+    # sets $script:ApplyBatchRunning back to $false and closes the form
+    # itself once the job actually finishes, which is what allows the
+    # close to go through normally afterward.
     $form.Add_FormClosing({
+        if ($script:ApplyBatchRunning) {
+            $_.Cancel = $true
+            return
+        }
         if ($script:CurrentWingetJob -and -not $script:CurrentWingetJob.IsDone) {
             & $script:CurrentWingetJob.Cleanup
         }

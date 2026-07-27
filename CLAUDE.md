@@ -862,54 +862,53 @@ helper rather than adding a new ad-hoc test script.
   and disabled together with the rest of item 7's controls via `$cb7`'s
   `CheckedChanged` handler, same as every other child control in this
   section.
-- **Item 8 (`อัปเดตโปรแกรม` — winget) mostly breaks the checkbox+shared-Apply
-  pattern every other item follows, on purpose — but now has one opt-in
-  hook back into it.** `winget upgrade --all` is a long-running action (can
-  take several minutes) with streaming, per-package output, not a single
-  instant value to set — it doesn't fit "tick a box, pick a value,
-  everything applies together from one Apply click." Its two buttons
-  (`ตรวจสอบอัปเดต` / `อัปเดตทั้งหมด`) still run immediately when clicked,
-  independent of `$btnOK`, same as before. Not gated on `$elevated` either
-  — user-scope package upgrades work fine unelevated; winget itself just
+- **Item 8 (`อัปเดตโปรแกรม` — winget) went through two designs before landing
+  on the current one: standalone-only, then a hybrid opt-in checkbox
+  alongside standalone buttons, and finally fully folded into the
+  checkbox+shared-Apply pattern with no standalone buttons at all** — the
+  hybrid version was explicitly rejected by the user as soon as it shipped
+  ("having both a checkbox AND separate buttons that do overlapping work
+  is redundant"). The current design: `$cb8` — "อัปเดตโปรแกรมทั้งหมด (winget)
+  — รอจนเสร็จก่อนค่อยรีสตาร์ท" — is the *only* control for this item.
+  Unticked, Apply skips it entirely (same as any other unticked item, and
+  restarts immediately if items 1-7/9 need one). Ticked, `$btnOK`'s
+  handler applies items 1-7/9 exactly as before, then runs `winget upgrade
+  --all --include-unknown --silent --accept-package-agreements
+  --accept-source-agreements` via `Start-WingetJob`'s `-OnComplete` hook
+  and defers closing the dialog (and showing the summary/restart prompt)
+  until that hook fires. `--include-unknown` is included on purpose —
+  without it winget skips any package whose installed version it can't
+  determine (shown as "Unknown" in `winget list`), which silently
+  under-covers "update everything supported." Not gated on `$elevated` —
+  user-scope package upgrades work fine unelevated; winget itself just
   skips whatever system-scope package it can't touch without admin, same
   "best effort" shape as every other item.
-  - `ตรวจสอบอัปเดต` runs `winget upgrade --include-unknown
-    --accept-source-agreements` (list only, nothing changes) so the tech
-    can see what would update before committing. `--accept-source-agreements`
-    was missing here until a real bug report: without it, the very first
-    winget call against the `msstore` source blocks forever on an
-    interactive "Do you agree to all the source agreements terms?" prompt
-    that this streaming setup has no way to answer (nothing writes to the
-    child process's stdin) — read as "ใช้งานไม่ได้" (the output box just sits
-    there showing the unanswered prompt). `อัปเดตทั้งหมด` runs `winget
-    upgrade --all --include-unknown --silent --accept-package-agreements
-    --accept-source-agreements`, which already had it. `--include-unknown`
-    is included on purpose — without it winget skips any package whose
-    installed version it can't determine (shown as "Unknown" in
-    `winget list`), which silently under-covers "update everything
-    supported." The only downside is an occasional redundant reinstall of
-    something already current, not corruption.
-  - **`$cb8` — "รวมข้อนี้ใน 'ตกลง (Apply)' — รออัปเดตเสร็จก่อนค่อยรีสตาร์ท"** is
-    the one opt-in exception, added after a real report of the restart
-    firing (from an unrelated item like Rename/System Locale) while
-    winget was still mid-update in the background. Unchecked (default):
-    nothing changes, item 8 stays fully independent. Checked: `$btnOK`'s
-    handler still applies items 1-7/9 exactly as before, but instead of
-    closing the dialog immediately, it starts the same "อัปเดตทั้งหมด"
-    command via `Start-WingetJob`'s new `-OnComplete` hook and disables
-    `$btnOK` until that hook fires — only then does it fold winget's own
-    result into `$applied`/`$errors` and actually close the dialog (which
-    is what shows the summary popup and, if needed, the restart prompt).
-    Ticking `$cb8` also disables the two standalone buttons (via its own
-    `CheckedChanged` handler) so a manual click can't race the same
-    winget process the Apply flow just started. This does NOT contradict
-    "item 8 doesn't fit the instant-value Apply pattern" above — the two
-    buttons and their immediate/standalone behavior are unchanged; this
-    is an additional, independent completion-gate a batch can opt into,
-    not item 8 being folded into "tick a box, pick a value."
-  - `Test-WingetAvailable` (`Get-Command winget`) gates both buttons —
-    disabled with an explanatory message in the output box if winget isn't
-    present (older/stripped-down images may lack "App Installer").
+  - **The entire rest of the dialog is locked while the ticked job runs,
+    and the window refuses to close at all — confirmed as wanted, not
+    just "disable while busy."** `$script:ApplyBatchRunning` is set `true`
+    right before the job starts; every other item's group box
+    (`$gb1`-`$gb7`, `$gb9`, `$gb10`), `$cb8` itself, and the bottom-row
+    `$btnElev`/`$btnCancel`/`$btnOK` are all passed to `Start-WingetJob`'s
+    `-ButtonsToDisable` (disabling a `GroupBox` disables every child
+    control inside it) so nothing else in the dialog is touchable.
+    `$gb8` itself (item 8's own box, holding the status label + output
+    box) is deliberately **not** in that list — the user explicitly wants
+    to see live status/output while it runs, not have it grey out too.
+    `Add_FormClosing` checks `$script:ApplyBatchRunning` first and, if
+    true, sets `$_.Cancel = $true` and returns immediately — **no
+    cleanup, no graceful close of any kind** while it's true; Cancel, the
+    window's X, and Alt+F4 all funnel through the same `FormClosing`
+    event, so all three are blocked identically. The only way to abort
+    during this window is ending the process itself (Task Manager), which
+    is the explicit intent, not an oversight. `$onWingetComplete` (the
+    `-OnComplete` callback) sets `$script:ApplyBatchRunning` back to
+    `$false` *before* calling `$form.Close()`, which is what lets that
+    specific close succeed — `FormClosing` re-checks the flag on every
+    close attempt, including this one.
+  - `Test-WingetAvailable` (`Get-Command winget`) gates `$cb8` itself now
+    (disabled, with an explanatory message in the output box, if winget
+    isn't present — older/stripped-down images may lack "App Installer")
+    rather than gating two now-removed buttons.
   - `Start-WingetJob` reads winget's stdout/stderr via **two independent
     background PowerShell `Runspace`s** (one per stream, each running
     `$script:WingetStreamReaderScript` via `[powershell]::Create()` +
@@ -949,17 +948,18 @@ helper rather than adding a new ad-hoc test script.
     on either. Two readers can't deadlock each other this way.
   - **`Start-WingetJob` returns a job handle (`IsDone` + a `Cleanup`
     scriptblock)** that `Show-SystemSettingsDialog` stores in
-    `$script:CurrentWingetJob` and wires to the dialog's own
-    `Add_FormClosing` handler. Confirmed by testing: since item 8 has no
-    shared Apply button gating it, a job can genuinely still be running
-    when the user clicks "ยกเลิก", "ตกลง (Apply)", or the window's own X
-    (all three call/trigger `$form.Close()`, so one `FormClosing` handler
-    covers all of them) — without this, closing the dialog mid-run left
-    both the `winget.exe` child process *and* this job's two reader
-    Runspaces running orphaned in the background, and the Runspaces' own
-    worker threads even kept the whole `.exe` process from exiting
-    afterward. `Cleanup` kills the process (if not already exited) and
-    stops/disposes both `[powershell]` instances and their Runspaces.
+    `$script:CurrentWingetJob`. `Cleanup` kills the process (if not
+    already exited) and stops/disposes both `[powershell]` instances and
+    their Runspaces — this exists for the historical/defensive case where
+    a job is somehow still running and `FormClosing`'s
+    `$script:ApplyBatchRunning` hard-block above didn't fire (e.g. a
+    future code path that sets `$script:CurrentWingetJob` without also
+    setting that flag). Under the current design `$script:ApplyBatchRunning`
+    is always `true` for the entire time item 8's job can be running (it's
+    only ever started from the one `$cb8.Checked` branch, which sets both
+    together), so in practice `FormClosing` cancels the close outright
+    before ever reaching this `Cleanup` call — closing mid-run isn't
+    possible anymore; the window simply refuses.
   - `client/test-syssettings.ps1` only checks `Test-WingetAvailable` (the
     read-only `Get-*`-equivalent for this item) — never calls
     `Start-WingetJob`, consistent with that script being read-only.
@@ -2686,19 +2686,26 @@ development is unaffected either way.
   "A-Z 0-9 - and ≤15 chars" — it must also reject an all-digit name and
   one starting/ending with a hyphen, matching what Windows itself
   enforces on a computer name.
-- Don't remove item 8's `$cb8` checkbox or its `CheckedChanged` handler
-  that disables the two standalone winget buttons while it's ticked —
-  see "Windows Config dialog", item 8. Without the disable, a manual
-  click while `$cb8` is checked races the same winget process the Apply
-  flow already started. This checkbox is additive, not a reversal of
-  "item 8 doesn't fit the instant-value Apply pattern" — the standalone
-  buttons and their immediate behavior when `$cb8` is unchecked are
-  unchanged.
-- Don't fold item 8 (winget update) fully into the checkbox+shared-`ตกลง
-  (Apply)` pattern the other 7 items use, beyond the opt-in `$cb8` hook
-  above — see "Windows Config dialog", item 8. It's a long-running action
-  with streaming output, not an instant value to set; it still needs its
-  own immediate buttons for the default (unchecked) case.
+- Don't bring back item 8's two standalone "ตรวจสอบอัปเดต"/"อัปเดตทั้งหมด"
+  buttons — see "Windows Config dialog", item 8. They were removed at the
+  user's explicit request after the hybrid checkbox+buttons version
+  shipped and read as redundant ("having both a checkbox and separate
+  buttons that do overlapping work"). `$cb8` + the shared "ตกลง (Apply)"
+  button is now the only way to trigger a winget update from this dialog.
+- Don't let any other control in `Show-SystemSettingsDialog` stay
+  enabled, and don't let the dialog close, while an Apply-triggered
+  winget job (item 8) is running — see "Windows Config dialog", item 8.
+  `$script:ApplyBatchRunning` must stay `true` for the job's entire
+  duration and `FormClosing` must `$_.Cancel = $true` and return
+  immediately whenever it's true, with no cleanup call in that branch —
+  the only way to abort during this window is ending the process itself
+  (Task Manager), confirmed as the explicit intent, not something to
+  soften into a graceful Cancel/close.
+- Don't add `$gb8` (item 8's own group box) to the list of controls
+  disabled while its job runs — see "Windows Config dialog", item 8. The
+  user explicitly wants the status label and output box to stay visible
+  and readable during the run; only `$cb8` itself (inside that box) gets
+  disabled, everything else in the dialog does.
 - Don't invoke a PowerShell scriptblock on a raw
   `[System.Threading.Thread]::new([System.Threading.ThreadStart]{...})`
   anywhere in the collector — see item 8 under "Windows Config dialog".
