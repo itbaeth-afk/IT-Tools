@@ -1,4 +1,4 @@
-﻿# IT Asset Sync - Combined Client
+# IT Asset Sync - Combined Client
 # Single-window app: shows PC info, lets user fill in extras, submits to the IT backend.
 
 # Bump this on every change that ships in a new build -- shown in both the
@@ -2337,20 +2337,20 @@ function Show-SystemSettingsDialog {
         $bp.Dock   = 'Bottom'
         $bp.Height = 90
         $bp.BackColor = [System.Drawing.Color]::FromArgb(245, 246, 248)
-        $Tab.Controls.Add($bp)
+        [void]$Tab.Controls.Add($bp)
 
         $lbl = New-Object System.Windows.Forms.Label
         $lbl.Location  = New-Object System.Drawing.Point(8, 6)
         $lbl.Size      = New-Object System.Drawing.Size(620, 18)
         $lbl.ForeColor = [System.Drawing.Color]::FromArgb(0, 90, 160)
         $lbl.Font      = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-        $bp.Controls.Add($lbl)
+        [void]$bp.Controls.Add($lbl)
 
         $pb = New-Object System.Windows.Forms.ProgressBar
         $pb.Location = New-Object System.Drawing.Point(8, 28)
         $pb.Size     = New-Object System.Drawing.Size(630, 18)
         $pb.Minimum  = 0; $pb.Maximum = 100; $pb.Value = 0
-        $bp.Controls.Add($pb)
+        [void]$bp.Controls.Add($pb)
 
         $btnElev2 = New-Object System.Windows.Forms.Button
         $btnElev2.Text     = 'เปิดใหม่แบบ Administrator'
@@ -2358,7 +2358,7 @@ function Show-SystemSettingsDialog {
         $btnElev2.Size     = New-Object System.Drawing.Size(200, 30)
         $btnElev2.Enabled  = (-not $elevated)
         $btnElev2.Add_Click({ Restart-Elevated })
-        $bp.Controls.Add($btnElev2)
+        [void]$bp.Controls.Add($btnElev2)
 
         $btnApply = New-Object System.Windows.Forms.Button
         $btnApply.Text      = $ApplyText
@@ -2368,13 +2368,13 @@ function Show-SystemSettingsDialog {
         $btnApply.ForeColor = [System.Drawing.Color]::White
         $btnApply.FlatStyle = 'Flat'
         $btnApply.Font      = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-        $bp.Controls.Add($btnApply)
+        [void]$bp.Controls.Add($btnApply)
 
         $btnCancelT = New-Object System.Windows.Forms.Button
         $btnCancelT.Text     = 'ยกเลิก'
         $btnCancelT.Location = New-Object System.Drawing.Point(552, 54)
         $btnCancelT.Size     = New-Object System.Drawing.Size(90, 30)
-        $bp.Controls.Add($btnCancelT)
+        [void]$bp.Controls.Add($btnCancelT)
 
         return [pscustomobject]@{
             Panel       = $bp
