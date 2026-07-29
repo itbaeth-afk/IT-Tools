@@ -1,6 +1,13 @@
 ﻿# IT Asset Sync - Combined Client
 # Single-window app: shows PC info, lets user fill in extras, submits to the IT backend.
 
+# Bump this on every change that ships in a new build -- shown in both the
+# main window's and the Windows Config dialog's title bar + a small status
+# bar label, specifically so a rebuilt .exe can be told apart from a stale
+# one at a glance during support/bug reports, instead of guessing from
+# build timestamps.
+$script:APP_VERSION = '4.5'
+
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -847,7 +854,7 @@ function Show-MainWindow {
 
     # --- Build the form ---
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'IT Asset Sync'
+    $form.Text = "IT Asset Sync (v$($script:APP_VERSION))"
     $screen  = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $formH   = [Math]::Min(955, $screen.Height - 40)
     $form.Size = New-Object System.Drawing.Size(560, $formH)
@@ -857,6 +864,16 @@ function Show-MainWindow {
     $form.MaximizeBox = $false
     $form.MinimizeBox = $false
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+
+    # Status bar showing the running version -- Dock=Bottom shrinks the
+    # form's own client area automatically (unlike an Anchor'd label),
+    # so it stays correctly pinned to the bottom edge even with
+    # $form.AutoScroll on and content taller than the visible window.
+    $statusBar = New-Object System.Windows.Forms.StatusStrip
+    $statusVersionLabel = New-Object System.Windows.Forms.ToolStripStatusLabel
+    $statusVersionLabel.Text = "เวอร์ชัน $($script:APP_VERSION)"
+    [void]$statusBar.Items.Add($statusVersionLabel)
+    $form.Controls.Add($statusBar)
 
     $labelX = 15
     $inputX = 160
@@ -2183,7 +2200,7 @@ function Show-SystemSettingsDialog {
     $elevated = Test-IsElevated
 
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'Windows Config (ตั้งค่าระบบ Windows)'
+    $form.Text = "Windows Config (ตั้งค่าระบบ Windows) — v$($script:APP_VERSION)"
     $screen2 = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $formH2  = [Math]::Min(845, $screen2.Height - 40)
     $form.Size = New-Object System.Drawing.Size(700, $formH2)
@@ -2196,6 +2213,16 @@ function Show-SystemSettingsDialog {
     # of being stuck staring at a locked dialog.
     $form.MaximizeBox = $false; $form.MinimizeBox = $true
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+
+    # Status bar showing the running version -- see the same StatusStrip
+    # note in Show-MainWindow. Given how much back-and-forth "is this
+    # actually the new build" has already cost debugging this exact
+    # dialog, this is the fast, unambiguous way to confirm at a glance.
+    $statusBar2 = New-Object System.Windows.Forms.StatusStrip
+    $statusVersionLabel2 = New-Object System.Windows.Forms.ToolStripStatusLabel
+    $statusVersionLabel2.Text = "เวอร์ชัน $($script:APP_VERSION)"
+    [void]$statusBar2.Items.Add($statusVersionLabel2)
+    $form.Controls.Add($statusBar2)
 
     # --- Banner + instruction ---
     $lblWarn = New-Object System.Windows.Forms.Label
@@ -2247,11 +2274,37 @@ function Show-SystemSettingsDialog {
     $y = 78
     $bw = 660
 
+    # Small colored corner badge naming which restart-group a GroupBox
+    # belongs to -- the single italic instruction line above already says
+    # "1, 3, 4 = A" / "2, 5, 6, 7, 9 = B" once, but a per-item badge means
+    # the answer is visible right on the item itself without having to
+    # scroll back up and cross-reference numbers. Deliberately a label
+    # inside each GroupBox (not text appended onto the checkbox itself) so
+    # it never has to compete for space with each item's own dynamic
+    # "ปัจจุบัน: ..." status text.
+    function Add-GroupBadge {
+        param([System.Windows.Forms.GroupBox]$Box, [string]$Group)
+        $lbl = New-Object System.Windows.Forms.Label
+        $lbl.Location = New-Object System.Drawing.Point(($Box.Width - 190), 4)
+        $lbl.Size = New-Object System.Drawing.Size(180, 16)
+        $lbl.TextAlign = 'MiddleRight'
+        $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 7.5, [System.Drawing.FontStyle]::Bold)
+        if ($Group -eq 'A') {
+            $lbl.Text = 'กลุ่ม A: ต้อง Restart'
+            $lbl.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+        } else {
+            $lbl.Text = 'กลุ่ม B: ไม่ต้อง Restart'
+            $lbl.ForeColor = [System.Drawing.Color]::FromArgb(0, 110, 0)
+        }
+        $Box.Controls.Add($lbl)
+    }
+
     # ----- 1. Rename Computer -----
     $gb1 = New-Object System.Windows.Forms.GroupBox
     $gb1.Location = New-Object System.Drawing.Point(15, $y); $gb1.Size = New-Object System.Drawing.Size($bw, 78)
     $gb1.Text = ''
     $form.Controls.Add($gb1)
+    Add-GroupBadge $gb1 'A'
     $cb1 = New-Object System.Windows.Forms.CheckBox
     $cb1.Text = "1. Rename Computer — ปัจจุบัน: $env:COMPUTERNAME"
     $cb1.Location = New-Object System.Drawing.Point(10, 0); $cb1.Size = New-Object System.Drawing.Size(640, 22)
@@ -2301,6 +2354,7 @@ function Show-SystemSettingsDialog {
     $gb2.Location = New-Object System.Drawing.Point(15, $y); $gb2.Size = New-Object System.Drawing.Size($bw, 78)
     $gb2.Text = ''
     $form.Controls.Add($gb2)
+    Add-GroupBadge $gb2 'B'
     $cb2 = New-Object System.Windows.Forms.CheckBox
     $cb2.Text = "2. Delivery Optimization — สถานะปัจจุบัน: $doLabel"
     $cb2.Location = New-Object System.Drawing.Point(10, 0); $cb2.Size = New-Object System.Drawing.Size(640, 22)
@@ -2325,6 +2379,7 @@ function Show-SystemSettingsDialog {
     $gb3.Location = New-Object System.Drawing.Point(15, $y); $gb3.Size = New-Object System.Drawing.Size($bw, 78)
     $gb3.Text = ''
     $form.Controls.Add($gb3)
+    Add-GroupBadge $gb3 'A'
     $cb3 = New-Object System.Windows.Forms.CheckBox
     $cb3.Text = "3. System Locale (non-Unicode) — ปัจจุบัน: $sysLoc"
     $cb3.Location = New-Object System.Drawing.Point(10, 0); $cb3.Size = New-Object System.Drawing.Size(640, 22)
@@ -2355,6 +2410,7 @@ function Show-SystemSettingsDialog {
     $gb4.Location = New-Object System.Drawing.Point(15, $y); $gb4.Size = New-Object System.Drawing.Size($bw, 122)
     $gb4.Text = ''
     $form.Controls.Add($gb4)
+    Add-GroupBadge $gb4 'A'
     $cb4 = New-Object System.Windows.Forms.CheckBox
     $cb4.Text = "4. Display Language — ปัจจุบัน: $dispLang   |   ในรายการ: $($listLangs -join ', ')"
     $cb4.Location = New-Object System.Drawing.Point(10, 0); $cb4.Size = New-Object System.Drawing.Size(640, 22)
@@ -2386,6 +2442,7 @@ function Show-SystemSettingsDialog {
     $gb5.Location = New-Object System.Drawing.Point(15, $y); $gb5.Size = New-Object System.Drawing.Size($bw, 78)
     $gb5.Text = ''
     $form.Controls.Add($gb5)
+    Add-GroupBadge $gb5 'B'
     $cb5 = New-Object System.Windows.Forms.CheckBox
     $cb5.Text = "5. Switch Input Language Hotkey — ปัจจุบัน: $curHkLabel"
     $cb5.Location = New-Object System.Drawing.Point(10, 0); $cb5.Size = New-Object System.Drawing.Size(640, 22)
@@ -2417,6 +2474,7 @@ function Show-SystemSettingsDialog {
     $gb6.Location = New-Object System.Drawing.Point(15, $y); $gb6.Size = New-Object System.Drawing.Size($bw, 105)
     $gb6.Text = ''
     $form.Controls.Add($gb6)
+    Add-GroupBadge $gb6 'B'
     $cb6 = New-Object System.Windows.Forms.CheckBox
     $cb6.Text = "6. Time Zone — ปัจจุบัน: $curTzLabel"
     $cb6.Location = New-Object System.Drawing.Point(10, 0); $cb6.Size = New-Object System.Drawing.Size(640, 22)
@@ -2459,6 +2517,7 @@ function Show-SystemSettingsDialog {
     $gb7.Location = New-Object System.Drawing.Point(15, $y); $gb7.Size = New-Object System.Drawing.Size($bw, 130)
     $gb7.Text = ''
     $form.Controls.Add($gb7)
+    Add-GroupBadge $gb7 'B'
     $cb7 = New-Object System.Windows.Forms.CheckBox
     $cb7.Text = '7. ตั้งรหัสผ่านบัญชี Windows'
     $cb7.Location = New-Object System.Drawing.Point(10, 0); $cb7.Size = New-Object System.Drawing.Size(640, 22)
@@ -2638,6 +2697,7 @@ function Show-SystemSettingsDialog {
     $gb9.Location = New-Object System.Drawing.Point(15, $y); $gb9.Size = New-Object System.Drawing.Size($bw, 100)
     $gb9.Text = ''
     $form.Controls.Add($gb9)
+    Add-GroupBadge $gb9 'B'
     $cb9 = New-Object System.Windows.Forms.CheckBox
     $cb9.Text = "9. Windows Update — ปัจจุบัน: $curWu"
     $cb9.Location = New-Object System.Drawing.Point(10, 0); $cb9.Size = New-Object System.Drawing.Size(640, 22)
@@ -2794,18 +2854,32 @@ function Show-SystemSettingsDialog {
             'ยืนยันดำเนินการตามรายการที่เลือกไว้หรือไม่?', 'ยืนยันการดำเนินการ', 'YesNo', 'Question')
         if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return }
 
-        # Lock the whole dialog for the entire Apply run, not just while
-        # item 8's job is active -- items 1-3/5-7/9 are fast, but item 4
-        # can now run for minutes (see Start-LanguagePackJob) with the UI
-        # thread free the whole time, so every control must stay locked
-        # until everything genuinely finishes, matching item 8's existing
-        # "no other control touchable" guarantee.
-        $batchState.Running = $true
         $dialogLock = @($gb1, $gb2, $gb3, $gb4, $gb5, $gb6, $gb7, $gb9, $gb10, $cb8, $btnElev, $btnCancel, $btnOK)
-        foreach ($c in $dialogLock) { $c.Enabled = $false }
-        $progressBar.Style = 'Blocks'; $progressBar.Value = 0
-        $lblApplyStatus.Text = 'กำลังดำเนินการ...'
-        [System.Windows.Forms.Application]::DoEvents()
+
+        # Everything from here down runs inside try/catch -- a top-level
+        # safety net on top of every individual item's own try/catch. Without
+        # this, an exception thrown anywhere in the synchronous dispatch
+        # below that ISN'T already one of the per-item try/catches (e.g. a
+        # bug in the group-lock bookkeeping, a null-reference somewhere) would
+        # propagate up through this Click handler as a native "Unhandled
+        # exception" dialog with $batchState.Running still stuck $true --
+        # and FormClosing refuses to close the dialog at all while that flag
+        # is true, so the only way out becomes killing the process from Task
+        # Manager. Confirmed as a real field report. The catch here mirrors
+        # $onDOComplete/$onLangComplete's own catch blocks below (which cover
+        # the same class of failure for the async continuation paths).
+        try {
+            # Lock the whole dialog for the entire Apply run, not just while
+            # item 8's job is active -- items 1-3/5-7/9 are fast, but item 4
+            # can now run for minutes (see Start-LanguagePackJob) with the UI
+            # thread free the whole time, so every control must stay locked
+            # until everything genuinely finishes, matching item 8's existing
+            # "no other control touchable" guarantee.
+            $batchState.Running = $true
+            foreach ($c in $dialogLock) { $c.Enabled = $false }
+            $progressBar.Style = 'Blocks'; $progressBar.Value = 0
+            $lblApplyStatus.Text = 'กำลังดำเนินการ...'
+            [System.Windows.Forms.Application]::DoEvents()
 
         # Plain-local aliases of the two $script:-scoped lookup tables used
         # further down inside $continueAfterItem4's closure (items 5/6) --
@@ -3037,14 +3111,33 @@ function Show-SystemSettingsDialog {
                 }
                 $onLangComplete = {
                     param($res)
-                    if ($res.Success) {
-                        if ($setDisplay) { Set-WinUILanguageOverride -Language $tag }
-                        $applied += if ($setDisplay) { '4) ตั้ง Thai เป็น Display (ยืนยันแล้ว)' } else { '4) เพิ่ม Thai เข้ารายการ (ยืนยันแล้ว)' }
-                        $needsRestart = $true
-                    } else {
-                        $errors += "4) Display Language ล้มเหลว: $($res.Error)"
+                    # Wrapped in try/catch (unlike before) because this fires
+                    # from a Timer.Tick deep inside Start-LanguagePackJob, not
+                    # from btnOK's own Click handler call stack -- an
+                    # exception escaping here would surface as a native
+                    # "Unhandled exception" dialog with no code path left to
+                    # reset $batchState.Running back to $false, which is
+                    # exactly what leaves the dialog refusing to close at all
+                    # (FormClosing checks that flag unconditionally) until
+                    # the process is killed from Task Manager.
+                    try {
+                        if ($res.Success) {
+                            if ($setDisplay) { Set-WinUILanguageOverride -Language $tag }
+                            $applied += if ($setDisplay) { '4) ตั้ง Thai เป็น Display (ยืนยันแล้ว)' } else { '4) เพิ่ม Thai เข้ารายการ (ยืนยันแล้ว)' }
+                            $needsRestart = $true
+                        } else {
+                            $errors += "4) Display Language ล้มเหลว: $($res.Error)"
+                        }
+                        & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef $needsLogout
+                    } catch {
+                        $batchState.Running = $false
+                        foreach ($c in $lockRef) { $c.Enabled = $true }
+                        $progressBar.Style = 'Blocks'; $progressBar.Value = 0
+                        $lblApplyStatus.Text = ''
+                        [System.Windows.Forms.MessageBox]::Show(
+                            "เกิดข้อผิดพลาดที่ไม่คาดคิดระหว่างดำเนินการ: $($_.Exception.Message)`nกรุณาตรวจสอบและลองใหม่",
+                            'ผิดพลาด', 'OK', 'Error') | Out-Null
                     }
-                    & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef $needsLogout
                 }.GetNewClosure()
                 $batchState.LangJob = Start-LanguagePackJob -Tag $tag -ProgressBar $progressBar -StatusLabel $lblApplyStatus -OnComplete $onLangComplete
                 return
@@ -3062,15 +3155,38 @@ function Show-SystemSettingsDialog {
             $modeLabelPlain = if ($rbDOOff.Checked) { 'ปิด' } else { 'เปิด' }
             $onDOComplete = {
                 param($res)
-                if ($res.Success) { $applied += "2) Delivery Optimization → $modeLabelPlain" }
-                else { $errors += "2) Delivery Optimization ล้มเหลว: $($res.Error)" }
-                & $continueAfterItem2 $applied $errors $needsRestart $form $dialogLock $false
+                # Same reasoning as $onLangComplete's try/catch below -- this
+                # fires from a Timer.Tick inside Start-DOModeJob, outside
+                # btnOK's own call stack, so an uncaught exception here has
+                # no other path back to resetting $batchState.Running.
+                try {
+                    if ($res.Success) { $applied += "2) Delivery Optimization → $modeLabelPlain" }
+                    else { $errors += "2) Delivery Optimization ล้มเหลว: $($res.Error)" }
+                    & $continueAfterItem2 $applied $errors $needsRestart $form $dialogLock $false
+                } catch {
+                    $batchState.Running = $false
+                    foreach ($c in $dialogLock) { $c.Enabled = $true }
+                    $progressBar.Style = 'Blocks'; $progressBar.Value = 0
+                    $lblApplyStatus.Text = ''
+                    [System.Windows.Forms.MessageBox]::Show(
+                        "เกิดข้อผิดพลาดที่ไม่คาดคิดระหว่างดำเนินการ: $($_.Exception.Message)`nกรุณาตรวจสอบและลองใหม่",
+                        'ผิดพลาด', 'OK', 'Error') | Out-Null
+                }
             }.GetNewClosure()
             $batchState.DOJob = Start-DOModeJob -ModeName $modeName -ProgressBar $progressBar -StatusLabel $lblApplyStatus -OnComplete $onDOComplete
             return
         }
 
         & $continueAfterItem2 $applied $errors $needsRestart $form $dialogLock $false
+        } catch {
+            $batchState.Running = $false
+            foreach ($c in $dialogLock) { $c.Enabled = $true }
+            $progressBar.Style = 'Blocks'; $progressBar.Value = 0
+            $lblApplyStatus.Text = ''
+            [System.Windows.Forms.MessageBox]::Show(
+                "เกิดข้อผิดพลาดที่ไม่คาดคิดระหว่างดำเนินการ: $($_.Exception.Message)`nกรุณาตรวจสอบและลองใหม่",
+                'ผิดพลาด', 'OK', 'Error') | Out-Null
+        }
     })
 
     # Cancel, ตกลง (Apply), and the window's own X all call $form.Close()
