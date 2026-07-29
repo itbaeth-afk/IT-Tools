@@ -6,7 +6,7 @@
 # bar label, specifically so a rebuilt .exe can be told apart from a stale
 # one at a glance during support/bug reports, instead of guessing from
 # build timestamps.
-$script:APP_VERSION = '4.6'
+$script:APP_VERSION = '4.7'
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -1152,7 +1152,26 @@ function Show-MainWindow {
     $btnSysSet.Location = New-Object System.Drawing.Point($labelX, $script:y)
     $btnSysSet.Size = New-Object System.Drawing.Size(110, 38)
     $form.Controls.Add($btnSysSet)
-    $btnSysSet.Add_Click({ Show-SystemSettingsDialog })
+    # Disable the button for the button's own click for the whole time the
+    # dialog is open, not just rely on ShowDialog()'s modality -- building
+    # the dialog (Get-DOMode/Get-AllTimeZones/Get-LocalAccountsList/etc, all
+    # real system I/O) takes real, non-instant time BEFORE ShowDialog() is
+    # ever reached, and nothing blocks this button during that window. A
+    # double-click in that gap would fire Show-SystemSettingsDialog a
+    # second time, building a second, entirely separate dialog instance
+    # (own $batchState, own controls) that could end up overlapping the
+    # first almost exactly (both center on the same parent) -- easy to
+    # mistake for "one window" while two independent Apply flows are
+    # actually live at once. finally guarantees re-enable even if the
+    # dialog throws before ever showing.
+    $btnSysSet.Add_Click({
+        $btnSysSet.Enabled = $false
+        try {
+            Show-SystemSettingsDialog
+        } finally {
+            $btnSysSet.Enabled = $true
+        }
+    })
 
     # Re-pull dropdown options + existing-record info from the server. Useful
     # if admin just added a new department/branch in the web Settings page.
