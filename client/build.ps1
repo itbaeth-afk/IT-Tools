@@ -26,8 +26,12 @@ $cfgPath = Join-Path $scriptDir 'config.json'
 if (-not (Test-Path $srcPath)) { throw "Source not found: $srcPath" }
 if (-not (Test-Path $cfgPath)) { throw "Config not found: $cfgPath" }
 
-$source = Get-Content $srcPath -Raw
-$configText = (Get-Content $cfgPath -Raw).Trim()
+# Use .NET ReadAllText with explicit UTF-8 -- Get-Content without -Encoding
+# uses the system default (Thai Windows-874 on this machine), which silently
+# corrupts UTF-8 Thai characters on read. ReadAllText with UTF8 handles the
+# source file's BOM-less UTF-8 correctly.
+$source = [System.IO.File]::ReadAllText($srcPath, [System.Text.Encoding]::UTF8)
+$configText = ([System.IO.File]::ReadAllText($cfgPath, [System.Text.Encoding]::UTF8)).Trim()
 
 # Sanity check config. Allow the placeholder token when webAppUrl is
 # localhost -- that's a dev/test build that won't be distributed (the
@@ -55,7 +59,10 @@ $outDir   = Join-Path $scriptDir 'output'
 if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
 $outExe   = Join-Path $outDir 'ITAssetSync.exe'
 
-Set-Content -Path $tempPs1 -Value $injected -Encoding UTF8
+# Write WITH BOM so ps2exe auto-detects UTF-8 regardless of system locale.
+# Without BOM, [System.IO.File]::ReadAllText used internally by ps2exe would
+# fall back to the Thai-874 system default and corrupt all Thai strings again.
+[System.IO.File]::WriteAllText($tempPs1, $injected, [System.Text.UTF8Encoding]::new($true))
 
 try {
     Write-Host "Compiling to $outExe ..." -ForegroundColor Cyan

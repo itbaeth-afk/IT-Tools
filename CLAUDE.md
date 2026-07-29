@@ -1213,27 +1213,17 @@ helper rather than adding a new ad-hoc test script.
     was worth keeping given the blast radius, rather than genuinely no
     prompt at all.
 
-### Restart-group mutual exclusion (items 1/3/4 vs. 2/5/6/7/9)
+### 2-Tab Windows Config Dialog (Restart vs No Restart)
 
 Items 1 (Rename), 3 (System Locale), and 4 (Display Language) can leave
-`$needsRestart = $true`; items 2, 5, 6, 7, and 9 never do. Ticking a
-restart-needing item alongside a non-restart one isn't itself a bug (the
-existing shared restart prompt already covers "did anything need it"),
-but it was easy for an admin to lose track of which change was still
-pending a restart when doing both at once — so the two sets are now
-mutually exclusive. `$groupABoxes`/`$groupBBoxes` (+ their `$groupABase`/
-`$groupBBase` "am I even allowed to be enabled at all" snapshots, taken
-right after elevation gating runs on every item 1-9 checkbox) and the
-shared `$syncRestartGroupLock` scriptblock, wired to every group member's
-`CheckedChanged`, enforce this: ticking anything in one set disables
-every *unticked* checkbox in the other set until the ticked set goes back
-to fully empty. Locking is layered strictly on top of the elevation-based
-base state, never instead of it — an unelevated run keeps whatever was
-already `[ต้อง Admin]`-disabled regardless of group state. Items 8
-(winget) and 10 (SmartCleanAI) sit outside both sets entirely and are
-unaffected either way — neither sets or needs this dialog's own restart
-flag, and item 8 already defers its own restart-worthiness question
-until after it finishes (see item 8 above).
+`$needsRestart = $true`; items 2, 5, 6, 7, 8, 9, 10 never do. To prevent
+admins from mixing restart-needing actions with non-restart-needing ones
+and losing track of pending state, the dialog is split into two tabs:
+"ต้องการ Restart" (Tab 1) and "ไม่ต้อง Restart" (Tab 2). Each tab has its
+own independent Apply button. Ticking checkboxes in one tab and applying
+only runs the items in that tab. The action buttons are placed in a 
+`Dock=Bottom` panel to prevent them from falling off-screen on low
+resolutions.
 
 ### Item 7 (password) never restarts — optional logout prompt instead
 
@@ -1241,16 +1231,16 @@ A local account password change is live the instant `Set-LocalUser`
 returns; Windows does not require a restart *or* a forced logout for it
 to take effect (confirmed — this is standard IT practice for resetting a
 local account's password remotely without disrupting an active session).
-So item 7 never sets `$needsRestart`. Instead, when the account item 7
-just changed is the **same account this tool is currently running as**
+So item 7 never sets `$needsRestart` and belongs in Tab 2. Instead, when the
+account item 7 just changed is the **same account this tool is currently running as**
 (`$uName -eq $env:USERNAME`, checked right where the password is applied
-in `$continueAfterItem4`), a separate `$needsLogout` flag is set and
+in the Tab 2 Apply continuation handler), a separate `$needsLogout` flag is set and
 threaded through the same continuation chain as `$applied`/`$errors`/
 `$needsRestart` (including the item 8 deferred-completion path) into
 `$form.Tag`. After `ShowDialog()` returns, `if ($r.NeedsRestart) {
 Show-RestartPrompt } elseif ($r.NeedsLogout) { Show-LogoutPrompt }` —
-restart takes priority on the (currently impossible, given the group
-lock above) chance both were somehow true at once.
+restart takes priority on the (currently impossible, given they are separated
+into different tabs now) chance both were somehow true at once.
 
 `Show-LogoutPrompt` mirrors `Show-RestartPrompt`'s shape (10s
 auto-cancel-to-safe-default countdown, Yes/No) but calls `shutdown.exe
@@ -3386,19 +3376,7 @@ development is unaffected either way.
   `$elevated` is already true, and a child process launched from an
   already-elevated parent inherits that elevation; requesting it again
   would just pop a second, redundant UAC prompt.
-- Don't let a restart-group item (1/3/4) and a non-restart-group item
-  (2/5/6/7/9) be tickable at the same time — see "Restart-group mutual
-  exclusion" under "Windows Config dialog". `$syncRestartGroupLock` must
-  stay wired to every box in both `$groupABoxes`/`$groupBBoxes`, and any
-  new item added to this dialog that sets (or never sets) `$needsRestart`
-  needs to be added to the matching group array, or it'll be tickable
-  alongside the opposite group with no lock at all. Items 8 and 10 are
-  deliberately excluded from both groups — don't add them to either.
-- Don't restore a group-locked checkbox's `.Enabled` to `$true`
-  unconditionally once the opposite group clears — see "Restart-group
-  mutual exclusion". Restore it to that box's own `$groupABase`/
-  `$groupBBase` snapshot instead, or an unelevated run will re-enable an
-  item that should have stayed `[ต้อง Admin]`-disabled the whole time.
+
 - Don't make item 7 (password) set `$needsRestart` or trigger
   `Show-RestartPrompt` — see "Item 7 (password) never restarts" under
   "Windows Config dialog". A local account password change is live

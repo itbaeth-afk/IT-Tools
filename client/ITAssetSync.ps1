@@ -6,7 +6,7 @@
 # bar label, specifically so a rebuilt .exe can be told apart from a stale
 # one at a glance during support/bug reports, instead of guessing from
 # build timestamps.
-$script:APP_VERSION = '4.7'
+$script:APP_VERSION = '4.8'
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -856,50 +856,76 @@ function Show-MainWindow {
     $form = New-Object System.Windows.Forms.Form
     $form.Text = "IT Asset Sync (v$($script:APP_VERSION))"
     $screen  = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    $formH   = [Math]::Min(955, $screen.Height - 40)
-    $form.Size = New-Object System.Drawing.Size(560, $formH)
-    $form.AutoScroll = $true
-    $form.StartPosition = 'CenterScreen'
-    $form.FormBorderStyle = 'FixedDialog'
+    $formW   = [Math]::Min(560, $screen.Width  - 40)
+    $formH   = [Math]::Min(780, $screen.Height - 40)
+    $form.Size        = New-Object System.Drawing.Size($formW, $formH)
+    $form.MinimumSize = New-Object System.Drawing.Size(480, 520)
+    $form.AutoScroll  = $false   # ScrollableContent panel (below) handles scroll
+    $form.StartPosition    = 'CenterScreen'
+    $form.FormBorderStyle  = 'Sizable'
     $form.MaximizeBox = $false
     $form.MinimizeBox = $false
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
-    # Status bar showing the running version -- Dock=Bottom shrinks the
-    # form's own client area automatically (unlike an Anchor'd label),
-    # so it stays correctly pinned to the bottom edge even with
-    # $form.AutoScroll on and content taller than the visible window.
+    # ── Bottom action panel (Dock=Bottom) ────────────────────────────────────
+    # Lives outside the scrollable area so buttons are ALWAYS visible even on
+    # tiny screens — no more "Apply is off the bottom" on 768-px laptops.
+    $bottomPanel = New-Object System.Windows.Forms.Panel
+    $bottomPanel.Dock        = 'Bottom'
+    $bottomPanel.Height      = 100
+    $bottomPanel.BackColor   = [System.Drawing.Color]::FromArgb(245, 246, 248)
+    $form.Controls.Add($bottomPanel)
+
+    # Status bar — Dock=Bottom below the action panel
     $statusBar = New-Object System.Windows.Forms.StatusStrip
-    $statusVersionLabel = New-Object System.Windows.Forms.ToolStripStatusLabel
+    $statusBar.BackColor = [System.Drawing.Color]::FromArgb(240, 241, 243)
+    $statusVersionLabel  = New-Object System.Windows.Forms.ToolStripStatusLabel
     $statusVersionLabel.Text = "เวอร์ชัน $($script:APP_VERSION)"
+    $statusPCLabel = New-Object System.Windows.Forms.ToolStripStatusLabel
+    $statusPCLabel.Text  = "PC: $($SysInfo.PCName)   |   S/N: $($SysInfo.SerialNumber)"
+    $statusPCLabel.Spring = $true
+    $statusPCLabel.TextAlign = 'MiddleRight'
     [void]$statusBar.Items.Add($statusVersionLabel)
+    [void]$statusBar.Items.Add($statusPCLabel)
     $form.Controls.Add($statusBar)
+
+    # ── Scrollable content panel (fills remaining space) ─────────────────────
+    $scrollPanel = New-Object System.Windows.Forms.Panel
+    $scrollPanel.Dock        = 'Fill'
+    $scrollPanel.AutoScroll  = $true
+    $form.Controls.Add($scrollPanel)
+
+    # Controls order matters for Dock: add Fill LAST so it takes the space
+    # between Bottom panels. Bring Fill to front to avoid z-order issues.
+    $scrollPanel.BringToFront()
 
     $labelX = 15
     $inputX = 160
-    $inputW = 370
+    $inputW = 360
     $rowH   = 28
-    $script:y = 15
+    $script:y = 12
 
     function Add-Section {
-        param([string]$Title)
+        param([string]$Title, [System.Windows.Forms.Panel]$Target = $null)
+        $panel = if ($Target) { $Target } else { $scrollPanel }
         $l = New-Object System.Windows.Forms.Label
         $l.Text = $Title
         $l.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
         $l.ForeColor = [System.Drawing.Color]::FromArgb(0, 100, 0)
         $l.Location = New-Object System.Drawing.Point($labelX, $script:y)
-        $l.Size = New-Object System.Drawing.Size(515, 20)
-        $form.Controls.Add($l)
+        $l.Size = New-Object System.Drawing.Size(505, 20)
+        $panel.Controls.Add($l)
         $script:y += 22
     }
 
     function Add-ReadOnlyRow {
-        param([string]$Label, [string]$Value)
+        param([string]$Label, [string]$Value, [System.Windows.Forms.Panel]$Target = $null)
+        $panel = if ($Target) { $Target } else { $scrollPanel }
         $l = New-Object System.Windows.Forms.Label
         $l.Text = $Label
         $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
         $l.Size = New-Object System.Drawing.Size(140, 20)
-        $form.Controls.Add($l)
+        $panel.Controls.Add($l)
 
         $tb = New-Object System.Windows.Forms.TextBox
         $tb.Text = $Value
@@ -907,35 +933,81 @@ function Show-MainWindow {
         $tb.Location = New-Object System.Drawing.Point($inputX, $script:y)
         $tb.Size = New-Object System.Drawing.Size($inputW, 22)
         $tb.BackColor = [System.Drawing.Color]::FromArgb(245, 245, 245)
-        $form.Controls.Add($tb)
+        $panel.Controls.Add($tb)
         $script:y += $rowH
     }
 
     function Add-Separator {
+        param([System.Windows.Forms.Panel]$Target = $null)
+        $panel = if ($Target) { $Target } else { $scrollPanel }
         $sep = New-Object System.Windows.Forms.Label
         $sep.BorderStyle = 'Fixed3D'
         $sep.Location = New-Object System.Drawing.Point($labelX, $script:y)
-        $sep.Size = New-Object System.Drawing.Size(515, 2)
-        $form.Controls.Add($sep)
+        $sep.Size = New-Object System.Drawing.Size(505, 2)
+        $panel.Controls.Add($sep)
         $script:y += 10
     }
 
-    # --- PC info section ---
-    Add-Section 'ข้อมูลเครื่อง (ตรวจจับอัตโนมัติ)'
-    Add-ReadOnlyRow 'ชื่อเครื่อง (PC Name)' $SysInfo.PCName
-    Add-ReadOnlyRow 'เลขเครื่อง (Serial)'   $SysInfo.SerialNumber
-    Add-ReadOnlyRow 'ยี่ห้อ'                $SysInfo.Brand
-    Add-ReadOnlyRow 'รุ่น'                  $SysInfo.Model
-    Add-ReadOnlyRow 'Mainboard'             $SysInfo.Mainboard
-    Add-ReadOnlyRow 'BIOS'                  $SysInfo.BIOSVersion
-    Add-ReadOnlyRow 'CPU'                   $SysInfo.CPU
-    Add-ReadOnlyRow 'CPU Gen'               $SysInfo.CPUGen
-    Add-ReadOnlyRow 'GPU'                   $SysInfo.GPU
-    Add-ReadOnlyRow 'RAM'                   $SysInfo.RAM
-    Add-ReadOnlyRow 'ช่องเสียบ RAM'         $SysInfo.RAMSlots
-    Add-ReadOnlyRow 'ดิสก์'                 $SysInfo.Storage
-    Add-ReadOnlyRow 'OS'                    $SysInfo.OS
-    Add-ReadOnlyRow 'สถานะ Windows'         $SysInfo.WindowsActivation
+    # --- PC info section (collapsible, hidden by default) ---
+    # Toggle button acts as the section header
+    $btnTogglePCInfo = New-Object System.Windows.Forms.Button
+    $btnTogglePCInfo.Text      = '▶ ข้อมูลเครื่อง'
+    $btnTogglePCInfo.Location  = New-Object System.Drawing.Point($labelX, $script:y)
+    $btnTogglePCInfo.Size      = New-Object System.Drawing.Size(505, 26)
+    $btnTogglePCInfo.FlatStyle = 'Flat'
+    $btnTogglePCInfo.TextAlign = 'MiddleLeft'
+    $btnTogglePCInfo.Font      = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $btnTogglePCInfo.ForeColor = [System.Drawing.Color]::FromArgb(0, 100, 0)
+    $btnTogglePCInfo.BackColor = [System.Drawing.Color]::FromArgb(236, 247, 236)
+    $btnTogglePCInfo.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(180, 210, 180)
+    $btnTogglePCInfo.FlatAppearance.BorderSize  = 1
+    $scrollPanel.Controls.Add($btnTogglePCInfo)
+    $script:y += 30
+
+    # Inner panel that holds all read-only rows — hidden by default
+    $pcInfoPanel = New-Object System.Windows.Forms.Panel
+    $pcInfoPanel.Location  = New-Object System.Drawing.Point(0, $script:y)
+    $pcInfoPanel.Size      = New-Object System.Drawing.Size(535, 420)
+    $pcInfoPanel.Visible   = $false
+    $scrollPanel.Controls.Add($pcInfoPanel)
+
+    # Build rows inside pcInfoPanel with local $y tracking
+    $savedY = $script:y
+    $script:y = 4
+    Add-ReadOnlyRow 'ชื่อเครื่อง (PC Name)' $SysInfo.PCName      -Target $pcInfoPanel
+    Add-ReadOnlyRow 'เลขเครื่อง (Serial)'   $SysInfo.SerialNumber -Target $pcInfoPanel
+    Add-ReadOnlyRow 'ยี่ห้อ'                $SysInfo.Brand        -Target $pcInfoPanel
+    Add-ReadOnlyRow 'รุ่น'                  $SysInfo.Model        -Target $pcInfoPanel
+    Add-ReadOnlyRow 'Mainboard'             $SysInfo.Mainboard    -Target $pcInfoPanel
+    Add-ReadOnlyRow 'BIOS'                  $SysInfo.BIOSVersion  -Target $pcInfoPanel
+    Add-ReadOnlyRow 'CPU'                   $SysInfo.CPU          -Target $pcInfoPanel
+    Add-ReadOnlyRow 'CPU Gen'               $SysInfo.CPUGen       -Target $pcInfoPanel
+    Add-ReadOnlyRow 'GPU'                   $SysInfo.GPU          -Target $pcInfoPanel
+    Add-ReadOnlyRow 'RAM'                   $SysInfo.RAM          -Target $pcInfoPanel
+    Add-ReadOnlyRow 'ช่องเสียบ RAM'         $SysInfo.RAMSlots     -Target $pcInfoPanel
+    Add-ReadOnlyRow 'ดิสก์'                 $SysInfo.Storage      -Target $pcInfoPanel
+    Add-ReadOnlyRow 'OS'                    $SysInfo.OS           -Target $pcInfoPanel
+    Add-ReadOnlyRow 'สถานะ Windows'         $SysInfo.WindowsActivation -Target $pcInfoPanel
+    $pcInfoPanelH = $script:y + 4
+    $pcInfoPanel.Height = $pcInfoPanelH
+    $script:y = $savedY
+
+    # Toggle: expand/collapse pcInfoPanel and shift subsequent controls
+    $script:pcInfoExpanded = $false
+    $btnTogglePCInfo.Add_Click({
+        $script:pcInfoExpanded = -not $script:pcInfoExpanded
+        $pcInfoPanel.Visible = $script:pcInfoExpanded
+        $btnTogglePCInfo.Text = if ($script:pcInfoExpanded) { '▼ ข้อมูลเครื่อง' } else { '▶ ข้อมูลเครื่อง' }
+        # Shift all controls below the panel
+        $shift = if ($script:pcInfoExpanded) { $pcInfoPanelH } else { -$pcInfoPanelH }
+        foreach ($c in $scrollPanel.Controls) {
+            if ($c -eq $btnTogglePCInfo) { continue }
+            if ($c -eq $pcInfoPanel)     { continue }
+            if ($c.Top -ge $pcInfoPanel.Top) {
+                $c.Top += $shift
+            }
+        }
+    })
 
     Add-Separator
 
@@ -946,27 +1018,23 @@ function Show-MainWindow {
     $cbStock = New-Object System.Windows.Forms.CheckBox
     $cbStock.Text = '📦 เก็บเป็นสต็อก (ไม่ผูกกับผู้ใช้)'
     $cbStock.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $cbStock.Size = New-Object System.Drawing.Size(515, 22)
+    $cbStock.Size = New-Object System.Drawing.Size(505, 22)
     $cbStock.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
-    $form.Controls.Add($cbStock)
+    $scrollPanel.Controls.Add($cbStock)
     $script:y += 26
 
     $l = New-Object System.Windows.Forms.Label
     $l.Text = 'ชื่อผู้ใช้'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
-    $form.Controls.Add($l)
+    $scrollPanel.Controls.Add($l)
     $cbUser = New-Object System.Windows.Forms.ComboBox
-    # 'DropDown' (not 'DropDownList') so the tech can type to filter -- the
-    # employee list can run long. AutoComplete narrows Items as they type;
-    # ListItems source means it always matches whatever Update-FormState
-    # just populated, no separate custom-source list to keep in sync.
     $cbUser.DropDownStyle = 'DropDown'
     $cbUser.AutoCompleteMode = [System.Windows.Forms.AutoCompleteMode]::SuggestAppend
     $cbUser.AutoCompleteSource = [System.Windows.Forms.AutoCompleteSource]::ListItems
     $cbUser.Location = New-Object System.Drawing.Point($inputX, $script:y)
     $cbUser.Size = New-Object System.Drawing.Size($inputW, 22)
-    $form.Controls.Add($cbUser)
+    $scrollPanel.Controls.Add($cbUser)
     $script:y += $rowH
 
     # Department + Add
@@ -974,12 +1042,12 @@ function Show-MainWindow {
     $l.Text = 'แผนก'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
-    $form.Controls.Add($l)
+    $scrollPanel.Controls.Add($l)
     $cbDept = New-Object System.Windows.Forms.ComboBox
     $cbDept.DropDownStyle = 'DropDownList'
     $cbDept.Location = New-Object System.Drawing.Point($inputX, $script:y)
     $cbDept.Size = New-Object System.Drawing.Size($inputW, 22)
-    $form.Controls.Add($cbDept)
+    $scrollPanel.Controls.Add($cbDept)
     $script:y += $rowH
 
     # Branch (สาขา) -- same pattern as Department, options come from server
@@ -987,12 +1055,12 @@ function Show-MainWindow {
     $l.Text = 'สาขา'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
-    $form.Controls.Add($l)
+    $scrollPanel.Controls.Add($l)
     $cbBranch = New-Object System.Windows.Forms.ComboBox
     $cbBranch.DropDownStyle = 'DropDownList'
     $cbBranch.Location = New-Object System.Drawing.Point($inputX, $script:y)
     $cbBranch.Size = New-Object System.Drawing.Size($inputW, 22)
-    $form.Controls.Add($cbBranch)
+    $scrollPanel.Controls.Add($cbBranch)
     $script:y += $rowH
 
     # Email (with autocomplete: past emails from Sheet + @domain auto-append)
@@ -1000,7 +1068,7 @@ function Show-MainWindow {
     $l.Text = 'อีเมล'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
-    $form.Controls.Add($l)
+    $scrollPanel.Controls.Add($l)
     $tbEmail = New-Object System.Windows.Forms.TextBox
     $tbEmail.Location = New-Object System.Drawing.Point($inputX, $script:y)
     $tbEmail.Size = New-Object System.Drawing.Size($inputW, 22)
@@ -1008,7 +1076,7 @@ function Show-MainWindow {
     $tbEmail.AutoCompleteSource = [System.Windows.Forms.AutoCompleteSource]::CustomSource
     $tbEmail.AutoCompleteCustomSource = New-Object System.Windows.Forms.AutoCompleteStringCollection
     if ($script:Existing -and $script:Existing.Email) { $tbEmail.Text = [string]$script:Existing.Email }
-    $form.Controls.Add($tbEmail)
+    $scrollPanel.Controls.Add($tbEmail)
 
     # On typing '@': if a default domain is configured and we just reached '@', append it (with selection
     # so the user can either keep it by tabbing away or type to overwrite).
@@ -1038,12 +1106,12 @@ function Show-MainWindow {
     $l.Text = 'เบอร์โทร'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
-    $form.Controls.Add($l)
+    $scrollPanel.Controls.Add($l)
     $tbPhone = New-Object System.Windows.Forms.TextBox
     $tbPhone.Location = New-Object System.Drawing.Point($inputX, $script:y)
     $tbPhone.Size = New-Object System.Drawing.Size($inputW, 22)
     if ($script:Existing -and $script:Existing.Phone) { $tbPhone.Text = [string]$script:Existing.Phone }
-    $form.Controls.Add($tbPhone)
+    $scrollPanel.Controls.Add($tbPhone)
     $script:y += $rowH
 
     # Telegram ID (optional — links user to Telegram bot for ticket notifications.
@@ -1053,14 +1121,14 @@ function Show-MainWindow {
     $l.Text = 'Telegram ID'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
-    $form.Controls.Add($l)
+    $scrollPanel.Controls.Add($l)
     $tbTelegram = New-Object System.Windows.Forms.TextBox
     $tbTelegram.Location = New-Object System.Drawing.Point($inputX, $script:y)
     $tbTelegram.Size = New-Object System.Drawing.Size($inputW, 22)
     if ($script:Existing -and $script:Existing.TelegramChatId) {
         $tbTelegram.Text = [string]$script:Existing.TelegramChatId
     }
-    $form.Controls.Add($tbTelegram)
+    $scrollPanel.Controls.Add($tbTelegram)
     $script:y += 2
     $lblTgHint = New-Object System.Windows.Forms.Label
     $lblTgHint.Text = '(ไม่บังคับ — ถาม IT ว่าใช้บอทตัวไหน แล้วพิมพ์ /myid; หรือปล่อยว่างก็ได้)'
@@ -1068,7 +1136,7 @@ function Show-MainWindow {
     $lblTgHint.Size = New-Object System.Drawing.Size($inputW, 16)
     $lblTgHint.ForeColor = [System.Drawing.Color]::FromArgb(110, 110, 110)
     $lblTgHint.Font = New-Object System.Drawing.Font('Segoe UI', 8)
-    $form.Controls.Add($lblTgHint)
+    $scrollPanel.Controls.Add($lblTgHint)
     $script:y += $rowH + 12
 
     # Anti Virus + Add
@@ -1076,22 +1144,22 @@ function Show-MainWindow {
     $l.Text = 'โปรแกรมป้องกันไวรัส'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
-    $form.Controls.Add($l)
+    $scrollPanel.Controls.Add($l)
     $cbAV = New-Object System.Windows.Forms.ComboBox
     $cbAV.DropDownStyle = 'DropDownList'
     $cbAV.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $cbAV.Size = New-Object System.Drawing.Size(260, 22)
-    $form.Controls.Add($cbAV)
+    $cbAV.Size = New-Object System.Drawing.Size(250, 22)
+    $scrollPanel.Controls.Add($cbAV)
     $btnAddAV = New-Object System.Windows.Forms.Button
     $btnAddAV.Text = '+ เพิ่ม'
-    $btnAddAV.Location = New-Object System.Drawing.Point(425, ($script:y - 1))
+    $btnAddAV.Location = New-Object System.Drawing.Point(415, ($script:y - 1))
     $btnAddAV.Size = New-Object System.Drawing.Size(55, 25)
-    $form.Controls.Add($btnAddAV)
+    $scrollPanel.Controls.Add($btnAddAV)
     $btnRemAV = New-Object System.Windows.Forms.Button
     $btnRemAV.Text = '− ลบ'
-    $btnRemAV.Location = New-Object System.Drawing.Point(485, ($script:y - 1))
-    $btnRemAV.Size = New-Object System.Drawing.Size(55, 25)
-    $form.Controls.Add($btnRemAV)
+    $btnRemAV.Location = New-Object System.Drawing.Point(475, ($script:y - 1))
+    $btnRemAV.Size = New-Object System.Drawing.Size(50, 25)
+    $scrollPanel.Controls.Add($btnRemAV)
     $script:y += $rowH
 
     # AV Expire date
@@ -1099,7 +1167,7 @@ function Show-MainWindow {
     $l.Text = 'วันหมดอายุ Antivirus'
     $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
     $l.Size = New-Object System.Drawing.Size(140, 20)
-    $form.Controls.Add($l)
+    $scrollPanel.Controls.Add($l)
     $dtExpire = New-Object System.Windows.Forms.DateTimePicker
     $dtExpire.Format = [System.Windows.Forms.DateTimePickerFormat]::Custom
     $dtExpire.CustomFormat = 'dd/MM/yyyy'
@@ -1111,19 +1179,11 @@ function Show-MainWindow {
     } else {
         $dtExpire.Value = (Get-Date).AddYears(1)
     }
-    $form.Controls.Add($dtExpire)
-    # "No expiry" checkbox -- for AV that ships free/unlimited with Windows
-    # (Defender). Unticked by default for a fresh entry (most paid AV really
-    # does expire); pre-ticked + date picker disabled when reloading a
-    # machine whose record was explicitly saved with no AVExpireDate (an
-    # empty string, not a missing field -- server's _fmt() renders a NULL
-    # antivirus_expiry as "" rather than omitting the key) so a re-run of
-    # the collector doesn't silently reintroduce a fake +1-year expiry and
-    # blow away that "no expiry" state.
+    $scrollPanel.Controls.Add($dtExpire)
     $cbNoExpiry = New-Object System.Windows.Forms.CheckBox
     $cbNoExpiry.Text = 'ไม่มีวันหมดอายุ (เช่น Windows Defender)'
     $cbNoExpiry.Location = New-Object System.Drawing.Point(($inputX + 180), ($script:y + 3))
-    $cbNoExpiry.Size = New-Object System.Drawing.Size(260, 20)
+    $cbNoExpiry.Size = New-Object System.Drawing.Size(250, 20)
     $cbNoExpiry.Checked = [bool]($script:Existing -and
         $script:Existing.PSObject.Properties['AVExpireDate'] -and
         -not $script:Existing.AVExpireDate)
@@ -1132,26 +1192,45 @@ function Show-MainWindow {
         $dtExpire.Enabled = -not $cbNoExpiry.Checked
         Update-Preview
     })
-    $form.Controls.Add($cbNoExpiry)
+    $scrollPanel.Controls.Add($cbNoExpiry)
     $script:y += $rowH + 12
 
-    # Status label (shown when not configured)
+    # Status label (inside scroll area)
     $lblStatus = New-Object System.Windows.Forms.Label
     $lblStatus.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $lblStatus.Size = New-Object System.Drawing.Size(515, 20)
+    $lblStatus.Size = New-Object System.Drawing.Size(505, 36)
     $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
-    $form.Controls.Add($lblStatus)
-    $script:y += 22
+    $scrollPanel.Controls.Add($lblStatus)
+    $script:y += 40
 
-    # --- Action buttons ---
+    # Preview pane (inside scroll area)
+    $lblPrevHeader = New-Object System.Windows.Forms.Label
+    $lblPrevHeader.Text = 'ตัวอย่างข้อมูลที่จะส่ง:'
+    $lblPrevHeader.Location = New-Object System.Drawing.Point($labelX, $script:y)
+    $lblPrevHeader.Size = New-Object System.Drawing.Size(505, 18)
+    $lblPrevHeader.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
+    $scrollPanel.Controls.Add($lblPrevHeader)
+    $script:y += 20
+
+    $tbPreview = New-Object System.Windows.Forms.TextBox
+    $tbPreview.Multiline = $true
+    $tbPreview.ReadOnly = $true
+    $tbPreview.ScrollBars = 'Vertical'
+    $tbPreview.BackColor = [System.Drawing.Color]::FromArgb(248, 249, 250)
+    $tbPreview.Location = New-Object System.Drawing.Point($labelX, $script:y)
+    $tbPreview.Size = New-Object System.Drawing.Size(505, 64)
+    $scrollPanel.Controls.Add($tbPreview)
+    $script:y += 68
+
+    # --- Action buttons (in bottomPanel — always visible) ---
     # API URL + token are embedded in the .exe at build time (see build.ps1),
     # so there is no runtime Settings dialog -- the user just clicks
     # "Send to Cloud". "Windows Config" is the only secondary action.
     $btnSysSet = New-Object System.Windows.Forms.Button
     $btnSysSet.Text = 'ตั้งค่า Windows'
-    $btnSysSet.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $btnSysSet.Size = New-Object System.Drawing.Size(110, 38)
-    $form.Controls.Add($btnSysSet)
+    $btnSysSet.Location = New-Object System.Drawing.Point(10, 8)
+    $btnSysSet.Size = New-Object System.Drawing.Size(110, 36)
+    $bottomPanel.Controls.Add($btnSysSet)
     # Disable the button for the button's own click for the whole time the
     # dialog is open, not just rely on ShowDialog()'s modality -- building
     # the dialog (Get-DOMode/Get-AllTimeZones/Get-LocalAccountsList/etc, all
@@ -1173,13 +1252,11 @@ function Show-MainWindow {
         }
     })
 
-    # Re-pull dropdown options + existing-record info from the server. Useful
-    # if admin just added a new department/branch in the web Settings page.
     $btnRefresh = New-Object System.Windows.Forms.Button
     $btnRefresh.Text = '↻ โหลดใหม่'
-    $btnRefresh.Location = New-Object System.Drawing.Point(128, $script:y)
-    $btnRefresh.Size = New-Object System.Drawing.Size(77, 38)
-    $form.Controls.Add($btnRefresh)
+    $btnRefresh.Location = New-Object System.Drawing.Point(125, 8)
+    $btnRefresh.Size = New-Object System.Drawing.Size(77, 36)
+    $bottomPanel.Controls.Add($btnRefresh)
     $btnRefresh.Add_Click({
         $oldText = $btnRefresh.Text
         $btnRefresh.Enabled = $false; $btnRefresh.Text = '…'
@@ -1194,19 +1271,19 @@ function Show-MainWindow {
 
     $btnSubmit = New-Object System.Windows.Forms.Button
     $btnSubmit.Text = 'ส่งข้อมูล'
-    $btnSubmit.Location = New-Object System.Drawing.Point(208, $script:y)
-    $btnSubmit.Size = New-Object System.Drawing.Size(155, 38)
+    $btnSubmit.Location = New-Object System.Drawing.Point(206, 8)
+    $btnSubmit.Size = New-Object System.Drawing.Size(145, 36)
     $btnSubmit.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
     $btnSubmit.ForeColor = [System.Drawing.Color]::White
     $btnSubmit.FlatStyle = 'Flat'
     $btnSubmit.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-    $form.Controls.Add($btnSubmit)
+    $bottomPanel.Controls.Add($btnSubmit)
 
     $btnLogout = New-Object System.Windows.Forms.Button
     $btnLogout.Text = 'ออกระบบ'
-    $btnLogout.Location = New-Object System.Drawing.Point(366, $script:y)
-    $btnLogout.Size = New-Object System.Drawing.Size(75, 38)
-    $form.Controls.Add($btnLogout)
+    $btnLogout.Location = New-Object System.Drawing.Point(355, 8)
+    $btnLogout.Size = New-Object System.Drawing.Size(75, 36)
+    $bottomPanel.Controls.Add($btnLogout)
     $btnLogout.Add_Click({
         Clear-Session
         $script:LogoutRequested = $true
@@ -1215,31 +1292,17 @@ function Show-MainWindow {
 
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text = 'ปิด'
-    $btnClose.Location = New-Object System.Drawing.Point(444, $script:y)
-    $btnClose.Size = New-Object System.Drawing.Size(68, 38)
-    $form.Controls.Add($btnClose)
-    $script:y += 46
+    $btnClose.Location = New-Object System.Drawing.Point(434, 8)
+    $btnClose.Size = New-Object System.Drawing.Size(60, 36)
+    $bottomPanel.Controls.Add($btnClose)
 
-    # Preview pane: read-only summary of what *will* be sent on submit.
-    # Keeps the user from accidentally submitting the wrong branch/dept
-    # (especially right after the Stock checkbox flips fields on/off).
-    $lblPrevHeader = New-Object System.Windows.Forms.Label
-    $lblPrevHeader.Text = 'ตัวอย่างข้อมูลที่จะส่ง:'
-    $lblPrevHeader.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $lblPrevHeader.Size = New-Object System.Drawing.Size(515, 18)
-    $lblPrevHeader.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
-    $form.Controls.Add($lblPrevHeader)
-    $script:y += 20
-
-    $tbPreview = New-Object System.Windows.Forms.TextBox
-    $tbPreview.Multiline = $true
-    $tbPreview.ReadOnly = $true
-    $tbPreview.ScrollBars = 'Vertical'
-    $tbPreview.BackColor = [System.Drawing.Color]::FromArgb(248, 249, 250)
-    $tbPreview.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $tbPreview.Size = New-Object System.Drawing.Size(515, 70)
-    $form.Controls.Add($tbPreview)
-    $script:y += 75
+    # Second row in bottomPanel: separator + owner label
+    $lblOwner = New-Object System.Windows.Forms.Label
+    $lblOwner.Location  = New-Object System.Drawing.Point(10, 52)
+    $lblOwner.Size      = New-Object System.Drawing.Size(510, 18)
+    $lblOwner.Font      = New-Object System.Drawing.Font('Segoe UI', 8)
+    $lblOwner.ForeColor = [System.Drawing.Color]::FromArgb(100, 100, 100)
+    $bottomPanel.Controls.Add($lblOwner)
 
     function Apply-EmployeeLock {
         param($emp)
@@ -1420,6 +1483,7 @@ function Show-MainWindow {
             $btnSubmit.Enabled   = $false
             $lblStatus.Text      = "เครื่องนี้ลงทะเบียนไว้กับ: $($script:Existing.User) — ติดต่อแอดมินเพื่อแก้ไข"
             $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(160, 80, 0)
+            $lblOwner.Text       = "เครื่องนี้ลงทะเบียนไว้กับ: $($script:Existing.User) — ติดต่อแอดมินเพื่อแก้ไข"
         }
     }
     Update-FormState
@@ -2211,122 +2275,137 @@ function Test-ValidComputerName {
 
 # --- The dialog ------------------------------------------------------------
 function Show-SystemSettingsDialog {
-    # Replacement design: each section has a master CheckBox ("ทำข้อนี้").
-    # Children are disabled until the box is ticked. One "ตกลง (Apply)" button
-    # at the bottom applies all ticked sections in order. If any of the
-    # applied actions need a restart (Rename, System Locale), we then pop up
-    # an auto-closing prompt offering shutdown /r /t 10.
+    # Redesigned with TabControl: Tab1 = items that need Restart (1,3,4);
+    # Tab2 = items that don't need Restart (2,5,6,7,8,9,10).
+    # Each tab has its own Apply button in a Dock=Bottom panel so buttons
+    # are never cut off on low-resolution screens.
     $elevated = Test-IsElevated
 
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Windows Config (ตั้งค่าระบบ Windows) — v$($script:APP_VERSION)"
+    $form.Text = "Windows Config — v$($script:APP_VERSION)"
     $screen2 = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    $formH2  = [Math]::Min(845, $screen2.Height - 40)
-    $form.Size = New-Object System.Drawing.Size(700, $formH2)
-    $form.AutoScroll = $true
-    $form.StartPosition = 'CenterParent'
-    $form.FormBorderStyle = 'FixedDialog'
-    # MinimizeBox is deliberately true (unlike other dialogs in this file)
-    # -- item 4/8 can run for minutes, and the user must be able to
-    # minimize this window out of the way while that's happening instead
-    # of being stuck staring at a locked dialog.
+    $formW2  = [Math]::Min(700, $screen2.Width  - 40)
+    $formH2  = [Math]::Min(820, $screen2.Height - 40)
+    $form.Size        = New-Object System.Drawing.Size($formW2, $formH2)
+    $form.MinimumSize = New-Object System.Drawing.Size(620, 540)
+    $form.StartPosition    = 'CenterParent'
+    $form.FormBorderStyle  = 'Sizable'
     $form.MaximizeBox = $false; $form.MinimizeBox = $true
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
-    # Status bar showing the running version -- see the same StatusStrip
-    # note in Show-MainWindow. Given how much back-and-forth "is this
-    # actually the new build" has already cost debugging this exact
-    # dialog, this is the fast, unambiguous way to confirm at a glance.
+    # Status bar
     $statusBar2 = New-Object System.Windows.Forms.StatusStrip
+    $statusBar2.BackColor = [System.Drawing.Color]::FromArgb(240, 241, 243)
     $statusVersionLabel2 = New-Object System.Windows.Forms.ToolStripStatusLabel
     $statusVersionLabel2.Text = "เวอร์ชัน $($script:APP_VERSION)"
+    $statusAdminLabel2 = New-Object System.Windows.Forms.ToolStripStatusLabel
+    $statusAdminLabel2.Spring = $true
+    $statusAdminLabel2.TextAlign = 'MiddleRight'
+    if ($elevated) {
+        $statusAdminLabel2.Text      = 'Administrator'
+        $statusAdminLabel2.ForeColor = [System.Drawing.Color]::FromArgb(0, 120, 0)
+    } else {
+        $statusAdminLabel2.Text      = 'ไม่ใช่ Administrator — บางข้อถูกล็อก'
+        $statusAdminLabel2.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+    }
     [void]$statusBar2.Items.Add($statusVersionLabel2)
+    [void]$statusBar2.Items.Add($statusAdminLabel2)
     $form.Controls.Add($statusBar2)
 
-    # --- Banner + instruction ---
-    $lblWarn = New-Object System.Windows.Forms.Label
-    $lblWarn.Location = New-Object System.Drawing.Point(15, 10)
-    $lblWarn.Size = New-Object System.Drawing.Size(660, 22)
-    if ($elevated) {
-        $lblWarn.Text = '✔ Administrator — แก้ได้ทุกข้อ'
-        $lblWarn.ForeColor = [System.Drawing.Color]::FromArgb(0, 120, 0)
-    } else {
-        # Items 6 (Time Zone), 7 (account password), 9 (Windows Update), and
-        # 10 (SmartCleanAI) are all gated by $elevated below same as 1/2/3 --
-        # this banner used to only list 1, 2, 3, and the "เพิ่ม Thai"
-        # sub-option of 4, silently leaving 6 out even though cb6 was already
-        # being disabled. Keep this list in sync with every
-        # `if (-not $elevated) { ... }` gate below -- items 9 and 10 were
-        # added alongside this comment, don't repeat that mistake. Item 2
-        # is back on this list -- it writes a real system setting again
-        # (see "2. Delivery Optimization" above), so it needs admin same as
-        # before.
-        $lblWarn.Text = '⚠ ไม่ได้รันแบบ Administrator — ข้อ 1, 2, 3, 6, 7, 9, 10, "เพิ่ม Thai" ของข้อ 4 จะถูกล็อก'
-        $lblWarn.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
-    }
-    $form.Controls.Add($lblWarn)
+    # Shared Apply state object — same pattern as before
+    $batchState = [pscustomobject]@{ Running = $false; WingetJob = $null; LangJob = $null; DOJob = $null }
 
-    $instr = New-Object System.Windows.Forms.Label
-    $instr.Text = 'ติ๊กข้อที่ต้องการ → เลือกค่า → กด "ตกลง" ให้ทำทั้งหมดในคราวเดียว'
-    $instr.Location = New-Object System.Drawing.Point(15, 34)
-    $instr.Size = New-Object System.Drawing.Size(660, 18)
-    $instr.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
-    $form.Controls.Add($instr)
+    # ── TabControl (fills the form) ──────────────────────────────────────────
+    $tabCtrl = New-Object System.Windows.Forms.TabControl
+    $tabCtrl.Dock = 'Fill'
+    $tabCtrl.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $form.Controls.Add($tabCtrl)
+    $tabCtrl.BringToFront()
 
-    # Items 1/3/4 need a restart to fully take effect; items 2/5/6/7/9 don't.
-    # Mixing the two in one Apply run is harmless on its own (the shared
-    # restart prompt at the end already covers "did anything need it"), but
-    # ticking them together makes it easy to lose track of which change is
-    # still pending a restart -- so the two sets are mutually exclusive:
-    # ticking anything in one set locks every checkbox in the other set
-    # until this set is cleared back to nothing. Items 8 (winget) and 10
-    # (SmartCleanAI) sit outside both sets and are unaffected -- neither
-    # one sets/needs this dialog's own restart flag.
-    $instrGroup = New-Object System.Windows.Forms.Label
-    $instrGroup.Text = 'กลุ่ม A (ต้อง Restart): ข้อ 1, 3, 4  —  กลุ่ม B (ไม่ต้อง Restart): ข้อ 2, 5, 6, 7, 9  —  ติ๊กได้ทีละกลุ่มเท่านั้น'
-    $instrGroup.Location = New-Object System.Drawing.Point(15, 52)
-    $instrGroup.Size = New-Object System.Drawing.Size(660, 18)
-    $instrGroup.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
-    $instrGroup.Font = New-Object System.Drawing.Font('Segoe UI', 8, [System.Drawing.FontStyle]::Italic)
-    $form.Controls.Add($instrGroup)
+    $tabRestart   = New-Object System.Windows.Forms.TabPage
+    $tabRestart.Text    = 'ต้องการ Restart'
+    $tabRestart.Padding = New-Object System.Windows.Forms.Padding(8)
+    $tabNoRestart = New-Object System.Windows.Forms.TabPage
+    $tabNoRestart.Text    = 'ไม่ต้อง Restart'
+    $tabNoRestart.Padding = New-Object System.Windows.Forms.Padding(8)
+    $tabCtrl.TabPages.AddRange(@($tabRestart, $tabNoRestart))
 
-    $y = 78
-    $bw = 660
+    # Helper: create Dock=Bottom panel with Apply + Elev + progress for a tab
+    function New-TabBottomPanel {
+        param([System.Windows.Forms.TabPage]$Tab, [string]$ApplyText)
+        $bp = New-Object System.Windows.Forms.Panel
+        $bp.Dock   = 'Bottom'
+        $bp.Height = 90
+        $bp.BackColor = [System.Drawing.Color]::FromArgb(245, 246, 248)
+        $Tab.Controls.Add($bp)
 
-    # Small colored corner badge naming which restart-group a GroupBox
-    # belongs to -- the single italic instruction line above already says
-    # "1, 3, 4 = A" / "2, 5, 6, 7, 9 = B" once, but a per-item badge means
-    # the answer is visible right on the item itself without having to
-    # scroll back up and cross-reference numbers. Deliberately a label
-    # inside each GroupBox (not text appended onto the checkbox itself) so
-    # it never has to compete for space with each item's own dynamic
-    # "ปัจจุบัน: ..." status text.
-    function Add-GroupBadge {
-        param([System.Windows.Forms.GroupBox]$Box, [string]$Group)
         $lbl = New-Object System.Windows.Forms.Label
-        $lbl.Location = New-Object System.Drawing.Point(($Box.Width - 190), 4)
-        $lbl.Size = New-Object System.Drawing.Size(180, 16)
-        $lbl.TextAlign = 'MiddleRight'
-        $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 7.5, [System.Drawing.FontStyle]::Bold)
-        if ($Group -eq 'A') {
-            $lbl.Text = 'กลุ่ม A: ต้อง Restart'
-            $lbl.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
-        } else {
-            $lbl.Text = 'กลุ่ม B: ไม่ต้อง Restart'
-            $lbl.ForeColor = [System.Drawing.Color]::FromArgb(0, 110, 0)
+        $lbl.Location  = New-Object System.Drawing.Point(8, 6)
+        $lbl.Size      = New-Object System.Drawing.Size(620, 18)
+        $lbl.ForeColor = [System.Drawing.Color]::FromArgb(0, 90, 160)
+        $lbl.Font      = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+        $bp.Controls.Add($lbl)
+
+        $pb = New-Object System.Windows.Forms.ProgressBar
+        $pb.Location = New-Object System.Drawing.Point(8, 28)
+        $pb.Size     = New-Object System.Drawing.Size(630, 18)
+        $pb.Minimum  = 0; $pb.Maximum = 100; $pb.Value = 0
+        $bp.Controls.Add($pb)
+
+        $btnElev2 = New-Object System.Windows.Forms.Button
+        $btnElev2.Text     = 'เปิดใหม่แบบ Administrator'
+        $btnElev2.Location = New-Object System.Drawing.Point(8, 54)
+        $btnElev2.Size     = New-Object System.Drawing.Size(200, 30)
+        $btnElev2.Enabled  = (-not $elevated)
+        $btnElev2.Add_Click({ Restart-Elevated })
+        $bp.Controls.Add($btnElev2)
+
+        $btnApply = New-Object System.Windows.Forms.Button
+        $btnApply.Text      = $ApplyText
+        $btnApply.Location  = New-Object System.Drawing.Point(430, 54)
+        $btnApply.Size      = New-Object System.Drawing.Size(115, 30)
+        $btnApply.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
+        $btnApply.ForeColor = [System.Drawing.Color]::White
+        $btnApply.FlatStyle = 'Flat'
+        $btnApply.Font      = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+        $bp.Controls.Add($btnApply)
+
+        $btnCancelT = New-Object System.Windows.Forms.Button
+        $btnCancelT.Text     = 'ยกเลิก'
+        $btnCancelT.Location = New-Object System.Drawing.Point(552, 54)
+        $btnCancelT.Size     = New-Object System.Drawing.Size(90, 30)
+        $bp.Controls.Add($btnCancelT)
+
+        return [pscustomobject]@{
+            Panel       = $bp
+            StatusLbl   = $lbl
+            ProgressBar = $pb
+            BtnApply    = $btnApply
+            BtnCancel   = $btnCancelT
         }
-        $Box.Controls.Add($lbl)
-        $lbl.BringToFront()
     }
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # TAB 1: ต้องการ Restart  (items 1, 3, 4)
+    # ─────────────────────────────────────────────────────────────────────────
+    $t1 = New-TabBottomPanel -Tab $tabRestart -ApplyText 'Apply & Restart'
+
+    $t1Scroll = New-Object System.Windows.Forms.Panel
+    $t1Scroll.Dock       = 'Fill'
+    $t1Scroll.AutoScroll = $true
+    $tabRestart.Controls.Add($t1Scroll)
+    $t1Scroll.BringToFront()
+
+    $bw = 630; $y = 8
 
     # ----- 1. Rename Computer -----
     $gb1 = New-Object System.Windows.Forms.GroupBox
-    $gb1.Location = New-Object System.Drawing.Point(15, $y); $gb1.Size = New-Object System.Drawing.Size($bw, 78)
+    $gb1.Location = New-Object System.Drawing.Point(8, $y); $gb1.Size = New-Object System.Drawing.Size($bw, 78)
     $gb1.Text = ''
-    $form.Controls.Add($gb1)
+    $t1Scroll.Controls.Add($gb1)
     $cb1 = New-Object System.Windows.Forms.CheckBox
-    $cb1.Text = "1. Rename Computer — ปัจจุบัน: $env:COMPUTERNAME"
-    $cb1.Location = New-Object System.Drawing.Point(10, 0); $cb1.Size = New-Object System.Drawing.Size(640, 22)
+    $cb1.Text = "Rename Computer — ปัจจุบัน: $env:COMPUTERNAME"
+    $cb1.Location = New-Object System.Drawing.Point(10, 0); $cb1.Size = New-Object System.Drawing.Size(610, 22)
     $cb1.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     if (-not $elevated) { $cb1.Enabled = $false; $cb1.Text += '  [ต้อง Admin]' }
     $gb1.Controls.Add($cb1)
@@ -2338,68 +2417,21 @@ function Show-SystemSettingsDialog {
     $gb1.Controls.Add($tbNewName)
     $lblNNHint = New-Object System.Windows.Forms.Label
     $lblNNHint.Text = '(A-Z 0-9 - ไม่เกิน 15 ตัว, ต้องรีสตาร์ท)'
-    $lblNNHint.Location = New-Object System.Drawing.Point(400, 41); $lblNNHint.Size = New-Object System.Drawing.Size(250, 18)
+    $lblNNHint.Location = New-Object System.Drawing.Point(395, 41); $lblNNHint.Size = New-Object System.Drawing.Size(230, 18)
     $lblNNHint.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
     $gb1.Controls.Add($lblNNHint)
     $cb1.Add_CheckedChanged({ $tbNewName.Enabled = $cb1.Checked })
-    $y += 78 + 6
-
-    # ----- 2. Delivery Optimization -----
-    # Back to checkbox + Apply, same shape as every other item -- deliberate
-    # decision after trying two other designs, each with a real, confirmed
-    # problem: `Set-DODownloadMode` (Invoke-CimMethod under the hood) hangs
-    # the whole dialog indefinitely when called on this dialog's STA UI
-    # thread (fixed below by running it on a background MTA Runspace, same
-    # architecture as Start-LanguagePackJob), and it also writes to the
-    # same registry-backed provider tree Group Policy/Intune/MDM use --
-    # Windows Settings shows "Some of these settings are managed by your
-    # organization" and permanently greys the real toggle the moment
-    # anything writes there via that channel (confirmed via
-    # `Get-DOConfig`'s `DownloadModeProvider` reporting `AdminProvider`,
-    # which has no documented "clear"/"unset" method anywhere in the
-    # `DeliveryOptimization` module -- once set this way, the real Settings
-    # page's toggle stays locked, deliberately, by Windows' own design).
-    # A read-only-status-plus-"open the real Settings page" version was
-    # shipped instead to sidestep that lock entirely -- explicitly reverted
-    # per user decision: the org-managed lock on the real Settings page is
-    # an accepted, understood tradeoff now, and controlling it from here
-    # (same as every other item) is worth more than keeping that one page's
-    # toggle clickable. Only two options are offered (ปิด/เปิด, i.e.
-    # CdnOnly/Internet) rather than the original three -- "LAN เท่านั้น" was
-    # dropped at the user's request to keep this a simple on/off choice.
-    $curDO = Get-DOMode
-    $doLabel = if ($script:DOModeLabels.Contains($curDO)) { $script:DOModeLabels[$curDO] } else { "Unknown ($curDO)" }
-    $gb2 = New-Object System.Windows.Forms.GroupBox
-    $gb2.Location = New-Object System.Drawing.Point(15, $y); $gb2.Size = New-Object System.Drawing.Size($bw, 78)
-    $gb2.Text = ''
-    $form.Controls.Add($gb2)
-    $cb2 = New-Object System.Windows.Forms.CheckBox
-    $cb2.Text = "2. Delivery Optimization — สถานะปัจจุบัน: $doLabel"
-    $cb2.Location = New-Object System.Drawing.Point(10, 0); $cb2.Size = New-Object System.Drawing.Size(640, 22)
-    $cb2.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    if (-not $elevated) { $cb2.Enabled = $false; $cb2.Text += '  [ต้อง Admin]' }
-    $gb2.Controls.Add($cb2)
-    $rbDOOff = New-Object System.Windows.Forms.RadioButton
-    $rbDOOff.Text = 'ปิด'; $rbDOOff.Location = New-Object System.Drawing.Point(30, 41); $rbDOOff.Size = New-Object System.Drawing.Size(100, 22); $rbDOOff.Enabled = $false
-    $rbDOOn = New-Object System.Windows.Forms.RadioButton
-    $rbDOOn.Text = 'เปิด'; $rbDOOn.Location = New-Object System.Drawing.Point(140, 41); $rbDOOn.Size = New-Object System.Drawing.Size(100, 22); $rbDOOn.Enabled = $false
-    $gb2.Controls.AddRange(@($rbDOOff, $rbDOOn))
-    if ($curDO -eq 0) { $rbDOOff.Checked = $true } else { $rbDOOn.Checked = $true }
-    $cb2.Add_CheckedChanged({
-        $en = $cb2.Checked
-        $rbDOOff.Enabled = $en; $rbDOOn.Enabled = $en
-    })
-    $y += 78 + 6
+    $y += 78 + 8
 
     # ----- 3. System Locale -----
     $sysLoc = Get-SystemLocaleName
     $gb3 = New-Object System.Windows.Forms.GroupBox
-    $gb3.Location = New-Object System.Drawing.Point(15, $y); $gb3.Size = New-Object System.Drawing.Size($bw, 78)
+    $gb3.Location = New-Object System.Drawing.Point(8, $y); $gb3.Size = New-Object System.Drawing.Size($bw, 78)
     $gb3.Text = ''
-    $form.Controls.Add($gb3)
+    $t1Scroll.Controls.Add($gb3)
     $cb3 = New-Object System.Windows.Forms.CheckBox
-    $cb3.Text = "3. System Locale (non-Unicode) — ปัจจุบัน: $sysLoc"
-    $cb3.Location = New-Object System.Drawing.Point(10, 0); $cb3.Size = New-Object System.Drawing.Size(640, 22)
+    $cb3.Text = "System Locale (non-Unicode) — ปัจจุบัน: $sysLoc"
+    $cb3.Location = New-Object System.Drawing.Point(10, 0); $cb3.Size = New-Object System.Drawing.Size(610, 22)
     $cb3.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     if (-not $elevated) { $cb3.Enabled = $false; $cb3.Text += '  [ต้อง Admin]' }
     $gb3.Controls.Add($cb3)
@@ -2413,54 +2445,85 @@ function Show-SystemSettingsDialog {
     $lblLocHint.Text = '(ต้องรีสตาร์ท)'; $lblLocHint.Location = New-Object System.Drawing.Point(400, 44); $lblLocHint.Size = New-Object System.Drawing.Size(200, 18)
     $lblLocHint.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
     $gb3.Controls.Add($lblLocHint)
-    $cb3.Add_CheckedChanged({
-        $en = $cb3.Checked
-        $rbLocTH.Enabled = $en; $rbLocEN.Enabled = $en
-    })
-    $y += 78 + 6
+    $cb3.Add_CheckedChanged({ $en = $cb3.Checked; $rbLocTH.Enabled = $en; $rbLocEN.Enabled = $en })
+    $y += 78 + 8
 
     # ----- 4. Display Language -----
     $dispLang = Get-DisplayLanguageTag
     $listLangs = Get-LanguageListTags
     $hasTh = ($listLangs -contains 'th-TH')
     $gb4 = New-Object System.Windows.Forms.GroupBox
-    $gb4.Location = New-Object System.Drawing.Point(15, $y); $gb4.Size = New-Object System.Drawing.Size($bw, 122)
+    $gb4.Location = New-Object System.Drawing.Point(8, $y); $gb4.Size = New-Object System.Drawing.Size($bw, 122)
     $gb4.Text = ''
-    $form.Controls.Add($gb4)
+    $t1Scroll.Controls.Add($gb4)
     $cb4 = New-Object System.Windows.Forms.CheckBox
-    $cb4.Text = "4. Display Language — ปัจจุบัน: $dispLang   |   ในรายการ: $($listLangs -join ', ')"
-    $cb4.Location = New-Object System.Drawing.Point(10, 0); $cb4.Size = New-Object System.Drawing.Size(640, 22)
+    $cb4.Text = "Display Language — ปัจจุบัน: $dispLang   |   ในรายการ: $($listLangs -join ', ')"
+    $cb4.Location = New-Object System.Drawing.Point(10, 0); $cb4.Size = New-Object System.Drawing.Size(610, 22)
     $cb4.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     $gb4.Controls.Add($cb4)
     $rbDispAdd = New-Object System.Windows.Forms.RadioButton
     $rbDispAdd.Text = 'เพิ่ม Thai เข้ารายการ + ติดตั้ง language pack (ต้อง Admin)'
-    $rbDispAdd.Location = New-Object System.Drawing.Point(30, 30); $rbDispAdd.Size = New-Object System.Drawing.Size(600, 22); $rbDispAdd.Enabled = $false
+    $rbDispAdd.Location = New-Object System.Drawing.Point(30, 30); $rbDispAdd.Size = New-Object System.Drawing.Size(590, 22); $rbDispAdd.Enabled = $false
     $rbDispSetTh = New-Object System.Windows.Forms.RadioButton
     $rbDispSetTh.Text = 'ตั้ง Thai เป็น Windows Display Language'
-    $rbDispSetTh.Location = New-Object System.Drawing.Point(30, 56); $rbDispSetTh.Size = New-Object System.Drawing.Size(600, 22); $rbDispSetTh.Enabled = $false
+    $rbDispSetTh.Location = New-Object System.Drawing.Point(30, 56); $rbDispSetTh.Size = New-Object System.Drawing.Size(590, 22); $rbDispSetTh.Enabled = $false
     $rbDispSetEn = New-Object System.Windows.Forms.RadioButton
     $rbDispSetEn.Text = 'ตั้ง English เป็น Windows Display Language'
-    $rbDispSetEn.Location = New-Object System.Drawing.Point(30, 82); $rbDispSetEn.Size = New-Object System.Drawing.Size(600, 22); $rbDispSetEn.Enabled = $false
+    $rbDispSetEn.Location = New-Object System.Drawing.Point(30, 82); $rbDispSetEn.Size = New-Object System.Drawing.Size(590, 22); $rbDispSetEn.Enabled = $false
     $gb4.Controls.AddRange(@($rbDispAdd, $rbDispSetTh, $rbDispSetEn))
     if (-not $hasTh) { $rbDispAdd.Checked = $true } else { $rbDispSetTh.Checked = $true }
     $cb4.Add_CheckedChanged({
         $en = $cb4.Checked
-        $rbDispAdd.Enabled = ($en -and $elevated)   # only Add needs admin
+        $rbDispAdd.Enabled   = ($en -and $elevated)
         $rbDispSetTh.Enabled = $en
         $rbDispSetEn.Enabled = $en
     })
-    $y += 122 + 6
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # TAB 2: ไม่ต้อง Restart  (items 2, 5, 6, 7, 8, 9, 10)
+    # ─────────────────────────────────────────────────────────────────────────
+    $t2 = New-TabBottomPanel -Tab $tabNoRestart -ApplyText 'Apply'
+
+    $t2Scroll = New-Object System.Windows.Forms.Panel
+    $t2Scroll.Dock       = 'Fill'
+    $t2Scroll.AutoScroll = $true
+    $tabNoRestart.Controls.Add($t2Scroll)
+    $t2Scroll.BringToFront()
+
+    $y2 = 8
+
+    # ----- 2. Delivery Optimization -----
+    $curDO = Get-DOMode
+    $doLabel = if ($script:DOModeLabels.Contains($curDO)) { $script:DOModeLabels[$curDO] } else { "Unknown ($curDO)" }
+    $gb2 = New-Object System.Windows.Forms.GroupBox
+    $gb2.Location = New-Object System.Drawing.Point(8, $y2); $gb2.Size = New-Object System.Drawing.Size($bw, 78)
+    $gb2.Text = ''
+    $t2Scroll.Controls.Add($gb2)
+    $cb2 = New-Object System.Windows.Forms.CheckBox
+    $cb2.Text = "Delivery Optimization — สถานะปัจจุบัน: $doLabel"
+    $cb2.Location = New-Object System.Drawing.Point(10, 0); $cb2.Size = New-Object System.Drawing.Size(610, 22)
+    $cb2.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    if (-not $elevated) { $cb2.Enabled = $false; $cb2.Text += '  [ต้อง Admin]' }
+    $gb2.Controls.Add($cb2)
+    $rbDOOff = New-Object System.Windows.Forms.RadioButton
+    $rbDOOff.Text = 'ปิด'; $rbDOOff.Location = New-Object System.Drawing.Point(30, 41); $rbDOOff.Size = New-Object System.Drawing.Size(100, 22); $rbDOOff.Enabled = $false
+    $rbDOOn = New-Object System.Windows.Forms.RadioButton
+    $rbDOOn.Text = 'เปิด'; $rbDOOn.Location = New-Object System.Drawing.Point(140, 41); $rbDOOn.Size = New-Object System.Drawing.Size(100, 22); $rbDOOn.Enabled = $false
+    $gb2.Controls.AddRange(@($rbDOOff, $rbDOOn))
+    if ($curDO -eq 0) { $rbDOOff.Checked = $true } else { $rbDOOn.Checked = $true }
+    $cb2.Add_CheckedChanged({ $en = $cb2.Checked; $rbDOOff.Enabled = $en; $rbDOOn.Enabled = $en })
+    $y2 += 78 + 8
 
     # ----- 5. Input Hotkey -----
     $curHk = Get-InputHotkeyCode
     $curHkLabel = if ($script:HotkeyLabels.Contains($curHk)) { $script:HotkeyLabels[$curHk] } else { "Unknown ($curHk)" }
     $gb5 = New-Object System.Windows.Forms.GroupBox
-    $gb5.Location = New-Object System.Drawing.Point(15, $y); $gb5.Size = New-Object System.Drawing.Size($bw, 78)
+    $gb5.Location = New-Object System.Drawing.Point(8, $y2); $gb5.Size = New-Object System.Drawing.Size($bw, 78)
     $gb5.Text = ''
-    $form.Controls.Add($gb5)
+    $t2Scroll.Controls.Add($gb5)
     $cb5 = New-Object System.Windows.Forms.CheckBox
-    $cb5.Text = "5. Switch Input Language Hotkey — ปัจจุบัน: $curHkLabel"
-    $cb5.Location = New-Object System.Drawing.Point(10, 0); $cb5.Size = New-Object System.Drawing.Size(640, 22)
+    $cb5.Text = "Switch Input Language Hotkey — ปัจจุบัน: $curHkLabel"
+    $cb5.Location = New-Object System.Drawing.Point(10, 0); $cb5.Size = New-Object System.Drawing.Size(610, 22)
     $cb5.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     $gb5.Controls.Add($cb5)
     $rbHk3 = New-Object System.Windows.Forms.RadioButton
@@ -2470,789 +2533,407 @@ function Show-SystemSettingsDialog {
     $rbHk1 = New-Object System.Windows.Forms.RadioButton
     $rbHk1.Text = 'L Alt + Shift'; $rbHk1.Location = New-Object System.Drawing.Point(270, 41); $rbHk1.Size = New-Object System.Drawing.Size(120, 22); $rbHk1.Enabled = $false
     $rbHk4 = New-Object System.Windows.Forms.RadioButton
-    $rbHk4.Text = 'Grave Accent (`)'; $rbHk4.Location = New-Object System.Drawing.Point(395, 41); $rbHk4.Size = New-Object System.Drawing.Size(170, 22); $rbHk4.Enabled = $false
+    $rbHk4.Text = 'Grave Accent (` )'; $rbHk4.Location = New-Object System.Drawing.Point(395, 41); $rbHk4.Size = New-Object System.Drawing.Size(170, 22); $rbHk4.Enabled = $false
     $gb5.Controls.AddRange(@($rbHk1, $rbHk2, $rbHk3, $rbHk4))
     switch ($curHk) { '1' { $rbHk1.Checked=$true } '2' { $rbHk2.Checked=$true } '3' { $rbHk3.Checked=$true } '4' { $rbHk4.Checked=$true } default { $rbHk3.Checked=$true } }
-    $cb5.Add_CheckedChanged({
-        $en = $cb5.Checked
-        $rbHk1.Enabled = $en; $rbHk2.Enabled = $en; $rbHk3.Enabled = $en; $rbHk4.Enabled = $en
-    })
-    $y += 78 + 6
+    $cb5.Add_CheckedChanged({ $en = $cb5.Checked; $rbHk1.Enabled=$en; $rbHk2.Enabled=$en; $rbHk3.Enabled=$en; $rbHk4.Enabled=$en })
+    $y2 += 78 + 8
 
-    # ----- 6. Time Zone + NTP resync -----
-    $curTzId = Get-CurrentTimeZoneId
-    $tzAll = Get-AllTimeZones
+    # ----- 6. Time Zone -----
+    $curTzId  = Get-CurrentTimeZoneId
+    $tzAll    = Get-AllTimeZones
     $curTzObj = $tzAll | Where-Object { $_.Id -eq $curTzId } | Select-Object -First 1
     $curTzLabel = if ($curTzObj) { $curTzObj.Display } else { $curTzId }
-
     $gb6 = New-Object System.Windows.Forms.GroupBox
-    $gb6.Location = New-Object System.Drawing.Point(15, $y); $gb6.Size = New-Object System.Drawing.Size($bw, 105)
+    $gb6.Location = New-Object System.Drawing.Point(8, $y2); $gb6.Size = New-Object System.Drawing.Size($bw, 105)
     $gb6.Text = ''
-    $form.Controls.Add($gb6)
+    $t2Scroll.Controls.Add($gb6)
     $cb6 = New-Object System.Windows.Forms.CheckBox
-    $cb6.Text = "6. Time Zone — ปัจจุบัน: $curTzLabel"
-    $cb6.Location = New-Object System.Drawing.Point(10, 0); $cb6.Size = New-Object System.Drawing.Size(640, 22)
+    $cb6.Text = "Time Zone — ปัจจุบัน: $curTzLabel"
+    $cb6.Location = New-Object System.Drawing.Point(10, 0); $cb6.Size = New-Object System.Drawing.Size(610, 22)
     $cb6.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     if (-not $elevated) { $cb6.Enabled = $false; $cb6.Text += '  [ต้อง Admin]' }
     $gb6.Controls.Add($cb6)
-
     $cbTZ = New-Object System.Windows.Forms.ComboBox
     $cbTZ.DropDownStyle = 'DropDownList'
-    $cbTZ.Location = New-Object System.Drawing.Point(30, 32); $cbTZ.Size = New-Object System.Drawing.Size(560, 22)
-    $cbTZ.Enabled = $false
-    # Index by display name -> id, since ComboBox.Items only stores strings.
+    $cbTZ.Location = New-Object System.Drawing.Point(30, 32); $cbTZ.Size = New-Object System.Drawing.Size(560, 22); $cbTZ.Enabled = $false
     $script:_TZDisplayToId = @{}
-    foreach ($tz in $tzAll) {
-        [void]$cbTZ.Items.Add([string]$tz.Display)
-        $script:_TZDisplayToId[$tz.Display] = $tz.Id
-    }
-    if ($curTzObj) { $cbTZ.SelectedItem = $curTzObj.Display }
-    elseif ($cbTZ.Items.Count -gt 0) { $cbTZ.SelectedIndex = 0 }
+    foreach ($tz in $tzAll) { [void]$cbTZ.Items.Add([string]$tz.Display); $script:_TZDisplayToId[$tz.Display] = $tz.Id }
+    if ($curTzObj) { $cbTZ.SelectedItem = $curTzObj.Display } elseif ($cbTZ.Items.Count -gt 0) { $cbTZ.SelectedIndex = 0 }
     $gb6.Controls.Add($cbTZ)
-
     $cbSyncNtp = New-Object System.Windows.Forms.CheckBox
     $cbSyncNtp.Text = 'ซิงค์วันที่/เวลาจากอินเทอร์เน็ตหลัง Apply (w32tm /resync)'
-    $cbSyncNtp.Location = New-Object System.Drawing.Point(30, 62); $cbSyncNtp.Size = New-Object System.Drawing.Size(560, 22)
-    $cbSyncNtp.Enabled = $false
-    $cbSyncNtp.Checked = $true
+    $cbSyncNtp.Location = New-Object System.Drawing.Point(30, 62); $cbSyncNtp.Size = New-Object System.Drawing.Size(560, 22); $cbSyncNtp.Enabled = $false; $cbSyncNtp.Checked = $true
     $gb6.Controls.Add($cbSyncNtp)
-
-    $cb6.Add_CheckedChanged({
-        $en = $cb6.Checked
-        $cbTZ.Enabled = $en
-        $cbSyncNtp.Enabled = $en
-    })
-
-    $y += 105 + 6
+    $cb6.Add_CheckedChanged({ $en = $cb6.Checked; $cbTZ.Enabled = $en; $cbSyncNtp.Enabled = $en })
+    $y2 += 105 + 8
 
     # ----- 7. Local Account Password -----
     $localUsers7 = Get-LocalAccountsList
     $gb7 = New-Object System.Windows.Forms.GroupBox
-    $gb7.Location = New-Object System.Drawing.Point(15, $y); $gb7.Size = New-Object System.Drawing.Size($bw, 130)
+    $gb7.Location = New-Object System.Drawing.Point(8, $y2); $gb7.Size = New-Object System.Drawing.Size($bw, 130)
     $gb7.Text = ''
-    $form.Controls.Add($gb7)
+    $t2Scroll.Controls.Add($gb7)
     $cb7 = New-Object System.Windows.Forms.CheckBox
-    $cb7.Text = '7. ตั้งรหัสผ่านบัญชี Windows'
-    $cb7.Location = New-Object System.Drawing.Point(10, 0); $cb7.Size = New-Object System.Drawing.Size(640, 22)
+    $cb7.Text = 'ตั้งรหัสผ่านบัญชี Windows'
+    $cb7.Location = New-Object System.Drawing.Point(10, 0); $cb7.Size = New-Object System.Drawing.Size(610, 22)
     $cb7.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     if (-not $elevated) { $cb7.Enabled = $false; $cb7.Text += '  [ต้อง Admin]' }
     $gb7.Controls.Add($cb7)
-
     $lblUser7 = New-Object System.Windows.Forms.Label
-    $lblUser7.Text = 'บัญชี:'
-    $lblUser7.Location = New-Object System.Drawing.Point(30, 33); $lblUser7.Size = New-Object System.Drawing.Size(60, 22)
+    $lblUser7.Text = 'บัญชี:'; $lblUser7.Location = New-Object System.Drawing.Point(30, 33); $lblUser7.Size = New-Object System.Drawing.Size(60, 22)
     $gb7.Controls.Add($lblUser7)
     $cbUser7 = New-Object System.Windows.Forms.ComboBox
     $cbUser7.DropDownStyle = 'DropDownList'
     $cbUser7.Location = New-Object System.Drawing.Point(90, 30); $cbUser7.Size = New-Object System.Drawing.Size(280, 22); $cbUser7.Enabled = $false
-    # Default-selects whichever account this tool is currently running as
-    # ($env:USERNAME) instead of always the first row alphabetically -- the
-    # picker itself stays (see "Windows Config dialog" in CLAUDE.md: it
-    # must still let a tech target a different/disabled account on a
-    # shared machine), this only saves the common case of "reset my own
-    # password" an extra dropdown click. Falls back to index 0 if the
-    # current user somehow isn't in the local-account list at all (a
-    # domain account with no matching local account, for instance).
     $curUserIdx7 = -1
     for ($i = 0; $i -lt $localUsers7.Count; $i++) {
         [void]$cbUser7.Items.Add($(if ($localUsers7[$i].Enabled) { $localUsers7[$i].Name } else { "$($localUsers7[$i].Name) (ปิดใช้งาน)" }))
         if ($localUsers7[$i].Name -eq $env:USERNAME) { $curUserIdx7 = $i }
     }
-    if ($curUserIdx7 -ge 0) { $cbUser7.SelectedIndex = $curUserIdx7 }
-    elseif ($cbUser7.Items.Count -gt 0) { $cbUser7.SelectedIndex = 0 }
+    if ($curUserIdx7 -ge 0) { $cbUser7.SelectedIndex = $curUserIdx7 } elseif ($cbUser7.Items.Count -gt 0) { $cbUser7.SelectedIndex = 0 }
     $gb7.Controls.Add($cbUser7)
     if ($localUsers7.Count -eq 0) {
         $lblNoUsers7 = New-Object System.Windows.Forms.Label
         $lblNoUsers7.Text = '(หาบัญชี local user ไม่พบ)'
-        $lblNoUsers7.Location = New-Object System.Drawing.Point(380, 33); $lblNoUsers7.Size = New-Object System.Drawing.Size(260, 22)
+        $lblNoUsers7.Location = New-Object System.Drawing.Point(380, 33); $lblNoUsers7.Size = New-Object System.Drawing.Size(240, 22)
         $lblNoUsers7.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
         $gb7.Controls.Add($lblNoUsers7)
     }
-
     $lblPw1 = New-Object System.Windows.Forms.Label
-    $lblPw1.Text = 'รหัสผ่านใหม่:'
-    $lblPw1.Location = New-Object System.Drawing.Point(30, 63); $lblPw1.Size = New-Object System.Drawing.Size(85, 22)
+    $lblPw1.Text = 'รหัสผ่านใหม่:'; $lblPw1.Location = New-Object System.Drawing.Point(30, 63); $lblPw1.Size = New-Object System.Drawing.Size(85, 22)
     $gb7.Controls.Add($lblPw1)
     $tbPw1 = New-Object System.Windows.Forms.TextBox
-    $tbPw1.Location = New-Object System.Drawing.Point(115, 60); $tbPw1.Size = New-Object System.Drawing.Size(130, 22); $tbPw1.Enabled = $false
-    $tbPw1.UseSystemPasswordChar = $true
+    $tbPw1.Location = New-Object System.Drawing.Point(115, 60); $tbPw1.Size = New-Object System.Drawing.Size(130, 22); $tbPw1.Enabled = $false; $tbPw1.UseSystemPasswordChar = $true
     $gb7.Controls.Add($tbPw1)
     $btnShowPw1 = New-Object System.Windows.Forms.Button
-    $btnShowPw1.Text = 'แสดง'
-    $btnShowPw1.Location = New-Object System.Drawing.Point(250, 60); $btnShowPw1.Size = New-Object System.Drawing.Size(55, 22); $btnShowPw1.Enabled = $false
-    $btnShowPw1.Add_Click({
-        $tbPw1.UseSystemPasswordChar = -not $tbPw1.UseSystemPasswordChar
-        $btnShowPw1.Text = if ($tbPw1.UseSystemPasswordChar) { 'แสดง' } else { 'ซ่อน' }
-    })
+    $btnShowPw1.Text = 'แสดง'; $btnShowPw1.Location = New-Object System.Drawing.Point(250, 60); $btnShowPw1.Size = New-Object System.Drawing.Size(55, 22); $btnShowPw1.Enabled = $false
+    $btnShowPw1.Add_Click({ $tbPw1.UseSystemPasswordChar = -not $tbPw1.UseSystemPasswordChar; $btnShowPw1.Text = if ($tbPw1.UseSystemPasswordChar) { 'แสดง' } else { 'ซ่อน' } })
     $gb7.Controls.Add($btnShowPw1)
-
     $lblPw2 = New-Object System.Windows.Forms.Label
-    $lblPw2.Text = 'ยืนยันรหัสผ่าน:'
-    $lblPw2.Location = New-Object System.Drawing.Point(315, 63); $lblPw2.Size = New-Object System.Drawing.Size(95, 22)
+    $lblPw2.Text = 'ยืนยันรหัสผ่าน:'; $lblPw2.Location = New-Object System.Drawing.Point(315, 63); $lblPw2.Size = New-Object System.Drawing.Size(95, 22)
     $gb7.Controls.Add($lblPw2)
     $tbPw2 = New-Object System.Windows.Forms.TextBox
-    $tbPw2.Location = New-Object System.Drawing.Point(410, 60); $tbPw2.Size = New-Object System.Drawing.Size(130, 22); $tbPw2.Enabled = $false
-    $tbPw2.UseSystemPasswordChar = $true
+    $tbPw2.Location = New-Object System.Drawing.Point(410, 60); $tbPw2.Size = New-Object System.Drawing.Size(130, 22); $tbPw2.Enabled = $false; $tbPw2.UseSystemPasswordChar = $true
     $gb7.Controls.Add($tbPw2)
     $btnShowPw2 = New-Object System.Windows.Forms.Button
-    $btnShowPw2.Text = 'แสดง'
-    $btnShowPw2.Location = New-Object System.Drawing.Point(545, 60); $btnShowPw2.Size = New-Object System.Drawing.Size(55, 22); $btnShowPw2.Enabled = $false
-    $btnShowPw2.Add_Click({
-        $tbPw2.UseSystemPasswordChar = -not $tbPw2.UseSystemPasswordChar
-        $btnShowPw2.Text = if ($tbPw2.UseSystemPasswordChar) { 'แสดง' } else { 'ซ่อน' }
-    })
+    $btnShowPw2.Text = 'แสดง'; $btnShowPw2.Location = New-Object System.Drawing.Point(545, 60); $btnShowPw2.Size = New-Object System.Drawing.Size(55, 22); $btnShowPw2.Enabled = $false
+    $btnShowPw2.Add_Click({ $tbPw2.UseSystemPasswordChar = -not $tbPw2.UseSystemPasswordChar; $btnShowPw2.Text = if ($tbPw2.UseSystemPasswordChar) { 'แสดง' } else { 'ซ่อน' } })
     $gb7.Controls.Add($btnShowPw2)
-
     $cbForceChange7 = New-Object System.Windows.Forms.CheckBox
     $cbForceChange7.Text = 'บังคับให้เปลี่ยนรหัสผ่านตอน login ครั้งถัดไป'
     $cbForceChange7.Location = New-Object System.Drawing.Point(30, 93); $cbForceChange7.Size = New-Object System.Drawing.Size(420, 22); $cbForceChange7.Enabled = $false
     $gb7.Controls.Add($cbForceChange7)
-
     $cb7.Add_CheckedChanged({
         $en = $cb7.Checked
-        $cbUser7.Enabled = $en; $tbPw1.Enabled = $en; $tbPw2.Enabled = $en; $cbForceChange7.Enabled = $en
-        $btnShowPw1.Enabled = $en; $btnShowPw2.Enabled = $en
+        $cbUser7.Enabled=$en; $tbPw1.Enabled=$en; $tbPw2.Enabled=$en; $cbForceChange7.Enabled=$en
+        $btnShowPw1.Enabled=$en; $btnShowPw2.Enabled=$en
     })
-    $y += 130 + 14
+    $y2 += 130 + 8
 
     # ----- 8. Update Programs (winget) -----
-    # Folded fully into the checkbox+shared-"ตกลง (Apply)" pattern now --
-    # the two standalone "ตรวจสอบอัปเดต"/"อัปเดตทั้งหมด" buttons from the
-    # first version of this item were removed (per explicit user request:
-    # having both a checkbox AND separate immediate buttons that did
-    # overlapping work was redundant/confusing). Ticking $cb8 + clicking
-    # Apply is now the ONLY way to trigger a winget update from this
-    # dialog; unticked, item 8 does nothing at all, same as any other
-    # unticked item.
     $wingetOk = Test-WingetAvailable
     $gb8 = New-Object System.Windows.Forms.GroupBox
-    $gb8.Location = New-Object System.Drawing.Point(15, $y); $gb8.Size = New-Object System.Drawing.Size($bw, 240)
+    $gb8.Location = New-Object System.Drawing.Point(8, $y2); $gb8.Size = New-Object System.Drawing.Size($bw, 240)
     $gb8.Text = ''
-    $form.Controls.Add($gb8)
-
+    $t2Scroll.Controls.Add($gb8)
     $lbl8 = New-Object System.Windows.Forms.Label
-    $lbl8.Text = '8. อัปเดตโปรแกรม (winget)'
-    $lbl8.Location = New-Object System.Drawing.Point(10, 0); $lbl8.Size = New-Object System.Drawing.Size(640, 22)
+    $lbl8.Text = 'อัปเดตโปรแกรม (winget)'; $lbl8.Location = New-Object System.Drawing.Point(10, 0); $lbl8.Size = New-Object System.Drawing.Size(610, 22)
     $lbl8.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     $gb8.Controls.Add($lbl8)
-
-    # Ticking this tells the Apply handler to run "อัปเดตทั้งหมด" itself
-    # and WAIT for it to finish before showing the restart prompt, instead
-    # of restarting right after items 1-7/9 while winget is still
-    # mid-update. Unticked, Apply skips item 8 entirely and restarts (if
-    # needed) immediately, same as before this item existed.
     $cb8 = New-Object System.Windows.Forms.CheckBox
-    $cb8.Text = 'อัปเดตโปรแกรมทั้งหมด (winget) — รอจนเสร็จก่อนค่อยรีสตาร์ท (ถ้าจำเป็น)'
-    $cb8.Location = New-Object System.Drawing.Point(30, 22); $cb8.Size = New-Object System.Drawing.Size(600, 22)
+    $cb8.Text = 'อัปเดตโปรแกรมทั้งหมด (winget) — รอจนเสร็จก่อนค่อย Apply ต่อ'
+    $cb8.Location = New-Object System.Drawing.Point(30, 22); $cb8.Size = New-Object System.Drawing.Size(590, 22)
     $gb8.Controls.Add($cb8)
-
     $lblStatus8 = New-Object System.Windows.Forms.Label
-    $lblStatus8.Text = 'สถานะ: ยังไม่เริ่ม'
-    $lblStatus8.Location = New-Object System.Drawing.Point(30, 48); $lblStatus8.Size = New-Object System.Drawing.Size(600, 20)
+    $lblStatus8.Text = 'สถานะ: ยังไม่เริ่ม'; $lblStatus8.Location = New-Object System.Drawing.Point(30, 48); $lblStatus8.Size = New-Object System.Drawing.Size(580, 20)
     $lblStatus8.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
     $gb8.Controls.Add($lblStatus8)
-
     $tbOutput8 = New-Object System.Windows.Forms.TextBox
-    $tbOutput8.Location = New-Object System.Drawing.Point(30, 70); $tbOutput8.Size = New-Object System.Drawing.Size(600, 160)
-    $tbOutput8.Multiline = $true
-    $tbOutput8.ReadOnly = $true
-    $tbOutput8.ScrollBars = 'Vertical'
+    $tbOutput8.Location = New-Object System.Drawing.Point(30, 70); $tbOutput8.Size = New-Object System.Drawing.Size(580, 160)
+    $tbOutput8.Multiline = $true; $tbOutput8.ReadOnly = $true; $tbOutput8.ScrollBars = 'Vertical'
     $tbOutput8.Font = New-Object System.Drawing.Font('Consolas', 8.5)
     $gb8.Controls.Add($tbOutput8)
-
-    if (-not $wingetOk) {
-        $cb8.Enabled = $false
-        $tbOutput8.Text = 'ไม่พบ winget บนเครื่องนี้ — ต้องติดตั้ง "App Installer" จาก Microsoft Store ก่อน'
-    }
-
-    # Shared Apply-run state, held on one plain (non-$script:) object so
-    # every closure below (however deeply nested) sees the same live
-    # values through ordinary object-reference sharing -- NOT through a
-    # $script:-qualified variable. Confirmed in the field that a
-    # $script:-qualified read/write from inside a .GetNewClosure() block
-    # resolves against that closure's own private, disconnected scope, not
-    # the real script-file scope: reading $script:DOModeLabels this way
-    # threw "Cannot index into a null array" (the hashtable was never
-    # visible there), and writes like $script:ApplyBatchRunning = $false
-    # would silently succeed but only inside that closure's own private
-    # copy -- never reaching the real script-scope value FormClosing (a
-    # plain, non-closure block) reads below, which would have left the
-    # dialog refusing to close after any Apply run that touched item 4/8's
-    # closures. Mutating a property on a shared object works correctly
-    # regardless of closure depth, because every closure captures the same
-    # object reference (proven already by $jobHandle.IsDone in
-    # Start-LanguagePackJob/Start-WingetJob) -- there is no scope lookup
-    # involved, just a property set on a reference that was handed in as
-    # an ordinary parameter or captured as a plain local.
-    #   Running   -- true for the entire time an Apply run is in progress
-    #                (set the moment "ตกลง" is clicked, back to false only
-    #                once everything -- including any async item 4/8 job
-    #                -- has finished). While true, FormClosing refuses to
-    #                close the dialog at all -- confirmed as wanted: the
-    #                user should not be able to Cancel, click the window's
-    #                X, or touch any other control mid-run; the only way
-    #                out is ending the process itself (Task Manager).
-    #   WingetJob/LangJob/DOJob -- the currently-running job handle (if
-    #                any) for items 8/4/2, so FormClosing's defensive
-    #                cleanup call below can find it. Every property this
-    #                object will ever hold must be listed in this literal
-    #                up front -- PSCustomObject property assignment on a
-    #                name that was never in the original hashtable throws
-    #                "The property 'X' cannot be found on this object",
-    #                the exact same error class as the $script:DOModeLabels
-    #                crash this whole object was introduced to avoid.
-    $batchState = [pscustomobject]@{ Running = $false; WingetJob = $null; LangJob = $null; DOJob = $null }
-    $y += 240 + 14
+    if (-not $wingetOk) { $cb8.Enabled = $false; $tbOutput8.Text = 'ไม่พบ winget บนเครื่องนี้ — ต้องติดตั้ง "App Installer" จาก Microsoft Store ก่อน' }
+    $y2 += 240 + 8
 
     # ----- 9. Windows Update -----
     $curWu = Get-WindowsUpdateStatus
     $gb9 = New-Object System.Windows.Forms.GroupBox
-    $gb9.Location = New-Object System.Drawing.Point(15, $y); $gb9.Size = New-Object System.Drawing.Size($bw, 100)
+    $gb9.Location = New-Object System.Drawing.Point(8, $y2); $gb9.Size = New-Object System.Drawing.Size($bw, 100)
     $gb9.Text = ''
-    $form.Controls.Add($gb9)
+    $t2Scroll.Controls.Add($gb9)
     $cb9 = New-Object System.Windows.Forms.CheckBox
-    $cb9.Text = "9. Windows Update — ปัจจุบัน: $curWu"
-    $cb9.Location = New-Object System.Drawing.Point(10, 0); $cb9.Size = New-Object System.Drawing.Size(640, 22)
+    $cb9.Text = "Windows Update — ปัจจุบัน: $curWu"
+    $cb9.Location = New-Object System.Drawing.Point(10, 0); $cb9.Size = New-Object System.Drawing.Size(610, 22)
     $cb9.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     if (-not $elevated) { $cb9.Enabled = $false; $cb9.Text += '  [ต้อง Admin]' }
     $gb9.Controls.Add($cb9)
-    $rbWuOn = New-Object System.Windows.Forms.RadioButton
+    $rbWuOn  = New-Object System.Windows.Forms.RadioButton
     $rbWuOn.Text = 'เปิดใช้งาน Windows Update'; $rbWuOn.Location = New-Object System.Drawing.Point(30, 41); $rbWuOn.Size = New-Object System.Drawing.Size(220, 22); $rbWuOn.Enabled = $false
     $rbWuOff = New-Object System.Windows.Forms.RadioButton
     $rbWuOff.Text = 'ปิดใช้งาน Windows Update'; $rbWuOff.Location = New-Object System.Drawing.Point(260, 41); $rbWuOff.Size = New-Object System.Drawing.Size(220, 22); $rbWuOff.Enabled = $false
     $gb9.Controls.AddRange(@($rbWuOn, $rbWuOff))
     if ($curWu -eq 'ปิดใช้งาน') { $rbWuOff.Checked = $true } else { $rbWuOn.Checked = $true }
     $lblWuHint = New-Object System.Windows.Forms.Label
-    $lblWuHint.Text = '(ปิด = เครื่องจะไม่ตรวจ/ติดตั้งอัปเดตเองอีก และปุ่ม "Check for updates" จะกดไม่ได้ จนกว่าจะเปิดกลับ)'
-    $lblWuHint.Location = New-Object System.Drawing.Point(30, 68); $lblWuHint.Size = New-Object System.Drawing.Size(610, 18)
+    $lblWuHint.Text = '(ปิด = เครื่องจะไม่ตรวจ/ติดตั้งอัปเดตเองอีก จนกว่าจะเปิดกลับ)'
+    $lblWuHint.Location = New-Object System.Drawing.Point(30, 68); $lblWuHint.Size = New-Object System.Drawing.Size(590, 18)
     $lblWuHint.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
     $gb9.Controls.Add($lblWuHint)
-    $cb9.Add_CheckedChanged({
-        $en = $cb9.Checked
-        $rbWuOn.Enabled = $en; $rbWuOff.Enabled = $en
-    })
-    $y += 100 + 6
+    $cb9.Add_CheckedChanged({ $en = $cb9.Checked; $rbWuOn.Enabled=$en; $rbWuOff.Enabled=$en })
+    $y2 += 100 + 8
 
-    # ----- Group A / Group B mutual exclusion (restart vs. no-restart) -----
-    # $groupABase / $groupBBase snapshot each checkbox's "am I even allowed
-    # to be enabled at all" state (elevation gating already applied above)
-    # at the moment every item 1-9 checkbox exists -- that's the ceiling
-    # Sync-RestartGroupLock restores to once the opposite group goes back
-    # to fully unticked. Locking is enforced on top of that ceiling, never
-    # instead of it, so an unelevated run still keeps whatever was already
-    # disabled for lack of admin.
-    $groupABoxes = @($cb1, $cb3, $cb4)
-    $groupABase  = @($cb1.Enabled, $cb3.Enabled, $cb4.Enabled)
-    $groupBBoxes = @($cb2, $cb5, $cb6, $cb7, $cb9)
-    $groupBBase  = @($cb2.Enabled, $cb5.Enabled, $cb6.Enabled, $cb7.Enabled, $cb9.Enabled)
-
-    # Badges are added here -- AFTER every item 1-9 GroupBox already has its
-    # checkbox and all other children -- not inline with each item's own
-    # setup above. A WinForms sibling added later paints ON TOP of one added
-    # earlier; adding the badge right after creating the (still-empty)
-    # GroupBox, before its checkbox existed, meant the checkbox (added
-    # after) silently painted over and completely hid the badge every time.
-    # Confirmed by re-reading the z-order, not just assumed. Adding badges
-    # last (plus BringToFront as a second guarantee) is what actually makes
-    # them visible.
-    $gb1, $gb3, $gb4 | ForEach-Object { Add-GroupBadge $_ 'A' }
-    $gb2, $gb5, $gb6, $gb7, $gb9 | ForEach-Object { Add-GroupBadge $_ 'B' }
-
-    $syncRestartGroupLock = {
-        $aOn = @($groupABoxes | Where-Object { $_.Checked }).Count -gt 0
-        $bOn = @($groupBBoxes | Where-Object { $_.Checked }).Count -gt 0
-        for ($i = 0; $i -lt $groupABoxes.Count; $i++) {
-            $groupABoxes[$i].Enabled = if ($bOn -and -not $groupABoxes[$i].Checked) { $false } else { $groupABase[$i] }
-        }
-        for ($i = 0; $i -lt $groupBBoxes.Count; $i++) {
-            $groupBBoxes[$i].Enabled = if ($aOn -and -not $groupBBoxes[$i].Checked) { $false } else { $groupBBase[$i] }
-        }
-    }
-    foreach ($gcb in $groupABoxes + $groupBBoxes) { $gcb.Add_CheckedChanged($syncRestartGroupLock) }
-
-    # ----- 10. SmartCleanAI (Win11Debloat) -----
-    # Deliberately NOT part of the checkbox+shared-Apply flow, same
-    # reasoning as item 8 -- this launches an external interactive tool
-    # (Win11Debloat's own console menu) in its own window, not a value
-    # this dialog itself sets or waits on. Gated on $elevated since most
-    # of what the tool does needs admin rights.
-    #
-    # Unlike every other action in this dialog, this downloads and runs
-    # unpinned third-party PowerShell from the internet (raphi.re -- the
-    # Win11Debloat project's own shortlink; a real, known open-source
-    # debloat tool, not a random domain, but still unsigned/unpinned code
-    # fetched fresh on every click) with full admin rights, and its
-    # changes are generally not easily reversible. It does NOT get to
-    # skip confirmation entirely the way item 8's buttons do -- a single
-    # Yes/No MessageBox fires first (confirmed with the user: they wanted
-    # zero friction here, but agreed a lightweight confirm is worth
-    # keeping given the blast radius, rather than genuinely no prompt at
-    # all).
+    # ----- 10. SmartCleanAI -----
     $gb10 = New-Object System.Windows.Forms.GroupBox
-    $gb10.Location = New-Object System.Drawing.Point(15, $y); $gb10.Size = New-Object System.Drawing.Size($bw, 90)
+    $gb10.Location = New-Object System.Drawing.Point(8, $y2); $gb10.Size = New-Object System.Drawing.Size($bw, 90)
     $gb10.Text = ''
-    $form.Controls.Add($gb10)
+    $t2Scroll.Controls.Add($gb10)
     $lbl10 = New-Object System.Windows.Forms.Label
-    $lbl10.Text = '10. SmartCleanAI — ล้าง/ปรับแต่ง Windows ด้วยเครื่องมือภายนอก (Win11Debloat)'
-    $lbl10.Location = New-Object System.Drawing.Point(10, 0); $lbl10.Size = New-Object System.Drawing.Size(640, 22)
+    $lbl10.Text = 'SmartCleanAI — ล้าง/ปรับแต่ง Windows ด้วยเครื่องมือภายนอก (Win11Debloat)'
+    $lbl10.Location = New-Object System.Drawing.Point(10, 0); $lbl10.Size = New-Object System.Drawing.Size(610, 22)
     $lbl10.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     if (-not $elevated) { $lbl10.Text += '  [ต้อง Admin]' }
     $gb10.Controls.Add($lbl10)
     $lblHint10 = New-Object System.Windows.Forms.Label
-    $lblHint10.Text = 'ดาวน์โหลด+รันสคริปต์จากอินเทอร์เน็ต (raphi.re) แล้วเปิดเมนูของเครื่องมือทันที — ต้องต่ออินเทอร์เน็ต ทำงานทันทีเมื่อกด ไม่ต้องกด "ตกลง"'
-    $lblHint10.Location = New-Object System.Drawing.Point(30, 28); $lblHint10.Size = New-Object System.Drawing.Size(610, 18)
+    $lblHint10.Text = 'ดาวน์โหลด+รันสคริปต์จากอินเทอร์เน็ต (raphi.re) — ต้องต่ออินเทอร์เน็ต ทำงานทันทีเมื่อกด ไม่ต้องกด Apply'
+    $lblHint10.Location = New-Object System.Drawing.Point(30, 28); $lblHint10.Size = New-Object System.Drawing.Size(590, 18)
     $lblHint10.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
     $gb10.Controls.Add($lblHint10)
     $btnSmartClean = New-Object System.Windows.Forms.Button
-    $btnSmartClean.Text = 'เปิด SmartCleanAI'
-    $btnSmartClean.Location = New-Object System.Drawing.Point(30, 52); $btnSmartClean.Size = New-Object System.Drawing.Size(180, 30)
+    $btnSmartClean.Text = 'เปิด SmartCleanAI'; $btnSmartClean.Location = New-Object System.Drawing.Point(30, 52); $btnSmartClean.Size = New-Object System.Drawing.Size(180, 30)
     $btnSmartClean.Enabled = $elevated
     $gb10.Controls.Add($btnSmartClean)
     $btnSmartClean.Add_Click({
         $confirm = [System.Windows.Forms.MessageBox]::Show(
-            "เครื่องมือนี้จะดาวน์โหลดและรันสคริปต์จาก raphi.re (Win11Debloat) เพื่อล้าง/ปรับแต่ง Windows ด้วยสิทธิ์ Administrator เต็มรูปแบบ`nการเปลี่ยนแปลงส่วนใหญ่ย้อนกลับได้ยาก และต้องต่ออินเทอร์เน็ต`n`nต้องการดำเนินการต่อหรือไม่?",
+            "เครื่องมือนี้จะดาวน์โหลดและรันสคริปต์จาก raphi.re (Win11Debloat) ด้วยสิทธิ์ Administrator`nการเปลี่ยนแปลงส่วนใหญ่ย้อนกลับได้ยาก`n`nต้องการดำเนินการต่อหรือไม่?",
             'ยืนยัน SmartCleanAI', 'YesNo', 'Warning')
         if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return }
         try {
-            # No -Verb RunAs -- this dialog only reaches here when already
-            # elevated ($btnSmartClean is disabled otherwise), and a child
-            # process launched from an already-elevated parent inherits
-            # that elevation, so requesting it again would just pop a
-            # second, redundant UAC prompt.
-            Start-Process powershell -ArgumentList @(
-                '-NoExit', '-Command',
-                '& ([scriptblock]::Create((irm "https://debloat.raphi.re/")))'
-            )
+            Start-Process powershell -ArgumentList @('-NoExit', '-Command', '& ([scriptblock]::Create((irm "https://debloat.raphi.re/")))')
         } catch {
             [System.Windows.Forms.MessageBox]::Show("เปิด SmartCleanAI ไม่สำเร็จ: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
         }
     })
-    $y += 90 + 14
+    $y2 += 90 + 8
 
-    # ----- Shared Apply progress (item 4 / item 8 can each run for a
-    # while with no way to show real % from the underlying cmdlets, so
-    # this is a deliberately simulated 0-100 fill for item 4 -- see
-    # Start-LanguagePackJob -- and a marquee (indeterminate) animation
-    # for item 8, whose own status/output box already shows real
-    # progress) -----
-    $lblApplyStatus = New-Object System.Windows.Forms.Label
-    $lblApplyStatus.Location = New-Object System.Drawing.Point(15, $y); $lblApplyStatus.Size = New-Object System.Drawing.Size($bw, 20)
-    $lblApplyStatus.ForeColor = [System.Drawing.Color]::FromArgb(0, 90, 160)
-    $lblApplyStatus.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    $form.Controls.Add($lblApplyStatus)
-    $y += 22
+    # Lock list used during Apply to disable all interactive controls
+    $dialogLock = @(
+        $t1.BtnApply, $t1.BtnCancel,
+        $t2.BtnApply, $t2.BtnCancel,
+        $cb1, $cb3, $cb4,
+        $cb2, $cb5, $cb6, $cb7, $cb8, $cb9, $btnSmartClean
+    )
 
-    $progressBar = New-Object System.Windows.Forms.ProgressBar
-    $progressBar.Location = New-Object System.Drawing.Point(15, $y); $progressBar.Size = New-Object System.Drawing.Size($bw, 20)
-    $progressBar.Minimum = 0; $progressBar.Maximum = 100; $progressBar.Value = 0
-    $form.Controls.Add($progressBar)
-    $y += 20 + 10
-
-    # ----- Bottom row -----
-    $btnElev = New-Object System.Windows.Forms.Button
-    $btnElev.Text = 'เปิดใหม่แบบ Administrator'
-    $btnElev.Location = New-Object System.Drawing.Point(15, $y); $btnElev.Size = New-Object System.Drawing.Size(230, 36)
-    $btnElev.Enabled = (-not $elevated)
-    $btnElev.Add_Click({ Restart-Elevated })
-    $form.Controls.Add($btnElev)
-
-    $btnOK = New-Object System.Windows.Forms.Button
-    $btnOK.Text = 'ตกลง (Apply)'
-    $btnOK.Location = New-Object System.Drawing.Point(430, $y); $btnOK.Size = New-Object System.Drawing.Size(140, 36)
-    $btnOK.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
-    $btnOK.ForeColor = [System.Drawing.Color]::White
-    $btnOK.FlatStyle = 'Flat'
-    $btnOK.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-    $form.Controls.Add($btnOK)
-
-    $btnCancel = New-Object System.Windows.Forms.Button
-    $btnCancel.Text = 'ยกเลิก'
-    $btnCancel.Location = New-Object System.Drawing.Point(580, $y); $btnCancel.Size = New-Object System.Drawing.Size(100, 36)
-    $btnCancel.Add_Click({ $form.Close() })
-    $form.Controls.Add($btnCancel)
-
-    $btnOK.Add_Click({
-        # Always confirm before doing anything -- requested explicitly so
-        # a stray click never starts applying changes (some of which are
-        # hard to reverse) without the admin having a chance to back out.
-        $confirm = [System.Windows.Forms.MessageBox]::Show(
-            'ยืนยันดำเนินการตามรายการที่เลือกไว้หรือไม่?', 'ยืนยันการดำเนินการ', 'YesNo', 'Question')
-        if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return }
-
-        $dialogLock = @($gb1, $gb2, $gb3, $gb4, $gb5, $gb6, $gb7, $gb9, $gb10, $cb8, $btnElev, $btnCancel, $btnOK)
-
-        # Everything from here down runs inside try/catch -- a top-level
-        # safety net on top of every individual item's own try/catch. Without
-        # this, an exception thrown anywhere in the synchronous dispatch
-        # below that ISN'T already one of the per-item try/catches (e.g. a
-        # bug in the group-lock bookkeeping, a null-reference somewhere) would
-        # propagate up through this Click handler as a native "Unhandled
-        # exception" dialog with $batchState.Running still stuck $true --
-        # and FormClosing refuses to close the dialog at all while that flag
-        # is true, so the only way out becomes killing the process from Task
-        # Manager. Confirmed as a real field report. The catch here mirrors
-        # $onDOComplete/$onLangComplete's own catch blocks below (which cover
-        # the same class of failure for the async continuation paths).
-        try {
-            # Lock the whole dialog for the entire Apply run, not just while
-            # item 8's job is active -- items 1-3/5-7/9 are fast, but item 4
-            # can now run for minutes (see Start-LanguagePackJob) with the UI
-            # thread free the whole time, so every control must stay locked
-            # until everything genuinely finishes, matching item 8's existing
-            # "no other control touchable" guarantee.
-            $batchState.Running = $true
-            foreach ($c in $dialogLock) { $c.Enabled = $false }
-            $progressBar.Style = 'Blocks'; $progressBar.Value = 0
-            $lblApplyStatus.Text = 'กำลังดำเนินการ...'
-            [System.Windows.Forms.Application]::DoEvents()
-
-        # Plain-local aliases of the two $script:-scoped lookup tables used
-        # further down inside $continueAfterItem4's closure (items 5/6) --
-        # same reasoning as $batchState above: a $script:-qualified read
-        # from inside a .GetNewClosure() block doesn't see the real
-        # script-scope value. Aliasing to a bare local here, before that
-        # closure is built, lets .GetNewClosure() capture the same
-        # dictionary object normally.
-        $hotkeyLabelsLocal = $script:HotkeyLabels
-        $tzDisplayToIdLocal = $script:_TZDisplayToId
-
-        $errors = @(); $applied = @(); $needsRestart = $false; $needsLogout = $false
-
-        if ($cb1.Checked) {
-            $lblApplyStatus.Text = 'ข้อ 1) กำลังเปลี่ยนชื่อเครื่อง...'; [System.Windows.Forms.Application]::DoEvents()
-            $n = $tbNewName.Text.Trim()
-            if (-not (Test-ValidComputerName $n)) {
-                $errors += '1) ชื่อใหม่ไม่ถูกต้อง — ใช้ได้เฉพาะ A-Z, 0-9, - (ขีดกลาง) ไม่เกิน 15 ตัว, ห้ามขึ้นต้น/ลงท้ายด้วย -, ห้ามเป็นตัวเลขล้วน'
-            } else {
-                try {
-                    Rename-Computer -NewName $n -Force -ErrorAction Stop
-                    $applied += "1) Rename → $n"; $needsRestart = $true
-                } catch { $errors += "1) Rename ล้มเหลว: $($_.Exception.Message)" }
-            }
-        }
-        if ($cb3.Checked) {
-            $lblApplyStatus.Text = 'ข้อ 3) กำลังตั้งค่า System Locale...'; [System.Windows.Forms.Application]::DoEvents()
-            $tag = if ($rbLocTH.Checked) { 'th-TH' } else { 'en-US' }
-            try { Set-SystemLocaleName -Tag $tag; $applied += "3) System Locale → $tag"; $needsRestart = $true }
-            catch { $errors += "3) System Locale ล้มเหลว: $($_.Exception.Message)" }
-        }
-
-        # Item 4's own dispatch, then items 5/6/7/9, then item 8 (if
-        # ticked), then close -- all bundled into one continuation because
-        # item 2 (below) now runs asynchronously (Start-DOModeJob) and
-        # needs to resume this same sequence from its own completion
-        # callback instead of falling through linearly, same shape as
-        # $continueAfterItem4 one level further in.
-        $continueAfterItem2 = {
-            param($applied, $errors, $needsRestart, $formRef, $lockRef, $needsLogout)
-
-            # Items 5/6/7/9, then item 8 (if ticked), then close -- shared as
-            # one continuation because item 4 (below) may finish asynchronously
-            # and needs to resume this same sequence from its own completion
-            # callback instead of falling through linearly.
-            $continueAfterItem4 = {
-                # $formRef/$lockRef are threaded through as explicit parameters,
-                # same reasoning as $applied/$errors/$needsRestart above: this
-                # scriptblock (and $onWingetComplete nested inside it) are built
-                # via .GetNewClosure() and the completion callbacks fire from a
-                # Timer tick deep inside Start-WingetJob/Start-LanguagePackJob,
-                # not from this function's own call stack. A $script:-qualified
-                # lookup from inside a .GetNewClosure() block resolves against
-                # that closure's own private scope, not the real script-level
-                # scope -- confirmed in the field as "The property 'Tag' cannot
-                # be found on this object" (PowerShell's error for a property
-                # set on $null) when closing the dialog from here, even after
-                # aliasing the form to a $script: variable. Passing $form/
-                # $dialogLock in as ordinary parameters sidesteps that entirely:
-                # parameter binding hands the closure the same object reference
-                # directly, with no scope lookup involved.
-                param($applied, $errors, $needsRestart, $formRef, $lockRef, $needsLogout)
-
-                if ($cb5.Checked) {
-                    $lblApplyStatus.Text = 'ข้อ 5) กำลังตั้งค่า Hotkey...'; [System.Windows.Forms.Application]::DoEvents()
-                    $code = if ($rbHk1.Checked) { '1' } elseif ($rbHk2.Checked) { '2' } elseif ($rbHk3.Checked) { '3' } elseif ($rbHk4.Checked) { '4' } else { '3' }
-                    try { Set-InputHotkeyCode -Code $code; $applied += "5) Hotkey → $($hotkeyLabelsLocal[$code])" }
-                    catch { $errors += "5) Hotkey ล้มเหลว: $($_.Exception.Message)" }
-                }
-                if ($cb6.Checked) {
-                    $lblApplyStatus.Text = 'ข้อ 6) กำลังตั้งค่า Time Zone...'; [System.Windows.Forms.Application]::DoEvents()
-                    $tzDisp = [string]$cbTZ.SelectedItem
-                    $tzId = if ($tzDisp) { $tzDisplayToIdLocal[$tzDisp] } else { $null }
-                    if (-not $tzId) {
-                        $errors += '6) ยังไม่ได้เลือก Time Zone'
-                    } else {
-                        try {
-                            Set-CurrentTimeZoneId -Id $tzId
-                            $applied += "6) Time Zone → $tzDisp"
-                            if ($cbSyncNtp.Checked) {
-                                $out = Sync-NtpTime
-                                $applied += "   • ซิงค์เวลา: $out"
-                            }
-                        } catch {
-                            $errors += "6) Time Zone ล้มเหลว: $($_.Exception.Message)"
-                        }
-                    }
-                }
-                if ($cb7.Checked) {
-                    $lblApplyStatus.Text = 'ข้อ 7) กำลังตั้งรหัสผ่าน...'; [System.Windows.Forms.Application]::DoEvents()
-                    $selUser = [string]$cbUser7.SelectedItem
-                    $uName = if ($selUser) { $selUser -replace ' \(ปิดใช้งาน\)$', '' } else { $null }
-                    if (-not $uName) {
-                        $errors += '7) ยังไม่ได้เลือกบัญชี'
-                    } elseif ([string]::IsNullOrEmpty($tbPw1.Text)) {
-                        $errors += '7) กรุณากรอกรหัสผ่านใหม่'
-                    } elseif ($tbPw1.Text -ne $tbPw2.Text) {
-                        $errors += '7) รหัสผ่านทั้งสองช่องไม่ตรงกัน'
-                    } else {
-                        try {
-                            $securePw7 = ConvertTo-SecureString $tbPw1.Text -AsPlainText -Force
-                            Set-LocalAccountPassword -UserName $uName -Password $securePw7 -ForceChangeAtLogon:$cbForceChange7.Checked
-                            $applied += "7) ตั้งรหัสผ่านใหม่ให้ $uName" + $(if ($cbForceChange7.Checked) { ' (บังคับเปลี่ยนตอน login ครั้งถัดไป)' } else { '' })
-                            # A local password change takes effect immediately --
-                            # Windows itself never requires a restart or a forced
-                            # logout for this. The only reason to prompt a logout
-                            # at all is to let the tech verify the new password
-                            # actually works before leaving the site, and that
-                            # only makes sense when the account just changed is
-                            # the one this tool is currently running as (an
-                            # active session is unaffected either way if it's
-                            # some other/disabled account on a shared machine).
-                            if ($uName -eq $env:USERNAME) { $needsLogout = $true }
-                        } catch {
-                            $errors += "7) ตั้งรหัสผ่านล้มเหลว: $($_.Exception.Message)"
-                        }
-                    }
-                }
-                if ($cb9.Checked) {
-                    $lblApplyStatus.Text = 'ข้อ 9) กำลังตั้งค่า Windows Update...'; [System.Windows.Forms.Application]::DoEvents()
-                    $wantOn = $rbWuOn.Checked
-                    try {
-                        # Set-WindowsUpdateEnabled verifies the resulting state
-                        # itself (same "confirm, don't assume" pattern as
-                        # Start-LanguagePackJob) and throws if it doesn't
-                        # match, so reaching the $applied line means it's
-                        # confirmed, not just requested.
-                        Set-WindowsUpdateEnabled -Enabled $wantOn
-                        $applied += "9) Windows Update → $(if ($wantOn) { 'เปิดใช้งาน' } else { 'ปิดใช้งาน' }) (ยืนยันแล้ว)"
-                    } catch {
-                        $errors += "9) Windows Update ล้มเหลว: $($_.Exception.Message)"
-                    }
-                }
-
-                if ($cb8.Checked -and $wingetOk) {
-                    # Items 1-7/9 are already fully applied by this point --
-                    # defer closing the dialog (and showing the summary/
-                    # restart prompt) until winget's own "อัปเดตทั้งหมด" run
-                    # actually finishes (Start-WingetJob's -OnComplete hook),
-                    # instead of restarting immediately while an update the
-                    # user explicitly asked to wait for is still running.
-                    $lblApplyStatus.Text = 'ข้อ 8) กำลังอัปเดตโปรแกรม (winget)...'
-                    $progressBar.Style = 'Marquee'; $progressBar.MarqueeAnimationSpeed = 30
-                    $deferredApplied = $applied
-                    $deferredErrors = $errors
-                    $deferredNeedsRestart = $needsRestart
-                    $deferredNeedsLogout = $needsLogout
-                    $onWingetComplete = {
-                        param($exitCode)
-                        if ($exitCode -eq 0) {
-                            $deferredApplied += '8) อัปเดตโปรแกรมเสร็จสิ้น'
-                        } else {
-                            $deferredErrors += "8) อัปเดตโปรแกรมจบด้วย exit code $exitCode (ดูรายละเอียดในกล่องข้อความของข้อ 8)"
-                        }
-                        $batchState.Running = $false
-                        $progressBar.Style = 'Blocks'; $progressBar.Value = 100
-                        $lblApplyStatus.Text = ''
-                        try {
-                            $formRef.Tag = @{ Applied = $deferredApplied; Errors = $deferredErrors; NeedsRestart = $deferredNeedsRestart; NeedsLogout = $deferredNeedsLogout }
-                            $formRef.Close()
-                        } catch {
-                            [System.Windows.Forms.MessageBox]::Show(
-                                "ปิดหน้าต่างไม่สำเร็จ: $($_.Exception.Message)`nกรุณาปิดโปรแกรมด้วยตนเอง",
-                                'ผิดพลาด', 'OK', 'Error') | Out-Null
-                            foreach ($c in $lockRef) { $c.Enabled = $true }
-                        }
-                    }.GetNewClosure()
-                    $batchState.WingetJob = Start-WingetJob -ArgumentList @(
-                        'upgrade', '--all', '--include-unknown', '--silent',
-                        '--accept-package-agreements', '--accept-source-agreements'
-                    ) -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable $lockRef `
-                      -OnComplete $onWingetComplete
-                    return
-                }
-
-                if ($applied.Count -eq 0 -and $errors.Count -eq 0) {
-                    [System.Windows.Forms.MessageBox]::Show('ยังไม่ได้เลือกข้อใดเลย', 'Nothing to do', 'OK', 'Information') | Out-Null
-                    $batchState.Running = $false
-                    foreach ($c in $lockRef) { $c.Enabled = $true }
-                    $lblApplyStatus.Text = ''
-                    return
-                }
-
-                $batchState.Running = $false
-                try {
-                    $formRef.Tag = @{ Applied = $applied; Errors = $errors; NeedsRestart = $needsRestart; NeedsLogout = $needsLogout }
-                    $formRef.Close()
-                } catch {
-                    # Safety net: if this still somehow fails, surface it as a
-                    # normal error dialog and unlock the controls instead of
-                    # letting an unhandled exception freeze the whole app --
-                    # matches the "always report, never silently hang"
-                    # principle used everywhere else in this dialog.
-                    [System.Windows.Forms.MessageBox]::Show(
-                        "ปิดหน้าต่างไม่สำเร็จ: $($_.Exception.Message)`nกรุณาปิดโปรแกรมด้วยตนเอง",
-                        'ผิดพลาด', 'OK', 'Error') | Out-Null
-                    foreach ($c in $lockRef) { $c.Enabled = $true }
-                }
-            }.GetNewClosure()
-
-            if ($cb4.Checked) {
-                if ($rbDispSetEn.Checked) {
-                    # No install needed for this branch -- instant, stays
-                    # synchronous, no job/progress bar involved.
-                    $lblApplyStatus.Text = 'ข้อ 4) กำลังตั้งค่า Display Language...'; [System.Windows.Forms.Application]::DoEvents()
-                    try {
-                        Set-WinUILanguageOverride -Language 'en-US'
-                        $applied += '4) ตั้ง English เป็น Display'
-                    } catch { $errors += "4) Display Language ล้มเหลว: $($_.Exception.Message)" }
-                    & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef $needsLogout
-                    return
-                }
-                # rbDispAdd or rbDispSetTh -- both need Start-LanguagePackJob.
-                $tag = 'th-TH'
-                $setDisplay = $rbDispSetTh.Checked
-                $lblApplyStatus.Text = 'ข้อ 4) กำลังเพิ่ม Thai เข้ารายการภาษา...'; [System.Windows.Forms.Application]::DoEvents()
-                try {
-                    # Adding to the preference list is fast and STA-only --
-                    # stays inline here rather than inside the async job.
-                    $list = Get-WinUserLanguageList
-                    if (-not ($list | Where-Object { $_.LanguageTag -eq $tag })) {
-                        $list.Add($tag)
-                        Set-WinUserLanguageList $list -Force
-                    }
-                } catch {
-                    $errors += "4) เพิ่มรายการภาษาล้มเหลว: $($_.Exception.Message)"
-                    & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef $needsLogout
-                    return
-                }
-                $onLangComplete = {
-                    param($res)
-                    # Wrapped in try/catch (unlike before) because this fires
-                    # from a Timer.Tick deep inside Start-LanguagePackJob, not
-                    # from btnOK's own Click handler call stack -- an
-                    # exception escaping here would surface as a native
-                    # "Unhandled exception" dialog with no code path left to
-                    # reset $batchState.Running back to $false, which is
-                    # exactly what leaves the dialog refusing to close at all
-                    # (FormClosing checks that flag unconditionally) until
-                    # the process is killed from Task Manager.
-                    try {
-                        if ($res.Success) {
-                            if ($setDisplay) { Set-WinUILanguageOverride -Language $tag }
-                            $applied += if ($setDisplay) { '4) ตั้ง Thai เป็น Display (ยืนยันแล้ว)' } else { '4) เพิ่ม Thai เข้ารายการ (ยืนยันแล้ว)' }
-                            $needsRestart = $true
-                        } else {
-                            $errors += "4) Display Language ล้มเหลว: $($res.Error)"
-                        }
-                        & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef $needsLogout
-                    } catch {
-                        $batchState.Running = $false
-                        foreach ($c in $lockRef) { $c.Enabled = $true }
-                        $progressBar.Style = 'Blocks'; $progressBar.Value = 0
-                        $lblApplyStatus.Text = ''
-                        [System.Windows.Forms.MessageBox]::Show(
-                            "เกิดข้อผิดพลาดที่ไม่คาดคิดระหว่างดำเนินการ: $($_.Exception.Message)`nกรุณาตรวจสอบและลองใหม่",
-                            'ผิดพลาด', 'OK', 'Error') | Out-Null
-                    }
-                }.GetNewClosure()
-                $batchState.LangJob = Start-LanguagePackJob -Tag $tag -ProgressBar $progressBar -StatusLabel $lblApplyStatus -OnComplete $onLangComplete
-                return
-            }
-
-            & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef $needsLogout
-        }.GetNewClosure()
-
-        if ($cb2.Checked) {
-            # DeliveryOptimization's own name parameter (CdnOnly/Internet),
-            # not our internal int code -- only two options are offered
-            # here (ปิด/เปิด), "LAN เท่านั้น" was dropped per user request to
-            # keep this a simple on/off choice.
-            $modeName = if ($rbDOOff.Checked) { 'CdnOnly' } else { 'Internet' }
-            $modeLabelPlain = if ($rbDOOff.Checked) { 'ปิด' } else { 'เปิด' }
-            $onDOComplete = {
-                param($res)
-                # Same reasoning as $onLangComplete's try/catch below -- this
-                # fires from a Timer.Tick inside Start-DOModeJob, outside
-                # btnOK's own call stack, so an uncaught exception here has
-                # no other path back to resetting $batchState.Running.
-                try {
-                    if ($res.Success) { $applied += "2) Delivery Optimization → $modeLabelPlain" }
-                    else { $errors += "2) Delivery Optimization ล้มเหลว: $($res.Error)" }
-                    & $continueAfterItem2 $applied $errors $needsRestart $form $dialogLock $false
-                } catch {
-                    $batchState.Running = $false
-                    foreach ($c in $dialogLock) { $c.Enabled = $true }
-                    $progressBar.Style = 'Blocks'; $progressBar.Value = 0
-                    $lblApplyStatus.Text = ''
-                    [System.Windows.Forms.MessageBox]::Show(
-                        "เกิดข้อผิดพลาดที่ไม่คาดคิดระหว่างดำเนินการ: $($_.Exception.Message)`nกรุณาตรวจสอบและลองใหม่",
-                        'ผิดพลาด', 'OK', 'Error') | Out-Null
-                }
-            }.GetNewClosure()
-            $batchState.DOJob = Start-DOModeJob -ModeName $modeName -ProgressBar $progressBar -StatusLabel $lblApplyStatus -OnComplete $onDOComplete
-            return
-        }
-
-        & $continueAfterItem2 $applied $errors $needsRestart $form $dialogLock $false
-        } catch {
-            $batchState.Running = $false
-            foreach ($c in $dialogLock) { $c.Enabled = $true }
-            $progressBar.Style = 'Blocks'; $progressBar.Value = 0
-            $lblApplyStatus.Text = ''
-            [System.Windows.Forms.MessageBox]::Show(
-                "เกิดข้อผิดพลาดที่ไม่คาดคิดระหว่างดำเนินการ: $($_.Exception.Message)`nกรุณาตรวจสอบและลองใหม่",
-                'ผิดพลาด', 'OK', 'Error') | Out-Null
-        }
-    })
-
-    # Cancel, ตกลง (Apply), and the window's own X all call $form.Close()
-    # (or trigger it natively) -- FormClosing fires uniformly for all three,
-    # so one handler here covers every way this dialog can close.
-    #
-    # While an Apply-triggered winget job (item 8) is running,
-    # $batchState.Running is true and this refuses to close AT ALL
-    # ($_.Cancel = $true, no cleanup) -- confirmed as wanted: every other
-    # control is already locked (see the $cb8.Checked branch in $btnOK's
-    # handler above), and the window itself must not be closeable via
-    # Cancel/X/Alt+F4 either. The only way out during this time is ending
-    # the process itself (Task Manager), not a graceful close -- so there
-    # is deliberately no cleanup call in this branch. $onWingetComplete
-    # sets $batchState.Running back to $false and closes the form itself
-    # once the job actually finishes, which is what allows the close to
-    # go through normally afterward.
+    # FormClosing: block close during any running Apply
     $form.Add_FormClosing({
         if ($batchState.Running) {
             $_.Cancel = $true
-            return
-        }
-        if ($batchState.WingetJob -and -not $batchState.WingetJob.IsDone) {
-            & $batchState.WingetJob.Cleanup
+            [System.Windows.Forms.MessageBox]::Show(
+                'กำลังทำงานอยู่ — กรุณารอให้เสร็จก่อนปิด', 'กรุณารอ', 'OK', 'Warning') | Out-Null
         }
     })
 
-    # Scrolling, moving, and minimizing the window must keep working even
-    # while every item's GroupBox is disabled during an Apply run (items
-    # 4/8 can take minutes) -- disabling a child control only blocks
-    # interaction with that control, not the Form's own chrome (title bar
-    # drag, minimize) or its AutoScroll, but a disabled child can swallow
-    # the mouse wheel before AutoScroll ever sees it. Handling it directly
-    # on the Form guarantees scrolling works regardless of what's under
-    # the cursor.
-    $form.Add_MouseWheel({
-        param($s, $e)
-        $step = [Math]::Sign($e.Delta) * -60
-        $cur = $form.AutoScrollPosition
-        $newY = [Math]::Max(0, (-$cur.Y) + $step)
-        $form.AutoScrollPosition = New-Object System.Drawing.Point(0, $newY)
+    # Cancel buttons
+    $t1.BtnCancel.Add_Click({ if (-not $batchState.Running) { $form.Close() } })
+    $t2.BtnCancel.Add_Click({ if (-not $batchState.Running) { $form.Close() } })
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # TAB 2 APPLY (items 2, 5, 6, 7, 8, 9 — no restart)
+    # ─────────────────────────────────────────────────────────────────────────
+    $t2.BtnApply.Add_Click({
+        $anyTicked = $cb2.Checked -or $cb5.Checked -or $cb6.Checked -or $cb7.Checked -or $cb8.Checked -or $cb9.Checked
+        if (-not $anyTicked) {
+            [System.Windows.Forms.MessageBox]::Show('ยังไม่ได้เลือกข้อใดเลย', 'Nothing to do', 'OK', 'Information') | Out-Null
+            return
+        }
+        $applied = [System.Collections.Generic.List[string]]::new()
+        $errors  = [System.Collections.Generic.List[string]]::new()
+        $batchState.Running = $true
+        foreach ($c in $dialogLock) { $c.Enabled = $false }
+        $t2.StatusLbl.Text = 'กำลัง Apply...'; [System.Windows.Forms.Application]::DoEvents()
+
+        $hotkeyLabelsLocal = $script:HotkeyLabels
+
+        $continueAfterDO = {
+            param($appliedArg, $errorsArg, $formRef, $lockRef, $batchRef)
+
+            # 5. Hotkey
+            if ($cb5.Checked) {
+                $t2.StatusLbl.Text = 'ตั้งค่า Hotkey...'; [System.Windows.Forms.Application]::DoEvents()
+                $wantedHk = if ($rbHk1.Checked) { '1' } elseif ($rbHk2.Checked) { '2' } elseif ($rbHk3.Checked) { '3' } else { '4' }
+                try { Set-InputHotkey -Code $wantedHk; $appliedArg.Add("Hotkey แล้ว") } catch { $errorsArg.Add("Hotkey: $($_.Exception.Message)") }
+            }
+
+            # 6. Time Zone
+            if ($cb6.Checked) {
+                $t2.StatusLbl.Text = 'ตั้งค่า Time Zone...'; [System.Windows.Forms.Application]::DoEvents()
+                $selDisp = [string]$cbTZ.SelectedItem
+                $tzId    = if ($script:_TZDisplayToId.ContainsKey($selDisp)) { $script:_TZDisplayToId[$selDisp] } else { $selDisp }
+                try {
+                    Set-TimeZoneById -Id $tzId
+                    $appliedArg.Add("Time Zone: $selDisp")
+                    if ($cbSyncNtp.Checked) { try { w32tm /resync /force 2>$null | Out-Null } catch {} }
+                } catch { $errorsArg.Add("Time Zone: $($_.Exception.Message)") }
+            }
+
+            # 7. Password
+            if ($cb7.Checked) {
+                $t2.StatusLbl.Text = 'ตั้งรหัสผ่าน...'; [System.Windows.Forms.Application]::DoEvents()
+                if ($tbPw1.Text -ne $tbPw2.Text) { $errorsArg.Add('รหัสผ่านไม่ตรงกัน') }
+                elseif ([string]::IsNullOrEmpty($tbPw1.Text)) { $errorsArg.Add('รหัสผ่านว่าง') }
+                else {
+                    $si = $cbUser7.SelectedIndex
+                    if ($si -ge 0 -and $si -lt $localUsers7.Count) {
+                        try {
+                            Set-LocalAccountPassword -UserName $localUsers7[$si].Name -Password $tbPw1.Text -ForceChange:$cbForceChange7.Checked
+                            $appliedArg.Add("รหัสผ่าน $($localUsers7[$si].Name)")
+                        } catch { $errorsArg.Add("รหัสผ่าน: $($_.Exception.Message)") }
+                    }
+                }
+            }
+
+            # 9. Windows Update
+            if ($cb9.Checked) {
+                $t2.StatusLbl.Text = 'ตั้งค่า Windows Update...'; [System.Windows.Forms.Application]::DoEvents()
+                try { Set-WindowsUpdateEnabled -Enabled ($rbWuOn.Checked); $appliedArg.Add("Windows Update: $(if($rbWuOn.Checked){'เปิด'}else{'ปิด'})") } catch { $errorsArg.Add("Windows Update: $($_.Exception.Message)") }
+            }
+
+            # 8. Winget (async, last)
+            if ($cb8.Checked -and $wingetOk) {
+                $t2.StatusLbl.Text = 'อัปเดต winget...'; $t2.ProgressBar.Style = 'Marquee'; [System.Windows.Forms.Application]::DoEvents()
+                $onWingetDone = {
+                    param($res)
+                    try {
+                        $t2.ProgressBar.Style = 'Blocks'; $t2.ProgressBar.Value = 100
+                        if ([int]$res.ExitCode -eq 0 -or [int]$res.ExitCode -eq -1978335212) { $appliedArg.Add('winget upgrade --all สำเร็จ') }
+                        else { $errorsArg.Add("winget exit $($res.ExitCode)") }
+                    } catch {}
+                    $batchRef.Running = $false; $t2.StatusLbl.Text = ''
+                    foreach ($c in $lockRef) { $c.Enabled = $true }
+                    $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $false; NeedsLogout = $false }
+                    $formRef.Close()
+                }.GetNewClosure()
+                $batchRef.WingetJob = Start-WingetJob -ArgumentList @('upgrade','--all','--include-unknown','--silent','--accept-package-agreements','--accept-source-agreements') -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable $lockRef -OnComplete $onWingetDone
+                return
+            }
+
+            # Done, no async job
+            $batchRef.Running = $false; $t2.StatusLbl.Text = ''
+            foreach ($c in $lockRef) { $c.Enabled = $true }
+            $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $false; NeedsLogout = $false }
+            $formRef.Close()
+        }.GetNewClosure()
+
+        # 2. Delivery Optimization (async)
+        if ($cb2.Checked) {
+            $targetDO   = if ($rbDOOff.Checked) { 0 } else { 3 }
+            $modeLabel2 = if ($rbDOOff.Checked) { 'ปิด' } else { 'เปิด' }
+            $t2.StatusLbl.Text = 'Delivery Optimization...'; [System.Windows.Forms.Application]::DoEvents()
+            $onDODone = {
+                param($res)
+                try {
+                    if ($res.Success) { $applied.Add("Delivery Optimization: $modeLabel2") }
+                    else { $errors.Add("Delivery Optimization: $($res.Error)") }
+                    & $continueAfterDO $applied $errors $form $dialogLock $batchState
+                } catch {
+                    $batchState.Running = $false
+                    foreach ($c in $dialogLock) { $c.Enabled = $true }
+                    $t2.StatusLbl.Text = ''
+                }
+            }.GetNewClosure()
+            $batchState.DOJob = Start-DOModeJob -TargetMode $targetDO -OnComplete $onDODone
+            return
+        }
+
+        & $continueAfterDO $applied $errors $form $dialogLock $batchState
+    })
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # TAB 1 APPLY (items 1, 3, 4 — restart required)
+    # ─────────────────────────────────────────────────────────────────────────
+    $t1.BtnApply.Add_Click({
+        $anyTicked = $cb1.Checked -or $cb3.Checked -or $cb4.Checked
+        if (-not $anyTicked) {
+            [System.Windows.Forms.MessageBox]::Show('ยังไม่ได้เลือกข้อใดเลย', 'Nothing to do', 'OK', 'Information') | Out-Null
+            return
+        }
+        $applied      = [System.Collections.Generic.List[string]]::new()
+        $errors       = [System.Collections.Generic.List[string]]::new()
+        $needsRestart = $false
+        $needsLogout  = $false
+        $batchState.Running = $true
+        foreach ($c in $dialogLock) { $c.Enabled = $false }
+        $t1.StatusLbl.Text = 'กำลัง Apply...'; [System.Windows.Forms.Application]::DoEvents()
+
+        # 1. Rename
+        if ($cb1.Checked) {
+            $t1.StatusLbl.Text = 'กำลัง Rename...'; [System.Windows.Forms.Application]::DoEvents()
+            $nn = $tbNewName.Text.Trim()
+            if (-not $nn)                                    { $errors.Add('ชื่อเครื่องว่าง') }
+            elseif ($nn.Length -gt 15)                       { $errors.Add("ชื่อเครื่องยาวเกิน 15 ตัว ($($nn.Length))") }
+            elseif ($nn -notmatch '^[A-Za-z0-9\-]+$')       { $errors.Add('ชื่อเครื่องมีตัวอักษรที่ไม่อนุญาต') }
+            else {
+                try { Rename-Computer -NewName $nn -Force -ErrorAction Stop; $applied.Add("เปลี่ยนชื่อเครื่อง: $nn (มีผลหลัง Restart)"); $needsRestart = $true }
+                catch { $errors.Add("Rename: $($_.Exception.Message)") }
+            }
+        }
+
+        # 3. System Locale
+        if ($cb3.Checked) {
+            $t1.StatusLbl.Text = 'กำลังตั้ง System Locale...'; [System.Windows.Forms.Application]::DoEvents()
+            $targetLoc = if ($rbLocTH.Checked) { 'th-TH' } else { 'en-US' }
+            try { Set-SystemLocale -SystemLocale $targetLoc -ErrorAction Stop; $applied.Add("System Locale: $targetLoc (มีผลหลัง Restart)"); $needsRestart = $true }
+            catch { $errors.Add("System Locale: $($_.Exception.Message)") }
+        }
+
+        # continueAfterItem4: close form after item 4 completes (sync or async)
+        $continueAfterItem4 = {
+            param($appliedArg, $errorsArg, $needsRestartArg, $needsLogoutArg, $formRef, $lockRef, $batchRef)
+            $batchRef.Running = $false; $t1.StatusLbl.Text = ''
+            $t1.ProgressBar.Style = 'Blocks'; $t1.ProgressBar.Value = 0
+            foreach ($c in $lockRef) { $c.Enabled = $true }
+            try { $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $needsRestartArg; NeedsLogout = $needsLogoutArg }; $formRef.Close() } catch {}
+        }.GetNewClosure()
+
+        # 4. Display Language
+        if ($cb4.Checked) {
+            if ($rbDispSetEn.Checked) {
+                try { Set-WinUILanguageOverride -Language 'en-US'; $applied.Add('ตั้ง English Display (มีผลหลัง Logout)'); $needsLogout = $true }
+                catch { $errors.Add("Display Language: $($_.Exception.Message)") }
+                & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $form $dialogLock $batchState
+                return
+            }
+            try {
+                $t1.StatusLbl.Text = 'ตั้งค่า Display Language...'; [System.Windows.Forms.Application]::DoEvents()
+                if ((Get-LanguageListTags) -notcontains 'th-TH') {
+                    if (-not $elevated) { throw 'ต้อง Admin เพื่อเพิ่ม Thai' }
+                    Add-UiLanguage -Language 'th-TH' -ErrorAction Stop
+                }
+            } catch {
+                $errors.Add("Display Language: $($_.Exception.Message)")
+                & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $form $dialogLock $batchState
+                return
+            }
+            $onLangDone = {
+                param($res)
+                try {
+                    $t1.StatusLbl.Text = ''; $t1.ProgressBar.Style = 'Blocks'
+                    if ($res.Success) {
+                        try { Set-WinUILanguageOverride -Language 'th-TH'; $applied.Add('ตั้ง Thai Display + Language pack (มีผลหลัง Logout)'); $needsLogout = $true }
+                        catch { $applied.Add('ติดตั้ง Language pack สำเร็จ') }
+                    } else { $errors.Add("Language pack: $($res.Error)") }
+                    & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $form $dialogLock $batchState
+                } catch {
+                    $batchState.Running = $false
+                    foreach ($c in $dialogLock) { $c.Enabled = $true }
+                    $t1.StatusLbl.Text = ''
+                }
+            }.GetNewClosure()
+            $batchState.LangJob = Start-LanguagePackJob -Tag 'th-TH' -ProgressBar $t1.ProgressBar -StatusLabel $t1.StatusLbl -OnComplete $onLangDone
+            return
+        }
+
+        & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $form $dialogLock $batchState
     })
 
     [void]$form.ShowDialog()
@@ -3262,7 +2943,7 @@ function Show-SystemSettingsDialog {
         $summary = ''
         if ($r.Applied -and $r.Applied.Count -gt 0) { $summary += "ทำสำเร็จ:`n" + ($r.Applied -join "`n") + "`n`n" }
         if ($r.Errors  -and $r.Errors.Count  -gt 0) { $summary += "ผิดพลาด:`n" + ($r.Errors  -join "`n") }
-        $icon = if ($r.Errors.Count -and -not $r.Applied.Count) { 'Error' } else { 'Information' }
+        $icon  = if ($r.Errors.Count -and -not $r.Applied.Count) { 'Error' } else { 'Information' }
         $title = if ($r.Errors.Count -and -not $r.Applied.Count) { 'ล้มเหลว' } else { 'ผลการทำงาน' }
         [System.Windows.Forms.MessageBox]::Show($summary, $title, 'OK', $icon) | Out-Null
         if ($r.NeedsRestart) { Show-RestartPrompt }
