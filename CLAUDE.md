@@ -2557,7 +2557,30 @@ including the pre-auth guest pages (login, QR "Smart Login").
 - **"จดจำ ID" on login** is pure client-side `localStorage`
   (`remembered_usernames`), never sent to the server. Ticking the box on
   submit adds the typed username; the chips let the user pick one, forget
-  one (×), or "ลบทั้งหมด". Don't move this server-side.
+  one (×), or "ลบทั้งหมด". Don't move this server-side. Don't try to
+  make this feature also remember/autofill the *password* — storing a
+  password anywhere JS can read it (localStorage or otherwise) can't be
+  meaningfully encrypted client-side and is a real security downgrade
+  from the browser's own OS-backed password manager, which already does
+  this job securely (see `login.html`'s `autocomplete` fields below).
+- **`login.html`'s username/password fields use standard `autocomplete`
+  values** (`"username"` / `"current-password"`), not `"off"`/
+  `"new-password"`. An earlier version deliberately used the latter to
+  suppress the browser's own save-password prompt and credential
+  dropdown, reasoning that users would misread "จดจำชื่อผู้ใช้" as also
+  remembering the password. That stopped working once Chrome started
+  ignoring `autocomplete="off"` on login forms (a deliberate, well-known
+  Chrome policy change) — the result was the worst of both: the
+  browser's own dropdown still popped up and competed with the
+  `#id-dropdown` above, but username/password no longer autofilled
+  together the way a normal login form does. Reverted to the standard
+  values (explicit user decision) so the browser's own password manager
+  works the way every user already expects — save prompt after a
+  successful login, one dropdown, both fields filled together — instead
+  of fighting a browser behavior that can't actually be suppressed
+  anymore anyway. The `#id-dropdown` username-only list still works
+  fine alongside it (e.g. a fresh browser profile, or the browser's save
+  prompt was declined).
 
 Migration (run once on an existing MySQL env; fresh installs are automatic):
 ```bash
@@ -3102,6 +3125,20 @@ development is unaffected either way.
   path, which has no `current_password` field at all. Compare against
   `user.password_hash` via `verify_password()` instead, which works on
   both paths.
+- Don't build any client-side (or server-side) storage of the login
+  password itself — see "จดจำ ID" under "Branding" above. The browser's
+  own password manager already does this securely (OS-backed encryption);
+  anything we store ourselves that JS can read is plaintext-equivalent to
+  an attacker with dev tools or an XSS bug. The "จดจำ ID" feature only
+  ever remembers the *username*, on purpose.
+- Don't reintroduce `autocomplete="off"`/`"new-password"` on
+  `login.html`'s username/password fields to suppress the browser's save-
+  password prompt — see "จดจำ ID" under "Branding" above. That trick
+  stopped working once Chrome began ignoring `autocomplete="off"` on
+  login forms, and brought back the exact "browser dropdown competes with
+  our own #id-dropdown" problem it was meant to prevent, without even
+  getting normal autofill in return. Use the standard `"username"`/
+  `"current-password"` values.
 - Don't move the Bearer session cache back to `%LOCALAPPDATA%` as the
   primary location — see "Authentication model". It's deliberately next to
   the exe now so login follows the USB stick across machines;

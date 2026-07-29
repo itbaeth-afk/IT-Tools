@@ -18,18 +18,29 @@
       <div class="alert alert-danger py-2" role="alert">{{ error }}</div>
     {% endif %}
 
-    {# autocomplete="off" on the form + new-password on the field below stop the
-       browser's own credential UI: without them a username+password pair reads
-       as a standard login form, so the browser (a) pops its own saved-account
-       dropdown over the field on focus -- a second dropdown competing with our
-       custom #id-dropdown -- and (b) offers to save/autofill the password,
-       which users read as "จดจำชื่อผู้ใช้" also remembering the password even
-       though this app never stores one server- or client-side. #}
-    <form method="post" action="/login" id="login-form" autocomplete="off">
+    {# Standard autocomplete hints (username / current-password) -- a
+       previous version deliberately used autocomplete="off"/"new-password"
+       here to suppress the browser's own save-password prompt and
+       credential dropdown, on the theory that users would misread
+       "จดจำชื่อผู้ใช้" as also remembering the password even though this app
+       never stores one server- or client-side. That trick stopped working
+       once Chrome started ignoring autocomplete="off" on login forms
+       (a well-known, deliberate Chrome policy change) -- the result was
+       the worst of both: the browser's own dropdown still popped up and
+       competed with our custom #id-dropdown, but username/password no
+       longer autofilled together cleanly the way a normal login form does.
+       Reverted to the standard values so the browser's own password
+       manager -- securely OS-backed, something we could never safely
+       replicate in JS -- works the way every user already expects: save
+       prompt after a successful login, single dropdown, both fields filled
+       together. Our own #id-dropdown below still works fine alongside it
+       (e.g. first login on a fresh browser profile, or if the user
+       declined the browser's save prompt). #}
+    <form method="post" action="/login" id="login-form">
       <div class="mb-3 position-relative">
         <label class="form-label" for="login-username">ชื่อผู้ใช้</label>
         <input class="form-control" id="login-username" name="username"
-               autocomplete="off" autofocus required>
+               autocomplete="username" autofocus required>
         {# Remembered-usernames dropdown: opens on focus/click of the field,
            each row fills the name on click and has its own "×" to forget it,
            plus a "ลบทั้งหมด" footer. Stored in localStorage on this device
@@ -40,7 +51,7 @@
       <div class="mb-2">
         <label class="form-label" for="login-password">รหัสผ่าน</label>
         <input class="form-control" id="login-password" name="password" type="password"
-               autocomplete="new-password" required>
+               autocomplete="current-password" required>
       </div>
       <div class="form-check mb-3">
         <input class="form-check-input" type="checkbox" id="remember-id" checked>
