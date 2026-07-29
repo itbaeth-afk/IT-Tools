@@ -6,7 +6,7 @@
 # bar label, specifically so a rebuilt .exe can be told apart from a stale
 # one at a glance during support/bug reports, instead of guessing from
 # build timestamps.
-$script:APP_VERSION = '4.5'
+$script:APP_VERSION = '4.6'
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -2297,6 +2297,7 @@ function Show-SystemSettingsDialog {
             $lbl.ForeColor = [System.Drawing.Color]::FromArgb(0, 110, 0)
         }
         $Box.Controls.Add($lbl)
+        $lbl.BringToFront()
     }
 
     # ----- 1. Rename Computer -----
@@ -2304,7 +2305,6 @@ function Show-SystemSettingsDialog {
     $gb1.Location = New-Object System.Drawing.Point(15, $y); $gb1.Size = New-Object System.Drawing.Size($bw, 78)
     $gb1.Text = ''
     $form.Controls.Add($gb1)
-    Add-GroupBadge $gb1 'A'
     $cb1 = New-Object System.Windows.Forms.CheckBox
     $cb1.Text = "1. Rename Computer — ปัจจุบัน: $env:COMPUTERNAME"
     $cb1.Location = New-Object System.Drawing.Point(10, 0); $cb1.Size = New-Object System.Drawing.Size(640, 22)
@@ -2354,7 +2354,6 @@ function Show-SystemSettingsDialog {
     $gb2.Location = New-Object System.Drawing.Point(15, $y); $gb2.Size = New-Object System.Drawing.Size($bw, 78)
     $gb2.Text = ''
     $form.Controls.Add($gb2)
-    Add-GroupBadge $gb2 'B'
     $cb2 = New-Object System.Windows.Forms.CheckBox
     $cb2.Text = "2. Delivery Optimization — สถานะปัจจุบัน: $doLabel"
     $cb2.Location = New-Object System.Drawing.Point(10, 0); $cb2.Size = New-Object System.Drawing.Size(640, 22)
@@ -2379,7 +2378,6 @@ function Show-SystemSettingsDialog {
     $gb3.Location = New-Object System.Drawing.Point(15, $y); $gb3.Size = New-Object System.Drawing.Size($bw, 78)
     $gb3.Text = ''
     $form.Controls.Add($gb3)
-    Add-GroupBadge $gb3 'A'
     $cb3 = New-Object System.Windows.Forms.CheckBox
     $cb3.Text = "3. System Locale (non-Unicode) — ปัจจุบัน: $sysLoc"
     $cb3.Location = New-Object System.Drawing.Point(10, 0); $cb3.Size = New-Object System.Drawing.Size(640, 22)
@@ -2410,7 +2408,6 @@ function Show-SystemSettingsDialog {
     $gb4.Location = New-Object System.Drawing.Point(15, $y); $gb4.Size = New-Object System.Drawing.Size($bw, 122)
     $gb4.Text = ''
     $form.Controls.Add($gb4)
-    Add-GroupBadge $gb4 'A'
     $cb4 = New-Object System.Windows.Forms.CheckBox
     $cb4.Text = "4. Display Language — ปัจจุบัน: $dispLang   |   ในรายการ: $($listLangs -join ', ')"
     $cb4.Location = New-Object System.Drawing.Point(10, 0); $cb4.Size = New-Object System.Drawing.Size(640, 22)
@@ -2442,7 +2439,6 @@ function Show-SystemSettingsDialog {
     $gb5.Location = New-Object System.Drawing.Point(15, $y); $gb5.Size = New-Object System.Drawing.Size($bw, 78)
     $gb5.Text = ''
     $form.Controls.Add($gb5)
-    Add-GroupBadge $gb5 'B'
     $cb5 = New-Object System.Windows.Forms.CheckBox
     $cb5.Text = "5. Switch Input Language Hotkey — ปัจจุบัน: $curHkLabel"
     $cb5.Location = New-Object System.Drawing.Point(10, 0); $cb5.Size = New-Object System.Drawing.Size(640, 22)
@@ -2474,7 +2470,6 @@ function Show-SystemSettingsDialog {
     $gb6.Location = New-Object System.Drawing.Point(15, $y); $gb6.Size = New-Object System.Drawing.Size($bw, 105)
     $gb6.Text = ''
     $form.Controls.Add($gb6)
-    Add-GroupBadge $gb6 'B'
     $cb6 = New-Object System.Windows.Forms.CheckBox
     $cb6.Text = "6. Time Zone — ปัจจุบัน: $curTzLabel"
     $cb6.Location = New-Object System.Drawing.Point(10, 0); $cb6.Size = New-Object System.Drawing.Size(640, 22)
@@ -2517,7 +2512,6 @@ function Show-SystemSettingsDialog {
     $gb7.Location = New-Object System.Drawing.Point(15, $y); $gb7.Size = New-Object System.Drawing.Size($bw, 130)
     $gb7.Text = ''
     $form.Controls.Add($gb7)
-    Add-GroupBadge $gb7 'B'
     $cb7 = New-Object System.Windows.Forms.CheckBox
     $cb7.Text = '7. ตั้งรหัสผ่านบัญชี Windows'
     $cb7.Location = New-Object System.Drawing.Point(10, 0); $cb7.Size = New-Object System.Drawing.Size(640, 22)
@@ -2697,7 +2691,6 @@ function Show-SystemSettingsDialog {
     $gb9.Location = New-Object System.Drawing.Point(15, $y); $gb9.Size = New-Object System.Drawing.Size($bw, 100)
     $gb9.Text = ''
     $form.Controls.Add($gb9)
-    Add-GroupBadge $gb9 'B'
     $cb9 = New-Object System.Windows.Forms.CheckBox
     $cb9.Text = "9. Windows Update — ปัจจุบัน: $curWu"
     $cb9.Location = New-Object System.Drawing.Point(10, 0); $cb9.Size = New-Object System.Drawing.Size(640, 22)
@@ -2733,6 +2726,19 @@ function Show-SystemSettingsDialog {
     $groupABase  = @($cb1.Enabled, $cb3.Enabled, $cb4.Enabled)
     $groupBBoxes = @($cb2, $cb5, $cb6, $cb7, $cb9)
     $groupBBase  = @($cb2.Enabled, $cb5.Enabled, $cb6.Enabled, $cb7.Enabled, $cb9.Enabled)
+
+    # Badges are added here -- AFTER every item 1-9 GroupBox already has its
+    # checkbox and all other children -- not inline with each item's own
+    # setup above. A WinForms sibling added later paints ON TOP of one added
+    # earlier; adding the badge right after creating the (still-empty)
+    # GroupBox, before its checkbox existed, meant the checkbox (added
+    # after) silently painted over and completely hid the badge every time.
+    # Confirmed by re-reading the z-order, not just assumed. Adding badges
+    # last (plus BringToFront as a second guarantee) is what actually makes
+    # them visible.
+    $gb1, $gb3, $gb4 | ForEach-Object { Add-GroupBadge $_ 'A' }
+    $gb2, $gb5, $gb6, $gb7, $gb9 | ForEach-Object { Add-GroupBadge $_ 'B' }
+
     $syncRestartGroupLock = {
         $aOn = @($groupABoxes | Where-Object { $_.Checked }).Count -gt 0
         $bOn = @($groupBBoxes | Where-Object { $_.Checked }).Count -gt 0
