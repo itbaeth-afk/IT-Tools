@@ -1264,6 +1264,64 @@ session of its own to verify by logging out of). `shutdown /l` has no
 decision window counts down; clicking ตกลง logs off immediately with no
 further delay to save work.
 
+### Item 7's account combo defaults its selection to the current user
+
+The picker still lists every local account (see above) — this only
+changes which row is *pre-selected* when the dialog opens.
+`$curUserIdx7` scans `$localUsers7` for a `Name` matching `$env:USERNAME`
+while building `$cbUser7`'s items and, if found, selects that row instead
+of always index 0. Falls back to index 0 if the current user isn't in
+the local-account list at all (e.g. a domain account with no matching
+local one). Saves the common "reset my own password" case a dropdown
+click; picking a different account still works exactly as before.
+
+### App version display (`$script:APP_VERSION`)
+
+A plain string constant near the top of `ITAssetSync.ps1`, shown in the
+title bar and a small `StatusStrip` at the bottom of both the main
+window and the Windows Config dialog. Added after repeated back-and-forth
+during a bug report where it was unclear whether the tester was actually
+running a freshly-built `.exe` or a stale one left over on a USB stick —
+bump this on every change that ships in a new build so a rebuilt `.exe`
+can be told apart from a stale one at a glance, instead of comparing
+build timestamps against commit timestamps by hand. `StatusStrip` (not
+an `Anchor`'d Label) specifically because `Dock = Bottom` shrinks the
+form's own client area automatically, so it stays pinned to the visible
+bottom edge correctly even with `$form.AutoScroll` on and content taller
+than the window — an anchored label fights with AutoScroll in ways that
+aren't worth the trouble here.
+
+### Apply flow hardening: no exception can leave the dialog unclosable
+
+Real field report: the Windows Config dialog would render fine, then
+freeze solid with no visible error — Cancel, the window's X, and Alt+F4
+all did nothing — forcing a Task Manager kill. Root cause: `$onDOComplete`
+(item 2) and `$onLangComplete` (item 4) call `& $continueAfterItem2` /
+`& $continueAfterItem4` synchronously, but they fire from a
+`System.Windows.Forms.Timer`'s `Tick` event (inside `Start-DOModeJob` /
+`Start-LanguagePackJob`), **not** from `$btnOK`'s own Click call stack.
+Every individual item (1/3/5/6/7/9) already has its own try/catch, but
+nothing wrapped the *continuation dispatch itself* — an exception
+anywhere else in that chain (a bug in bookkeeping, a null reference, etc.)
+would escape unguarded from a Timer tick, which WinForms surfaces as a
+native "Unhandled exception has occurred" dialog. Critically, escaping
+there means `$batchState.Running` never gets reset back to `$false`, and
+`Add_FormClosing` refuses to close the dialog *unconditionally* while
+that flag is true (see "the shared Apply flow" above) — so once this
+happens, there is no way out except killing the process.
+
+Fix: both `$onDOComplete` and `$onLangComplete` now wrap their entire
+body (not just the final `$formRef.Tag`/`.Close()` step, which already
+had its own inner try/catch) in try/catch that resets `$batchState.Running`,
+re-enables `$dialogLock`/`$lockRef`, and shows a normal error `MessageBox`
+on any exception. `$btnOK`'s own Click handler got the same top-level
+try/catch around its synchronous body (everything after the initial
+confirm prompt), as a safety net for exceptions that occur in the
+synchronous dispatch path but aren't already caught by a more specific
+per-item try/catch. `$onWingetComplete` (item 8) didn't need this — it
+already resets `$batchState.Running = $false` *before* its own
+`Tag`/`.Close()` try/catch, so that path was already safe.
+
 ## Asset edit form: `pc_name` is the one collector-reported field that's
 web-editable
 
@@ -3357,6 +3415,18 @@ development is unaffected either way.
   — unlike `/r`, `/l` has no documented grace-period switch. Only the
   popup's own decision countdown is delayed; the logoff itself is
   immediate once confirmed.
+- Don't remove the try/catch around `$onDOComplete`/`$onLangComplete`'s
+  continuation dispatch, or the top-level try/catch around `$btnOK`'s
+  Click handler body — see "Apply flow hardening" under "Windows Config
+  dialog". These fire from a Timer.Tick outside the button's own call
+  stack; an uncaught exception there leaves `$batchState.Running` stuck
+  `$true` forever, and `FormClosing` refuses to close the dialog
+  unconditionally while that's true — the only way out becomes killing
+  the process from Task Manager. Confirmed as a real field report.
+- Don't forget to bump `$script:APP_VERSION` when shipping a real change
+  to the collector — see "App version display". It's the fast way to
+  tell a freshly-built `.exe` apart from a stale one during a bug report,
+  and it's cheap to forget since nothing enforces it.
 - Don't extend the `pc_name` "editable via pencil icon" treatment to any
   other collector-reported hardware field on `asset_form.html`
   (brand/model/cpu/ram/etc.) — see "Asset edit form: `pc_name` is the one
