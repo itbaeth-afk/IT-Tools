@@ -2227,7 +2227,24 @@ function Show-SystemSettingsDialog {
     $instr.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
     $form.Controls.Add($instr)
 
-    $y = 62
+    # Items 1/3/4 need a restart to fully take effect; items 2/5/6/7/9 don't.
+    # Mixing the two in one Apply run is harmless on its own (the shared
+    # restart prompt at the end already covers "did anything need it"), but
+    # ticking them together makes it easy to lose track of which change is
+    # still pending a restart -- so the two sets are mutually exclusive:
+    # ticking anything in one set locks every checkbox in the other set
+    # until this set is cleared back to nothing. Items 8 (winget) and 10
+    # (SmartCleanAI) sit outside both sets and are unaffected -- neither
+    # one sets/needs this dialog's own restart flag.
+    $instrGroup = New-Object System.Windows.Forms.Label
+    $instrGroup.Text = 'กลุ่ม A (ต้อง Restart): ข้อ 1, 3, 4  —  กลุ่ม B (ไม่ต้อง Restart): ข้อ 2, 5, 6, 7, 9  —  ติ๊กได้ทีละกลุ่มเท่านั้น'
+    $instrGroup.Location = New-Object System.Drawing.Point(15, 52)
+    $instrGroup.Size = New-Object System.Drawing.Size(660, 18)
+    $instrGroup.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
+    $instrGroup.Font = New-Object System.Drawing.Font('Segoe UI', 8, [System.Drawing.FontStyle]::Italic)
+    $form.Controls.Add($instrGroup)
+
+    $y = 78
     $bw = 660
 
     # ----- 1. Rename Computer -----
@@ -2456,10 +2473,21 @@ function Show-SystemSettingsDialog {
     $cbUser7 = New-Object System.Windows.Forms.ComboBox
     $cbUser7.DropDownStyle = 'DropDownList'
     $cbUser7.Location = New-Object System.Drawing.Point(90, 30); $cbUser7.Size = New-Object System.Drawing.Size(280, 22); $cbUser7.Enabled = $false
-    foreach ($u7 in $localUsers7) {
-        [void]$cbUser7.Items.Add($(if ($u7.Enabled) { $u7.Name } else { "$($u7.Name) (ปิดใช้งาน)" }))
+    # Default-selects whichever account this tool is currently running as
+    # ($env:USERNAME) instead of always the first row alphabetically -- the
+    # picker itself stays (see "Windows Config dialog" in CLAUDE.md: it
+    # must still let a tech target a different/disabled account on a
+    # shared machine), this only saves the common case of "reset my own
+    # password" an extra dropdown click. Falls back to index 0 if the
+    # current user somehow isn't in the local-account list at all (a
+    # domain account with no matching local account, for instance).
+    $curUserIdx7 = -1
+    for ($i = 0; $i -lt $localUsers7.Count; $i++) {
+        [void]$cbUser7.Items.Add($(if ($localUsers7[$i].Enabled) { $localUsers7[$i].Name } else { "$($localUsers7[$i].Name) (ปิดใช้งาน)" }))
+        if ($localUsers7[$i].Name -eq $env:USERNAME) { $curUserIdx7 = $i }
     }
-    if ($cbUser7.Items.Count -gt 0) { $cbUser7.SelectedIndex = 0 }
+    if ($curUserIdx7 -ge 0) { $cbUser7.SelectedIndex = $curUserIdx7 }
+    elseif ($cbUser7.Items.Count -gt 0) { $cbUser7.SelectedIndex = 0 }
     $gb7.Controls.Add($cbUser7)
     if ($localUsers7.Count -eq 0) {
         $lblNoUsers7 = New-Object System.Windows.Forms.Label
@@ -2633,6 +2661,30 @@ function Show-SystemSettingsDialog {
     })
     $y += 100 + 6
 
+    # ----- Group A / Group B mutual exclusion (restart vs. no-restart) -----
+    # $groupABase / $groupBBase snapshot each checkbox's "am I even allowed
+    # to be enabled at all" state (elevation gating already applied above)
+    # at the moment every item 1-9 checkbox exists -- that's the ceiling
+    # Sync-RestartGroupLock restores to once the opposite group goes back
+    # to fully unticked. Locking is enforced on top of that ceiling, never
+    # instead of it, so an unelevated run still keeps whatever was already
+    # disabled for lack of admin.
+    $groupABoxes = @($cb1, $cb3, $cb4)
+    $groupABase  = @($cb1.Enabled, $cb3.Enabled, $cb4.Enabled)
+    $groupBBoxes = @($cb2, $cb5, $cb6, $cb7, $cb9)
+    $groupBBase  = @($cb2.Enabled, $cb5.Enabled, $cb6.Enabled, $cb7.Enabled, $cb9.Enabled)
+    $syncRestartGroupLock = {
+        $aOn = @($groupABoxes | Where-Object { $_.Checked }).Count -gt 0
+        $bOn = @($groupBBoxes | Where-Object { $_.Checked }).Count -gt 0
+        for ($i = 0; $i -lt $groupABoxes.Count; $i++) {
+            $groupABoxes[$i].Enabled = if ($bOn -and -not $groupABoxes[$i].Checked) { $false } else { $groupABase[$i] }
+        }
+        for ($i = 0; $i -lt $groupBBoxes.Count; $i++) {
+            $groupBBoxes[$i].Enabled = if ($aOn -and -not $groupBBoxes[$i].Checked) { $false } else { $groupBBase[$i] }
+        }
+    }
+    foreach ($gcb in $groupABoxes + $groupBBoxes) { $gcb.Add_CheckedChanged($syncRestartGroupLock) }
+
     # ----- 10. SmartCleanAI (Win11Debloat) -----
     # Deliberately NOT part of the checkbox+shared-Apply flow, same
     # reasoning as item 8 -- this launches an external interactive tool
@@ -2765,7 +2817,7 @@ function Show-SystemSettingsDialog {
         $hotkeyLabelsLocal = $script:HotkeyLabels
         $tzDisplayToIdLocal = $script:_TZDisplayToId
 
-        $errors = @(); $applied = @(); $needsRestart = $false
+        $errors = @(); $applied = @(); $needsRestart = $false; $needsLogout = $false
 
         if ($cb1.Checked) {
             $lblApplyStatus.Text = 'ข้อ 1) กำลังเปลี่ยนชื่อเครื่อง...'; [System.Windows.Forms.Application]::DoEvents()
@@ -2793,7 +2845,7 @@ function Show-SystemSettingsDialog {
         # callback instead of falling through linearly, same shape as
         # $continueAfterItem4 one level further in.
         $continueAfterItem2 = {
-            param($applied, $errors, $needsRestart, $formRef, $lockRef)
+            param($applied, $errors, $needsRestart, $formRef, $lockRef, $needsLogout)
 
             # Items 5/6/7/9, then item 8 (if ticked), then close -- shared as
             # one continuation because item 4 (below) may finish asynchronously
@@ -2815,7 +2867,7 @@ function Show-SystemSettingsDialog {
                 # $dialogLock in as ordinary parameters sidesteps that entirely:
                 # parameter binding hands the closure the same object reference
                 # directly, with no scope lookup involved.
-                param($applied, $errors, $needsRestart, $formRef, $lockRef)
+                param($applied, $errors, $needsRestart, $formRef, $lockRef, $needsLogout)
 
                 if ($cb5.Checked) {
                     $lblApplyStatus.Text = 'ข้อ 5) กำลังตั้งค่า Hotkey...'; [System.Windows.Forms.Application]::DoEvents()
@@ -2857,6 +2909,16 @@ function Show-SystemSettingsDialog {
                             $securePw7 = ConvertTo-SecureString $tbPw1.Text -AsPlainText -Force
                             Set-LocalAccountPassword -UserName $uName -Password $securePw7 -ForceChangeAtLogon:$cbForceChange7.Checked
                             $applied += "7) ตั้งรหัสผ่านใหม่ให้ $uName" + $(if ($cbForceChange7.Checked) { ' (บังคับเปลี่ยนตอน login ครั้งถัดไป)' } else { '' })
+                            # A local password change takes effect immediately --
+                            # Windows itself never requires a restart or a forced
+                            # logout for this. The only reason to prompt a logout
+                            # at all is to let the tech verify the new password
+                            # actually works before leaving the site, and that
+                            # only makes sense when the account just changed is
+                            # the one this tool is currently running as (an
+                            # active session is unaffected either way if it's
+                            # some other/disabled account on a shared machine).
+                            if ($uName -eq $env:USERNAME) { $needsLogout = $true }
                         } catch {
                             $errors += "7) ตั้งรหัสผ่านล้มเหลว: $($_.Exception.Message)"
                         }
@@ -2890,6 +2952,7 @@ function Show-SystemSettingsDialog {
                     $deferredApplied = $applied
                     $deferredErrors = $errors
                     $deferredNeedsRestart = $needsRestart
+                    $deferredNeedsLogout = $needsLogout
                     $onWingetComplete = {
                         param($exitCode)
                         if ($exitCode -eq 0) {
@@ -2901,7 +2964,7 @@ function Show-SystemSettingsDialog {
                         $progressBar.Style = 'Blocks'; $progressBar.Value = 100
                         $lblApplyStatus.Text = ''
                         try {
-                            $formRef.Tag = @{ Applied = $deferredApplied; Errors = $deferredErrors; NeedsRestart = $deferredNeedsRestart }
+                            $formRef.Tag = @{ Applied = $deferredApplied; Errors = $deferredErrors; NeedsRestart = $deferredNeedsRestart; NeedsLogout = $deferredNeedsLogout }
                             $formRef.Close()
                         } catch {
                             [System.Windows.Forms.MessageBox]::Show(
@@ -2928,7 +2991,7 @@ function Show-SystemSettingsDialog {
 
                 $batchState.Running = $false
                 try {
-                    $formRef.Tag = @{ Applied = $applied; Errors = $errors; NeedsRestart = $needsRestart }
+                    $formRef.Tag = @{ Applied = $applied; Errors = $errors; NeedsRestart = $needsRestart; NeedsLogout = $needsLogout }
                     $formRef.Close()
                 } catch {
                     # Safety net: if this still somehow fails, surface it as a
@@ -2952,7 +3015,7 @@ function Show-SystemSettingsDialog {
                         Set-WinUILanguageOverride -Language 'en-US'
                         $applied += '4) ตั้ง English เป็น Display'
                     } catch { $errors += "4) Display Language ล้มเหลว: $($_.Exception.Message)" }
-                    & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef
+                    & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef $needsLogout
                     return
                 }
                 # rbDispAdd or rbDispSetTh -- both need Start-LanguagePackJob.
@@ -2969,7 +3032,7 @@ function Show-SystemSettingsDialog {
                     }
                 } catch {
                     $errors += "4) เพิ่มรายการภาษาล้มเหลว: $($_.Exception.Message)"
-                    & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef
+                    & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef $needsLogout
                     return
                 }
                 $onLangComplete = {
@@ -2981,13 +3044,13 @@ function Show-SystemSettingsDialog {
                     } else {
                         $errors += "4) Display Language ล้มเหลว: $($res.Error)"
                     }
-                    & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef
+                    & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef $needsLogout
                 }.GetNewClosure()
                 $batchState.LangJob = Start-LanguagePackJob -Tag $tag -ProgressBar $progressBar -StatusLabel $lblApplyStatus -OnComplete $onLangComplete
                 return
             }
 
-            & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef
+            & $continueAfterItem4 $applied $errors $needsRestart $formRef $lockRef $needsLogout
         }.GetNewClosure()
 
         if ($cb2.Checked) {
@@ -3001,13 +3064,13 @@ function Show-SystemSettingsDialog {
                 param($res)
                 if ($res.Success) { $applied += "2) Delivery Optimization → $modeLabelPlain" }
                 else { $errors += "2) Delivery Optimization ล้มเหลว: $($res.Error)" }
-                & $continueAfterItem2 $applied $errors $needsRestart $form $dialogLock
+                & $continueAfterItem2 $applied $errors $needsRestart $form $dialogLock $false
             }.GetNewClosure()
             $batchState.DOJob = Start-DOModeJob -ModeName $modeName -ProgressBar $progressBar -StatusLabel $lblApplyStatus -OnComplete $onDOComplete
             return
         }
 
-        & $continueAfterItem2 $applied $errors $needsRestart $form $dialogLock
+        & $continueAfterItem2 $applied $errors $needsRestart $form $dialogLock $false
     })
 
     # Cancel, ตกลง (Apply), and the window's own X all call $form.Close()
@@ -3062,6 +3125,7 @@ function Show-SystemSettingsDialog {
         $title = if ($r.Errors.Count -and -not $r.Applied.Count) { 'ล้มเหลว' } else { 'ผลการทำงาน' }
         [System.Windows.Forms.MessageBox]::Show($summary, $title, 'OK', $icon) | Out-Null
         if ($r.NeedsRestart) { Show-RestartPrompt }
+        elseif ($r.NeedsLogout) { Show-LogoutPrompt }
     }
 }
 
@@ -3123,6 +3187,83 @@ function Show-RestartPrompt {
             & shutdown.exe /r /t 10 /c 'IT Asset Sync: รีสตาร์ทตามคำขอ' | Out-Null
         } catch {
             [System.Windows.Forms.MessageBox]::Show("รีสตาร์ทไม่ได้: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+        }
+        $popup.Close()
+    })
+    $btnNo.Add_Click({ $timer.Stop(); $popup.Close() })
+
+    [void]$popup.ShowDialog()
+    $timer.Dispose()
+}
+
+function Show-LogoutPrompt {
+    # Fires only when item 7 just changed the password of the account this
+    # tool is currently running as (see the $env:USERNAME check where
+    # $needsLogout is set) -- a local account password change is already
+    # live the instant Set-LocalUser returns, Windows never requires a
+    # restart OR a forced logout for it to take effect. This prompt exists
+    # purely so the tech can verify the new password actually works (by
+    # signing back in with it) before leaving the site, not because Windows
+    # demands it. Unlike Show-RestartPrompt, `shutdown /l` has no /t
+    # grace-period switch -- only this popup's own 10-second decision
+    # window is delayed; clicking "ตกลง" logs off immediately with no
+    # further countdown or chance to save work, so make sure the tech
+    # understands that before clicking it.
+    $popup = New-Object System.Windows.Forms.Form
+    $popup.Text = 'Logout Required'
+    $popup.Size = New-Object System.Drawing.Size(460, 220)
+    $popup.StartPosition = 'CenterScreen'
+    $popup.FormBorderStyle = 'FixedDialog'
+    $popup.MaximizeBox = $false; $popup.MinimizeBox = $false
+    $popup.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $popup.TopMost = $true
+
+    $lblMsg = New-Object System.Windows.Forms.Label
+    $lblMsg.Text = 'ตั้งรหัสผ่านใหม่ให้บัญชีที่ใช้งานอยู่ขณะนี้แล้ว' + "`r`n" + 'ต้องการออกจากระบบตอนนี้เพื่อทดสอบรหัสผ่านใหม่ไหม?'
+    $lblMsg.Location = New-Object System.Drawing.Point(20, 20)
+    $lblMsg.Size = New-Object System.Drawing.Size(410, 50)
+    $popup.Controls.Add($lblMsg)
+
+    $lblCD = New-Object System.Windows.Forms.Label
+    $lblCD.Location = New-Object System.Drawing.Point(20, 78)
+    $lblCD.Size = New-Object System.Drawing.Size(410, 22)
+    $lblCD.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
+    $popup.Controls.Add($lblCD)
+
+    $btnYes = New-Object System.Windows.Forms.Button
+    $btnYes.Text = 'ตกลง (ออกจากระบบทันที)'
+    $btnYes.Location = New-Object System.Drawing.Point(30, 120)
+    $btnYes.Size = New-Object System.Drawing.Size(220, 38)
+    $btnYes.BackColor = [System.Drawing.Color]::FromArgb(200, 60, 60)
+    $btnYes.ForeColor = [System.Drawing.Color]::White
+    $btnYes.FlatStyle = 'Flat'
+    $btnYes.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $popup.Controls.Add($btnYes)
+
+    $btnNo = New-Object System.Windows.Forms.Button
+    $btnNo.Text = 'ยกเลิก'
+    $btnNo.Location = New-Object System.Drawing.Point(270, 120)
+    $btnNo.Size = New-Object System.Drawing.Size(160, 38)
+    $popup.Controls.Add($btnNo)
+
+    $script:loCountdown = 10
+    $lblCD.Text = "ถ้าไม่ตัดสินใจภายใน $($script:loCountdown) วินาที หน้าต่างนี้จะปิดเอง (ไม่ออกจากระบบ)"
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 1000
+    $timer.Add_Tick({
+        $script:loCountdown--
+        $lblCD.Text = "ถ้าไม่ตัดสินใจภายใน $($script:loCountdown) วินาที หน้าต่างนี้จะปิดเอง (ไม่ออกจากระบบ)"
+        if ($script:loCountdown -le 0) { $timer.Stop(); $popup.Close() }
+    })
+    $timer.Start()
+
+    $btnYes.Add_Click({
+        $timer.Stop()
+        try {
+            & shutdown.exe /l | Out-Null
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show("ออกจากระบบไม่ได้: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
         }
         $popup.Close()
     })

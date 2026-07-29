@@ -976,10 +976,16 @@ helper rather than adding a new ad-hoc test script.
   "native cmdlet over shelling out" style as every other `Set-*` here).
   Deliberately targets a **picker of every local account on the machine**
   (`Get-LocalAccountsList`, disabled ones shown with a "(ปิดใช้งาน)" suffix
-  in the combo, not filtered out) rather than always defaulting to
-  `$env:USERNAME` — an IT tech visiting a machine with multiple local
-  accounts (or the one they need is currently disabled) must be able to
-  target the right one, not just whoever happens to be logged in. The
+  in the combo, not filtered out) rather than being hardcoded to only ever
+  touch `$env:USERNAME` — an IT tech visiting a machine with multiple
+  local accounts (or the one they need is currently disabled) must still
+  be able to target a different account, not just whoever happens to be
+  logged in. **The combo's initial *selection*, however, defaults to
+  whichever account matches `$env:USERNAME`** (falls back to index 0 if
+  the current user isn't in the local-account list at all, e.g. a domain
+  account) — this only saves the common "reset my own password" case an
+  extra dropdown click and does not remove any other account from the
+  list; picking a different row still works exactly as before. The
   optional "บังคับให้เปลี่ยนรหัสผ่านตอน login ครั้งถัดไป" checkbox is a separate
   ADSI `PasswordExpired` flag set in `Set-LocalAccountPassword` — there is
   no such parameter on `Set-LocalUser` itself, so don't try to fold it into
@@ -1206,6 +1212,57 @@ helper rather than adding a new ad-hoc test script.
     "immediate, no confirmation" shape) but agreed a lightweight confirm
     was worth keeping given the blast radius, rather than genuinely no
     prompt at all.
+
+### Restart-group mutual exclusion (items 1/3/4 vs. 2/5/6/7/9)
+
+Items 1 (Rename), 3 (System Locale), and 4 (Display Language) can leave
+`$needsRestart = $true`; items 2, 5, 6, 7, and 9 never do. Ticking a
+restart-needing item alongside a non-restart one isn't itself a bug (the
+existing shared restart prompt already covers "did anything need it"),
+but it was easy for an admin to lose track of which change was still
+pending a restart when doing both at once — so the two sets are now
+mutually exclusive. `$groupABoxes`/`$groupBBoxes` (+ their `$groupABase`/
+`$groupBBase` "am I even allowed to be enabled at all" snapshots, taken
+right after elevation gating runs on every item 1-9 checkbox) and the
+shared `$syncRestartGroupLock` scriptblock, wired to every group member's
+`CheckedChanged`, enforce this: ticking anything in one set disables
+every *unticked* checkbox in the other set until the ticked set goes back
+to fully empty. Locking is layered strictly on top of the elevation-based
+base state, never instead of it — an unelevated run keeps whatever was
+already `[ต้อง Admin]`-disabled regardless of group state. Items 8
+(winget) and 10 (SmartCleanAI) sit outside both sets entirely and are
+unaffected either way — neither sets or needs this dialog's own restart
+flag, and item 8 already defers its own restart-worthiness question
+until after it finishes (see item 8 above).
+
+### Item 7 (password) never restarts — optional logout prompt instead
+
+A local account password change is live the instant `Set-LocalUser`
+returns; Windows does not require a restart *or* a forced logout for it
+to take effect (confirmed — this is standard IT practice for resetting a
+local account's password remotely without disrupting an active session).
+So item 7 never sets `$needsRestart`. Instead, when the account item 7
+just changed is the **same account this tool is currently running as**
+(`$uName -eq $env:USERNAME`, checked right where the password is applied
+in `$continueAfterItem4`), a separate `$needsLogout` flag is set and
+threaded through the same continuation chain as `$applied`/`$errors`/
+`$needsRestart` (including the item 8 deferred-completion path) into
+`$form.Tag`. After `ShowDialog()` returns, `if ($r.NeedsRestart) {
+Show-RestartPrompt } elseif ($r.NeedsLogout) { Show-LogoutPrompt }` —
+restart takes priority on the (currently impossible, given the group
+lock above) chance both were somehow true at once.
+
+`Show-LogoutPrompt` mirrors `Show-RestartPrompt`'s shape (10s
+auto-cancel-to-safe-default countdown, Yes/No) but calls `shutdown.exe
+/l` on confirm — **not** a restart, and **not** forced. This is purely a
+"let the tech verify the new password actually works before leaving the
+site" convenience, never a requirement, which is also why it's skipped
+entirely when the changed account isn't the one currently logged in
+(resetting some *other* local account on a shared machine has no active
+session of its own to verify by logging out of). `shutdown /l` has no
+`/t` grace-period switch the way `/r /t 10` does — only this popup's own
+decision window counts down; clicking ตกลง logs off immediately with no
+further delay to save work.
 
 ## Asset edit form: `pc_name` is the one collector-reported field that's
 web-editable
@@ -2963,9 +3020,13 @@ development is unaffected either way.
   also adding it to the top warning banner's item list — see "Windows
   Config dialog" for the item-6 bug this already caused (disabled but not
   mentioned, so non-admin users got no explanation).
-- Don't default item 7's account picker to `$env:USERNAME` — it must list
-  every local account (`Get-LocalAccountsList`) so IT can target a
-  disabled or non-current account on a shared/multi-account machine.
+- Don't remove item 7's account picker (e.g. hardcoding it to only ever
+  touch `$env:USERNAME`) — it must keep listing every local account
+  (`Get-LocalAccountsList`) so IT can target a disabled or non-current
+  account on a shared/multi-account machine. Defaulting the combo's
+  *initial selection* to `$env:USERNAME` (an explicit, deliberate
+  refinement, not the same thing) is fine and expected — just don't let
+  that collapse into removing the other rows or the ability to pick one.
 - Don't reintroduce a call to `Set-DOConfig` anywhere — it is not a real
   cmdlet and never has been (confirmed by direct testing).
 - Don't call `Set-DODownloadMode` directly on `Show-SystemSettingsDialog`'s
@@ -3267,6 +3328,35 @@ development is unaffected either way.
   `$elevated` is already true, and a child process launched from an
   already-elevated parent inherits that elevation; requesting it again
   would just pop a second, redundant UAC prompt.
+- Don't let a restart-group item (1/3/4) and a non-restart-group item
+  (2/5/6/7/9) be tickable at the same time — see "Restart-group mutual
+  exclusion" under "Windows Config dialog". `$syncRestartGroupLock` must
+  stay wired to every box in both `$groupABoxes`/`$groupBBoxes`, and any
+  new item added to this dialog that sets (or never sets) `$needsRestart`
+  needs to be added to the matching group array, or it'll be tickable
+  alongside the opposite group with no lock at all. Items 8 and 10 are
+  deliberately excluded from both groups — don't add them to either.
+- Don't restore a group-locked checkbox's `.Enabled` to `$true`
+  unconditionally once the opposite group clears — see "Restart-group
+  mutual exclusion". Restore it to that box's own `$groupABase`/
+  `$groupBBase` snapshot instead, or an unelevated run will re-enable an
+  item that should have stayed `[ต้อง Admin]`-disabled the whole time.
+- Don't make item 7 (password) set `$needsRestart` or trigger
+  `Show-RestartPrompt` — see "Item 7 (password) never restarts" under
+  "Windows Config dialog". A local account password change is live
+  immediately; Windows needs neither a restart nor a logout for it to
+  take effect. `Show-LogoutPrompt` is an optional convenience, never a
+  requirement.
+- Don't show `Show-LogoutPrompt` for item 7 when the account whose
+  password just changed isn't the account this tool is currently running
+  as — see "Item 7 (password) never restarts". Compare `$uName` against
+  `$env:USERNAME` before setting `$needsLogout`; logging out only makes
+  sense when it's verifying the current, active session's own new
+  password, not some other local account on a shared machine.
+- Don't add a `/t` delay to `Show-LogoutPrompt`'s `shutdown.exe /l` call
+  — unlike `/r`, `/l` has no documented grace-period switch. Only the
+  popup's own decision countdown is delayed; the logoff itself is
+  immediate once confirmed.
 - Don't extend the `pc_name` "editable via pencil icon" treatment to any
   other collector-reported hardware field on `asset_form.html`
   (brand/model/cpu/ram/etc.) — see "Asset edit form: `pc_name` is the one
