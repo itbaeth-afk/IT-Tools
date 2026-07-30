@@ -93,6 +93,14 @@ $script:WpfDesignSystemXaml = @'
     <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="Background" Value="White"/>
+    <!-- Explicit, not inherited: Foreground is an inherited property; with
+         no Setter here it would otherwise resolve through ambient/system
+         defaults, which on a Windows machine set to Dark mode resolves to
+         a light/white text color. Combined with this control's hardcoded
+         White Background above, that's invisible white-on-white typed
+         text; confirmed as a real production bug (login/server-setup
+         fields unreadable while typing on a dark-mode machine). -->
+    <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
     <Setter Property="Height" Value="36"/>
     <Setter Property="Template">
         <Setter.Value>
@@ -118,6 +126,9 @@ $script:WpfDesignSystemXaml = @'
     <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="Background" Value="White"/>
+    <!-- Same dark-mode-invisible-text fix as Input.TextBox above; the
+         masked dots render in this color too. -->
+    <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
     <Setter Property="Height" Value="36"/>
     <Setter Property="Template">
         <Setter.Value>
@@ -221,6 +232,11 @@ $script:WpfDesignSystemXaml = @'
     <Setter Property="Padding" Value="10,6"/>
     <Setter Property="Background" Value="White"/>
     <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
+    <!-- Same dark-mode-invisible-text fix as Input.TextBox above; an
+         unset Foreground here resolves through ambient/system defaults
+         (white text on a Dark-mode machine) against this control's
+         hardcoded White Background. -->
+    <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
 </Style>
 <Style x:Key="Input.DatePicker" TargetType="DatePicker">
     <Setter Property="FontFamily" Value="Segoe UI"/>
@@ -229,8 +245,19 @@ $script:WpfDesignSystemXaml = @'
     <Setter Property="Padding" Value="8,6"/>
     <Setter Property="Background" Value="White"/>
     <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
+    <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
 </Style>
 <Style x:Key="Input.CheckBox" TargetType="CheckBox">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+</Style>
+<!-- RadioButton needed its own Style (Input.CheckBox's TargetType="CheckBox"
+     can't be applied to it) so every RadioButton in Show-SystemSettingsDialog
+     gets the same explicit, theme-independent Foreground as every other
+     input style above, instead of the dark-mode-invisible-text bug. -->
+<Style x:Key="Input.RadioButton" TargetType="RadioButton">
     <Setter Property="FontFamily" Value="Segoe UI"/>
     <Setter Property="FontSize" Value="13"/>
     <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
@@ -885,7 +912,14 @@ function Show-LoginDialog {
       <TextBlock Text="ชื่อผู้ใช้" Style="{StaticResource Text.Label}" Margin="0,0,0,6"/>
       <TextBox x:Name="tbUser" Style="{StaticResource Input.TextBox}"/>
       <TextBlock Text="รหัสผ่าน" Style="{StaticResource Text.Label}" Margin="0,14,0,6"/>
-      <PasswordBox x:Name="tbPass" Style="{StaticResource Input.PasswordBox}"/>
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid Grid.Column="0">
+          <PasswordBox x:Name="tbPass" Style="{StaticResource Input.PasswordBox}"/>
+          <TextBox x:Name="tbPassVisible" Style="{StaticResource Input.TextBox}" Visibility="Collapsed"/>
+        </Grid>
+        <Button x:Name="btnShowPass" Grid.Column="1" Content="แสดง" Style="{StaticResource Btn.Secondary}" Width="64" Height="36" Margin="8,0,0,0"/>
+      </Grid>
       <TextBlock x:Name="lblStatus" Style="{StaticResource Text.Status}" Margin="0,14,0,0" MinHeight="36"/>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
         <Button x:Name="btnCancel" Content="ยกเลิก" Style="{StaticResource Btn.Secondary}" Width="100" Margin="0,0,10,0" IsCancel="True"/>
@@ -897,16 +931,34 @@ function Show-LoginDialog {
   </Border>
 </Window>
 '@
-    $window     = New-DesignedWindow -WindowXaml $xaml
-    $lblServer  = $window.FindName('lblServer')
-    $tbUser     = $window.FindName('tbUser')
-    $tbPass     = $window.FindName('tbPass')
-    $lblStatus  = $window.FindName('lblStatus')
-    $btnLogin   = $window.FindName('btnLogin')
-    $btnCancel  = $window.FindName('btnCancel')
-    $lnkChange  = $window.FindName('lnkChange')
+    $window        = New-DesignedWindow -WindowXaml $xaml
+    $lblServer     = $window.FindName('lblServer')
+    $tbUser        = $window.FindName('tbUser')
+    $tbPass        = $window.FindName('tbPass')
+    $tbPassVisible = $window.FindName('tbPassVisible')
+    $btnShowPass   = $window.FindName('btnShowPass')
+    $lblStatus     = $window.FindName('lblStatus')
+    $btnLogin      = $window.FindName('btnLogin')
+    $btnCancel     = $window.FindName('btnCancel')
+    $lnkChange     = $window.FindName('lnkChange')
 
     $lblServer.Text = 'เซิร์ฟเวอร์: ' + $serverDisplay
+
+    # "แสดง/ซ่อน" password toggle -- same PasswordBox/TextBox-pair pattern as
+    # Show-SystemSettingsDialog item 7 (WPF's PasswordBox has no plain-text
+    # display mode at all), read back at submit time via the same shared
+    # Get-PasswordFieldText helper.
+    $btnShowPass.Add_Click({
+        if ($tbPass.Visibility -eq [System.Windows.Visibility]::Visible) {
+            $tbPassVisible.Text = $tbPass.Password
+            $tbPass.Visibility = 'Collapsed'; $tbPassVisible.Visibility = 'Visible'
+            $btnShowPass.Content = 'ซ่อน'
+        } else {
+            $tbPass.Password = $tbPassVisible.Text
+            $tbPassVisible.Visibility = 'Collapsed'; $tbPass.Visibility = 'Visible'
+            $btnShowPass.Content = 'แสดง'
+        }
+    })
 
     # IsCancel="True" on btnCancel already sets DialogResult=$false and closes.
 
@@ -930,7 +982,8 @@ function Show-LoginDialog {
             return
         }
         try {
-            $body = @{ username = $tbUser.Text.Trim(); password = $tbPass.Password;
+            $pw = Get-PasswordFieldText -PasswordBox $tbPass -PlainTextBox $tbPassVisible
+            $body = @{ username = $tbUser.Text.Trim(); password = $pw;
                        label = $env:COMPUTERNAME } | ConvertTo-Json -Compress
             $r = Invoke-RestMethod -Uri "$authBase/api/auth/login" -Method Post `
                 -Body $body -ContentType 'application/json' -TimeoutSec 30 -UseBasicParsing
@@ -1297,6 +1350,9 @@ function Show-MainWindow {
         $val = New-Object System.Windows.Controls.TextBlock
         $val.Text = $Value
         $val.FontFamily = 'Segoe UI'; $val.FontSize = 13
+        # Explicit, not inherited -- see the Input.TextBox dark-mode fix in
+        # the design system above for why an unset Foreground is a real bug.
+        $val.Foreground = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromRgb(0x1F, 0x24, 0x30))
         $val.TextWrapping = 'Wrap'
         [System.Windows.Controls.Grid]::SetColumn($val, 1)
         [void]$row.Children.Add($val)
@@ -2539,8 +2595,8 @@ function Show-SystemSettingsDialog {
                   <CheckBox x:Name="cb3" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
                   <StackPanel Margin="26,12,0,0">
                     <StackPanel Orientation="Horizontal">
-                      <RadioButton x:Name="rbLocTH" GroupName="grpLocale" FontFamily="Segoe UI" FontSize="13" Content="Thai (th-TH)" Margin="0,0,24,0"/>
-                      <RadioButton x:Name="rbLocEN" GroupName="grpLocale" FontFamily="Segoe UI" FontSize="13" Content="English (en-US)"/>
+                      <RadioButton x:Name="rbLocTH" GroupName="grpLocale" Style="{StaticResource Input.RadioButton}" Content="Thai (th-TH)" Margin="0,0,24,0"/>
+                      <RadioButton x:Name="rbLocEN" GroupName="grpLocale" Style="{StaticResource Input.RadioButton}" Content="English (en-US)"/>
                     </StackPanel>
                     <TextBlock Text="ต้องรีสตาร์ท" Style="{StaticResource Text.Caption}" Margin="0,8,0,0"/>
                   </StackPanel>
@@ -2551,9 +2607,9 @@ function Show-SystemSettingsDialog {
                 <StackPanel>
                   <CheckBox x:Name="cb4" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
                   <StackPanel Margin="26,12,0,0">
-                    <RadioButton x:Name="rbDispAdd" GroupName="grpDispLang" FontFamily="Segoe UI" FontSize="13" Content="เพิ่ม Thai เข้ารายการ + ติดตั้ง language pack (ต้อง Admin)" Margin="0,0,0,8"/>
-                    <RadioButton x:Name="rbDispSetTh" GroupName="grpDispLang" FontFamily="Segoe UI" FontSize="13" Content="ตั้ง Thai เป็น Windows Display Language" Margin="0,0,0,8"/>
-                    <RadioButton x:Name="rbDispSetEn" GroupName="grpDispLang" FontFamily="Segoe UI" FontSize="13" Content="ตั้ง English เป็น Windows Display Language"/>
+                    <RadioButton x:Name="rbDispAdd" GroupName="grpDispLang" Style="{StaticResource Input.RadioButton}" Content="เพิ่ม Thai เข้ารายการ + ติดตั้ง language pack (ต้อง Admin)" Margin="0,0,0,8"/>
+                    <RadioButton x:Name="rbDispSetTh" GroupName="grpDispLang" Style="{StaticResource Input.RadioButton}" Content="ตั้ง Thai เป็น Windows Display Language" Margin="0,0,0,8"/>
+                    <RadioButton x:Name="rbDispSetEn" GroupName="grpDispLang" Style="{StaticResource Input.RadioButton}" Content="ตั้ง English เป็น Windows Display Language"/>
                   </StackPanel>
                 </StackPanel>
               </Border>
@@ -2590,8 +2646,8 @@ function Show-SystemSettingsDialog {
                 <StackPanel>
                   <CheckBox x:Name="cb2" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
                   <StackPanel Margin="26,12,0,0" Orientation="Horizontal">
-                    <RadioButton x:Name="rbDOOff" GroupName="grpDO" FontFamily="Segoe UI" FontSize="13" Content="ปิด" Margin="0,0,24,0"/>
-                    <RadioButton x:Name="rbDOOn" GroupName="grpDO" FontFamily="Segoe UI" FontSize="13" Content="เปิด"/>
+                    <RadioButton x:Name="rbDOOff" GroupName="grpDO" Style="{StaticResource Input.RadioButton}" Content="ปิด" Margin="0,0,24,0"/>
+                    <RadioButton x:Name="rbDOOn" GroupName="grpDO" Style="{StaticResource Input.RadioButton}" Content="เปิด"/>
                   </StackPanel>
                 </StackPanel>
               </Border>
@@ -2600,10 +2656,10 @@ function Show-SystemSettingsDialog {
                 <StackPanel>
                   <CheckBox x:Name="cb5" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
                   <WrapPanel Margin="26,12,0,0">
-                    <RadioButton x:Name="rbHk1" GroupName="grpHotkey" FontFamily="Segoe UI" FontSize="13" Content="Left Alt + Shift" Margin="0,0,24,8"/>
-                    <RadioButton x:Name="rbHk2" GroupName="grpHotkey" FontFamily="Segoe UI" FontSize="13" Content="Ctrl + Shift" Margin="0,0,24,8"/>
-                    <RadioButton x:Name="rbHk3" GroupName="grpHotkey" FontFamily="Segoe UI" FontSize="13" Content="Not Assigned" Margin="0,0,24,8"/>
-                    <RadioButton x:Name="rbHk4" GroupName="grpHotkey" FontFamily="Segoe UI" FontSize="13" Content="Grave Accent ( ` )" Margin="0,0,24,8"/>
+                    <RadioButton x:Name="rbHk1" GroupName="grpHotkey" Style="{StaticResource Input.RadioButton}" Content="Left Alt + Shift" Margin="0,0,24,8"/>
+                    <RadioButton x:Name="rbHk2" GroupName="grpHotkey" Style="{StaticResource Input.RadioButton}" Content="Ctrl + Shift" Margin="0,0,24,8"/>
+                    <RadioButton x:Name="rbHk3" GroupName="grpHotkey" Style="{StaticResource Input.RadioButton}" Content="Not Assigned" Margin="0,0,24,8"/>
+                    <RadioButton x:Name="rbHk4" GroupName="grpHotkey" Style="{StaticResource Input.RadioButton}" Content="Grave Accent ( ` )" Margin="0,0,24,8"/>
                   </WrapPanel>
                 </StackPanel>
               </Border>
@@ -2672,8 +2728,8 @@ function Show-SystemSettingsDialog {
                   <CheckBox x:Name="cb9" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
                   <StackPanel Margin="26,12,0,0">
                     <StackPanel Orientation="Horizontal">
-                      <RadioButton x:Name="rbWuOn" GroupName="grpWU" FontFamily="Segoe UI" FontSize="13" Content="เปิดใช้งาน Windows Update" Margin="0,0,24,0"/>
-                      <RadioButton x:Name="rbWuOff" GroupName="grpWU" FontFamily="Segoe UI" FontSize="13" Content="ปิดใช้งาน Windows Update"/>
+                      <RadioButton x:Name="rbWuOn" GroupName="grpWU" Style="{StaticResource Input.RadioButton}" Content="เปิดใช้งาน Windows Update" Margin="0,0,24,0"/>
+                      <RadioButton x:Name="rbWuOff" GroupName="grpWU" Style="{StaticResource Input.RadioButton}" Content="ปิดใช้งาน Windows Update"/>
                     </StackPanel>
                     <TextBlock Text="(ปิด = เครื่องจะไม่ตรวจ/ติดตั้งอัปเดตเองอีก จนกว่าจะเปิดกลับ)" Style="{StaticResource Text.Caption}" Margin="0,8,0,0"/>
                   </StackPanel>

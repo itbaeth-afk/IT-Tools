@@ -143,6 +143,30 @@ Two paths, both supported:
    session for up to 90 days until someone explicitly logs out or the
    token is revoked — this was a deliberate choice, not an oversight.
 
+**User-facing summary (re-confirmed on request, not a new feature):** log
+in once, on any machine, and both the login *and* the server URL are
+already effectively "remembered" the moment the same `.exe` is plugged
+into a different machine — no second login needed until 90 days pass or
+someone explicitly logs out. Two independent things make this true
+together:
+- The **session** (`session.json`) lives next to the exe itself (see
+  above), so it travels with the USB stick, not with any one PC.
+- The **server URL** is normally never machine-specific at all — it's
+  baked into `config.json` at build time (see "Build collector .exe"),
+  so every machine already has the right URL from the moment the `.exe`
+  is copied there, with nothing to "remember" per machine in the first
+  place. (The one exception: if someone manually uses "เปลี่ยน URL ของ
+  เซิร์ฟเวอร์" to point at a different backend, that override is saved to
+  *that specific machine's* `%LOCALAPPDATA%\ITAssetSync\server.json` and
+  does **not** follow the USB stick — by design, since overriding the URL
+  is a per-machine escape hatch, not something that should silently
+  propagate everywhere else the same exe gets plugged in.)
+Re-verified for real this session: launching the real compiled `.exe`
+with a still-valid cached `session.json` skipped the Login dialog
+entirely and went straight to `Show-MainWindow` with real data from the
+real production backend (see "Real end-to-end launch test" under "UI
+redesign" → Status checkpoint).
+
 The `/exec` endpoint checks Bearer first, then falls back to `?token=`.
 
 ## Web session cookie security (`https_only`, `APP_URL`)
@@ -823,7 +847,14 @@ the 4 category labels).
   by Windows when the process exits, no explicit `ReleaseMutex()` needed.
   Verified with two real processes: second launch while the first holds
   the mutex correctly fails to acquire it; a third launch after the first
-  exits correctly acquires it again.
+  exits correctly acquires it again. **Re-verified against the real
+  compiled `.exe` after the WinForms→WPF migration** (user asked to
+  explicitly confirm this still holds post-redesign): launched
+  `client/output/ITAssetSync.exe` twice — the first opened normally
+  (Login dialog), the second immediately showed the "กำลังทำงานอยู่แล้ว"
+  MessageBox and never opened a second window. Mechanism is untouched by
+  the WPF rewrite (it's plain `System.Threading.Mutex`, unrelated to
+  WinForms/WPF either way) — this was a confirmation, not a fix.
 
 ## Windows Config dialog (`Show-SystemSettingsDialog`, collector)
 
@@ -1788,6 +1819,42 @@ glassmorphism" or a dark-mode-first design.
   explicit/duplicated for clarity over cleverness on the first pass; both
   templates need a `PART_ContentHost`-named element (the real template
   part name both controls expect for their text-editing surface).
+- **Every input-producing style (`Input.TextBox`, `Input.PasswordBox`,
+  `Input.ComboBox`, `Input.DatePicker`, `Input.CheckBox`,
+  `Input.RadioButton`) must set `Foreground` explicitly** — this was a
+  real production bug, reported by the user with real screenshots:
+  typed text in the Login and Server Setup dialogs' fields was
+  completely invisible on a machine with Windows set to Dark mode.
+  `Foreground` is an inherited WPF property; none of these styles
+  originally set it, so it fell through to the ambient/system default —
+  which resolves to a light/white color when Windows is in Dark mode,
+  rendering invisible against these controls' hardcoded `White`
+  `Background`. Fixed by adding an explicit
+  `Foreground="{StaticResource Brush.TextPrimary}"` `Setter` to every one
+  of them (added `Input.RadioButton` as a new style for this, since
+  `Input.CheckBox`'s `TargetType="CheckBox"` can't apply to a
+  `RadioButton` — every `RadioButton` in `Show-SystemSettingsDialog` now
+  uses it instead of inline `FontFamily`/`FontSize`). Also fixed the same
+  gap in `Add-WpfReadOnlyRow` (`Show-MainWindow`'s PC-info panel values,
+  built in code-behind, not XAML) — its label `TextBlock` already set an
+  explicit `Foreground`, but the value `TextBlock` next to it didn't.
+  **Verified empirically, not just by code review**: temporarily flipped
+  this dev machine's own `AppsUseLightTheme` registry value to simulate
+  Dark mode (restored immediately after in a `finally` block), built the
+  real `Show-LoginDialog`, and read `tbUser`/`tbPass`'s actual resolved
+  `.Foreground` value via `Dispatcher.Invoke` from another thread — both
+  now report `#FF1F2430` (`Brush.TextPrimary`) instead of a
+  theme-dependent value. **Don't add a new `TextBox`/`ComboBox`/etc.
+  style to the design system without an explicit `Foreground` Setter** —
+  relying on inheritance here is exactly what caused this bug.
+- **Login dialog also got a "แสดง/ซ่อน" (show/hide) password toggle**,
+  requested alongside the Dark-mode bug report — `PasswordBox` has no
+  plain-text display mode (same WPF limitation documented for
+  `Show-SystemSettingsDialog` item 7), so `tbPass`/`tbPassVisible` follow
+  the exact same `PasswordBox`+`TextBox`-pair-with-one-`Visible`-at-a-time
+  pattern already established there, reusing the same shared
+  `Get-PasswordFieldText` helper to read whichever one is currently
+  showing at submit time instead of `$tbPass.Password` directly.
 
 ### The `.GetNewClosure()`-inside-a-delegate bug applies here too
 
@@ -3808,6 +3875,14 @@ development is unaffected either way.
   `<!--DESIGN_SYSTEM-->` placeholder inside that window's own
   `<Window.Resources>`) so it picks up the shared palette/styles, and so
   `StaticResource` lookups resolve correctly at parse time.
+- Don't add a new `Input.*`-style entry (or any code-behind-created
+  `TextBlock`/text-producing control) to the design system without an
+  explicit `Foreground` Setter — see "Design system" under "UI redesign".
+  `Foreground` is inherited; leaving it unset resolves through the
+  ambient/system theme, which is a light/white color on a Dark-mode
+  Windows machine — invisible against these controls' hardcoded `White`
+  backgrounds. This was a real reported production bug (Login/Server
+  Setup fields unreadable while typing), not a hypothetical.
 - Don't build a WPF completion callback (a background job's `-OnComplete`,
   matching `Start-DOModeJob`/`Start-LanguagePackJob`/`Start-WingetJob`)
   by calling `.GetNewClosure()` directly inside a WPF `Add_Click` body —
