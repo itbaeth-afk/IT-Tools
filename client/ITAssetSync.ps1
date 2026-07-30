@@ -6,7 +6,7 @@
 # bar label, specifically so a rebuilt .exe can be told apart from a stale
 # one at a glance during support/bug reports, instead of guessing from
 # build timestamps.
-$script:APP_VERSION = '4.8'
+$script:APP_VERSION = '5.0'
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -101,7 +101,20 @@ $script:WpfDesignSystemXaml = @'
          text; confirmed as a real production bug (login/server-setup
          fields unreadable while typing on a dark-mode machine). -->
     <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
-    <Setter Property="Height" Value="36"/>
+    <!-- MinHeight, not Height: confirmed by isolated testing that a plain
+         Height Setter combined with a Padding Setter, on a Style that also
+         supplies a custom Template referencing {TemplateBinding Padding},
+         makes the internal TextBoxView render typed text at a tiny,
+         near-illegible scale clipped in the corner: a real, reproducible
+         WPF layout bug (not just a hypothesis), independent of the
+         Foreground fix above. Removing either the Height Setter or the
+         Padding Setter alone made it go away; swapping Height for MinHeight
+         fixes it while still keeping the box a consistent ~36px tall in
+         practice. Don't change this back to Height="36" without re-testing
+         real typed input (not just checking the .Foreground property
+         value, which stays correct either way and does not reveal this
+         bug on its own). -->
+    <Setter Property="MinHeight" Value="36"/>
     <Setter Property="Template">
         <Setter.Value>
             <ControlTemplate TargetType="TextBox">
@@ -129,7 +142,8 @@ $script:WpfDesignSystemXaml = @'
     <!-- Same dark-mode-invisible-text fix as Input.TextBox above; the
          masked dots render in this color too. -->
     <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
-    <Setter Property="Height" Value="36"/>
+    <!-- Same MinHeight-not-Height fix as Input.TextBox above. -->
+    <Setter Property="MinHeight" Value="36"/>
     <Setter Property="Template">
         <Setter.Value>
             <ControlTemplate TargetType="PasswordBox">

@@ -83,6 +83,20 @@ try {
     Invoke-PS2EXE @ps2exeParams
 
     Write-Host "Build complete: $outExe" -ForegroundColor Green
+
+    # Portable zip: ITAssetSync.exe is already fully self-contained (no
+    # separate config file, no DLLs -- everything's baked in by ps2exe
+    # above), so "portable" just means dropping it alone into a zip --
+    # no installation, no admin rights, just unzip and double-click.
+    # Read $script:APP_VERSION out of the source (not the -Version param
+    # above, which only sets the exe's Win32 file-version resource and
+    # defaults to a meaningless '1.0.0.0') so the zip name matches what
+    # the running app actually displays in its own title bar.
+    $appVersion = if ($source -match "APP_VERSION\s*=\s*'([^']+)'") { $matches[1] } else { 'unknown' }
+    $portableZip = Join-Path $outDir "ITAssetSync-Portable-v$appVersion.zip"
+    if (Test-Path $portableZip) { Remove-Item $portableZip -Force }
+    Compress-Archive -Path $outExe -DestinationPath $portableZip -CompressionLevel Optimal
+    Write-Host "Portable zip: $portableZip" -ForegroundColor Green
 }
 finally {
     # ps2exe (confirmed on v1.0.18, not just the old v0.5.0.34 this repo has

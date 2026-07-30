@@ -7,7 +7,7 @@
 ; there is no automatic link between the two.
 
 #define MyAppName "IT Asset Sync"
-#define MyAppVersion "4.8"
+#define MyAppVersion "5.0"
 #define MyAppPublisher "IT Department"
 #define MyAppExeName "ITAssetSync.exe"
 

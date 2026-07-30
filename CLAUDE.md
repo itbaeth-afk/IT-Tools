@@ -1847,6 +1847,35 @@ glassmorphism" or a dark-mode-first design.
   theme-dependent value. **Don't add a new `TextBox`/`ComboBox`/etc.
   style to the design system without an explicit `Foreground` Setter** —
   relying on inheritance here is exactly what caused this bug.
+- **`Input.TextBox`/`Input.PasswordBox` also need `MinHeight`, not
+  `Height`, on the Style** — a second, separate, genuinely reproducible
+  WPF layout bug found *after* the Foreground fix above, when the user
+  reported the fields were still unreadable on the actual rebuilt `.exe`.
+  The `.Foreground` property check that "verified" the fix above never
+  caught it, because it's a real-text-rendering bug, not a color bug: a
+  plain `Setter Property="Height"` combined with a `Setter
+  Property="Padding"`, on a `Style` that *also* supplies a custom
+  `Template` referencing `{TemplateBinding Padding}`, makes the internal
+  `TextBoxView` render real typed/keystroke input (confirmed with both
+  `SendKeys` and UI Automation's `ValuePattern.SetValue`, not just a
+  `.Text =` assignment in code — that path renders fine and doesn't
+  reproduce this at all) at a tiny, near-illegible scale clipped in the
+  corner of the box instead of properly filling the padded area.
+  Isolated via a minimal standalone repro (outside this file, both
+  interpreted and `ps2exe`-compiled — same result either way, so it's not
+  a ps2exe-specific artifact): removing *either* the `Height` Setter or
+  the `Padding` Setter alone made it go away; changing `Height="36"` to
+  `MinHeight="36"` fixes it while the box still renders a consistent
+  ~36px tall in practice. Confirmed with a real screenshot of the actual
+  rebuilt `.exe`, real simulated keystrokes, under simulated Dark mode:
+  typed text is now fully legible. **Don't change `Input.TextBox`'s or
+  `Input.PasswordBox`'s `MinHeight` Setter back to `Height`** without
+  re-testing with *real keystroke input* into the compiled `.exe` (not
+  just a property-value check, and not just a `.Text =` assignment in a
+  test script) — both of those pass fine even when this bug is present.
+  `Input.ComboBox`/`Input.DatePicker` are not affected (no custom
+  `Template` Setter on either, so `{TemplateBinding Padding}` never comes
+  into play) and were deliberately left on `Height`.
 - **Login dialog also got a "แสดง/ซ่อน" (show/hide) password toggle**,
   requested alongside the Dark-mode bug report — `PasswordBox` has no
   plain-text display mode (same WPF limitation documented for
@@ -3358,11 +3387,24 @@ and fill in the real `webAppUrl` and `token`, then run from the repo root:
 ```powershell
 powershell -ExecutionPolicy Bypass -File client\build.ps1
 # output: client\output\ITAssetSync.exe
+# also produces: client\output\ITAssetSync-Portable-v<version>.zip
 ```
 `settings.ico` in the repo root is picked up automatically as the exe
 icon. The `API_TOKEN` in `.env` must match `config.json → token` or
 `getOptions` will return `{"ok": false, "error": "Unauthorized"}` and
 all dropdowns will be empty.
+
+**The portable zip is not a separate distribution mechanism** —
+`ITAssetSync.exe` was already fully self-contained and portable before
+this (no separate config file, no DLLs; everything `ps2exe` needs is
+baked in), so "portable" here just means `build.ps1` also drops that
+same exe alone into a zip via `Compress-Archive`, named from
+`$script:APP_VERSION` (read out of the source text, not the `-Version`
+build param, which only sets the exe's Win32 file-version resource and
+defaults to a meaningless `1.0.0.0`) so the zip name matches what the
+running app's own title bar displays. Unzip anywhere and double-click —
+no installation, no admin rights, same as just copying the raw `.exe`
+around, just packaged as a single file for easier distribution/download.
 
 **Also fill in `serverPublicKeyModulus`/`serverPublicKeyExponent`** (see
 "Server-authenticity signing") **before building for real use** — left
@@ -3883,6 +3925,16 @@ development is unaffected either way.
   Windows machine — invisible against these controls' hardcoded `White`
   backgrounds. This was a real reported production bug (Login/Server
   Setup fields unreadable while typing), not a hypothetical.
+- Don't change `Input.TextBox`'s/`Input.PasswordBox`'s `MinHeight`
+  Setter back to `Height` — see "Design system" under "UI redesign".
+  `Height` + `Padding` Setters together, combined with the custom
+  `Template` these two styles supply, is a real, reproducible WPF bug
+  that renders real typed keystrokes at a tiny illegible scale (not a
+  color/Foreground issue — a `.Foreground` property check or a `.Text =`
+  assignment in a test script both pass fine even when this bug is
+  present; only real `SendKeys`/UI-Automation-driven keystroke input
+  reveals it). This was found *after* the Foreground fix above didn't
+  fully resolve the user's bug report.
 - Don't build a WPF completion callback (a background job's `-OnComplete`,
   matching `Start-DOModeJob`/`Start-LanguagePackJob`/`Start-WingetJob`)
   by calling `.GetNewClosure()` directly inside a WPF `Add_Click` body —
