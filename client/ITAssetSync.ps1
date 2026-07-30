@@ -13,6 +13,277 @@ $script:APP_VERSION = '4.8'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName Microsoft.VisualBasic
+# WPF -- used for the redesigned dialogs (Server Setup / Login / Restart /
+# Logout prompts so far; more windows migrate over time, see CLAUDE.md "UI
+# redesign"). Coexists fine with System.Windows.Forms on the same STA
+# thread -- both are shown modally via their own ShowDialog(), never
+# nested/embedded in each other, so there's no message-loop conflict.
+Add-Type -AssemblyName PresentationFramework
+Add-Type -AssemblyName PresentationCore
+Add-Type -AssemblyName WindowsBase
+
+# === WPF design system (flat blue/white, shared across every WPF-based dialog) ==
+# One shared XAML fragment (colors + Styles + ControlTemplates), textually
+# spliced into each window's own <Window.Resources> at parse time via
+# New-DesignedWindow below -- StaticResource lookups resolve during
+# [Windows.Markup.XamlReader]::Parse() itself, so the fragment must already
+# be present in the text BEFORE parsing, not attached afterward (a
+# Resources.MergedDictionaries.Add() done post-parse would be too late for
+# any StaticResource reference and would need DynamicResource everywhere
+# instead -- simpler to just splice the text in once, here). Kept as one
+# constant so a future palette/style change only needs editing in this one
+# place to reach every WPF window built after this line.
+$script:WpfDesignSystemXaml = @'
+<SolidColorBrush x:Key="Brush.Background" Color="#F5F7FA"/>
+<SolidColorBrush x:Key="Brush.Card" Color="#FFFFFF"/>
+<SolidColorBrush x:Key="Brush.Border" Color="#E2E5EA"/>
+<SolidColorBrush x:Key="Brush.Primary" Color="#0B5FFF"/>
+<SolidColorBrush x:Key="Brush.PrimaryHover" Color="#0A52D9"/>
+<SolidColorBrush x:Key="Brush.TextPrimary" Color="#1F2430"/>
+<SolidColorBrush x:Key="Brush.TextSecondary" Color="#6B7280"/>
+<SolidColorBrush x:Key="Brush.Danger" Color="#DC2626"/>
+<SolidColorBrush x:Key="Brush.Success" Color="#16A34A"/>
+
+<Style x:Key="Text.Title" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="20"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+</Style>
+<Style x:Key="Text.Section" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="14"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{StaticResource Brush.Primary}"/>
+</Style>
+<Style x:Key="Text.Body" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+</Style>
+<Style x:Key="Text.Label" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
+</Style>
+<Style x:Key="Text.Caption" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="11"/>
+    <Setter Property="Foreground" Value="{StaticResource Brush.TextSecondary}"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+</Style>
+<Style x:Key="Text.Status" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="TextWrapping" Value="Wrap"/>
+    <Setter Property="Foreground" Value="{StaticResource Brush.TextSecondary}"/>
+</Style>
+
+<!-- TextBox / PasswordBox share the same rounded, focus-highlighted look.
+     Two separate Styles (not one shared via BasedOn+TargetType="Control")
+     because each needs its own ControlTemplate wired to its own real
+     content-host part name (PART_ContentHost on both, but kept distinct
+     per control type for clarity and to avoid TemplateBinding ambiguity). -->
+<Style x:Key="Input.TextBox" TargetType="TextBox">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Padding" Value="10,7"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Background" Value="White"/>
+    <Setter Property="Height" Value="36"/>
+    <Setter Property="Template">
+        <Setter.Value>
+            <ControlTemplate TargetType="TextBox">
+                <Border x:Name="border" CornerRadius="6" Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                    <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                        <Setter TargetName="border" Property="BorderBrush" Value="{StaticResource Brush.Primary}"/>
+                        <Setter TargetName="border" Property="BorderThickness" Value="2"/>
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+        </Setter.Value>
+    </Setter>
+</Style>
+<Style x:Key="Input.PasswordBox" TargetType="PasswordBox">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Padding" Value="10,7"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Background" Value="White"/>
+    <Setter Property="Height" Value="36"/>
+    <Setter Property="Template">
+        <Setter.Value>
+            <ControlTemplate TargetType="PasswordBox">
+                <Border x:Name="border" CornerRadius="6" Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                    <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                        <Setter TargetName="border" Property="BorderBrush" Value="{StaticResource Brush.Primary}"/>
+                        <Setter TargetName="border" Property="BorderThickness" Value="2"/>
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+        </Setter.Value>
+    </Setter>
+</Style>
+
+<!-- Buttons: one base template (flat, rounded, hover/pressed/disabled via
+     opacity so it works identically regardless of the base color), three
+     color variants layered on with BasedOn. -->
+<Style x:Key="Btn.Base" TargetType="Button">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Height" Value="38"/>
+    <Setter Property="Padding" Value="16,0"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Template">
+        <Setter.Value>
+            <ControlTemplate TargetType="Button">
+                <Border x:Name="border" CornerRadius="6" Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="border" Property="Opacity" Value="0.9"/>
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                        <Setter TargetName="border" Property="Opacity" Value="0.75"/>
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                        <Setter TargetName="border" Property="Opacity" Value="0.45"/>
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+        </Setter.Value>
+    </Setter>
+</Style>
+<Style x:Key="Btn.Primary" TargetType="Button" BasedOn="{StaticResource Btn.Base}">
+    <Setter Property="Background" Value="{StaticResource Brush.Primary}"/>
+    <Setter Property="Foreground" Value="White"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Brush.Primary}"/>
+</Style>
+<Style x:Key="Btn.Secondary" TargetType="Button" BasedOn="{StaticResource Btn.Base}">
+    <Setter Property="Background" Value="White"/>
+    <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
+</Style>
+<Style x:Key="Btn.Danger" TargetType="Button" BasedOn="{StaticResource Btn.Base}">
+    <Setter Property="Background" Value="{StaticResource Brush.Danger}"/>
+    <Setter Property="Foreground" Value="White"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Brush.Danger}"/>
+</Style>
+<Style x:Key="Btn.Link" TargetType="Button" BasedOn="{StaticResource Btn.Base}">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Foreground" Value="{StaticResource Brush.Primary}"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="FontWeight" Value="Normal"/>
+    <Setter Property="Height" Value="Auto"/>
+</Style>
+
+<!-- Card: the one visual container every dialog's content sits inside,
+     replacing the plain flat WinForms background. -->
+<Style x:Key="Card" TargetType="Border">
+    <Setter Property="Background" Value="{StaticResource Brush.Card}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="10"/>
+    <Setter Property="Padding" Value="24"/>
+    <Setter Property="Effect">
+        <Setter.Value>
+            <DropShadowEffect Color="#1F2430" Opacity="0.10" BlurRadius="18" ShadowDepth="3" Direction="270"/>
+        </Setter.Value>
+    </Setter>
+</Style>
+
+<!-- ComboBox / DatePicker / CheckBox: "light touch" styling (colors,
+     spacing, typography via plain Setters) rather than a full
+     ControlTemplate rewrite. WPF's native chrome for these three is
+     already reasonably flat/modern on its own; a full custom popup/glyph
+     re-skin is a nice-to-have for a later polish pass, not required to
+     read as "modern" next to the fully re-templated TextBox/Button/Card. -->
+<Style x:Key="Input.ComboBox" TargetType="ComboBox">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Height" Value="36"/>
+    <Setter Property="Padding" Value="10,6"/>
+    <Setter Property="Background" Value="White"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
+</Style>
+<Style x:Key="Input.DatePicker" TargetType="DatePicker">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Height" Value="36"/>
+    <Setter Property="Padding" Value="8,6"/>
+    <Setter Property="Background" Value="White"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
+</Style>
+<Style x:Key="Input.CheckBox" TargetType="CheckBox">
+    <Setter Property="FontFamily" Value="Segoe UI"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Foreground" Value="{StaticResource Brush.TextPrimary}"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+</Style>
+
+<!-- Expander: used for the collapsible "PC info" section on the main
+     window, replacing the old manual toggle-button + "shift every control
+     below it by a hardcoded pixel amount" hack. Expander does this
+     natively, so that whole class of positioning bug can't recur here. -->
+<Style x:Key="Section.Expander" TargetType="Expander">
+    <Setter Property="Background" Value="{StaticResource Brush.Card}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="16"/>
+    <Setter Property="HeaderTemplate">
+        <Setter.Value>
+            <DataTemplate>
+                <TextBlock Text="{Binding}" FontFamily="Segoe UI" FontSize="13" FontWeight="SemiBold"
+                           Foreground="#0B5FFF"/>
+            </DataTemplate>
+        </Setter.Value>
+    </Setter>
+</Style>
+
+<!-- Field row: label (fixed width) + arbitrary input content, used for
+     every "label: input" line on the main window. One Grid per row (not
+     one shared Grid for the whole form), which is simpler to compose
+     per-row content (a combo + two buttons on one row, a date picker + a
+     checkbox on another) than threading everything through shared
+     Grid.Row indices. -->
+<Style x:Key="FieldRow" TargetType="Grid">
+    <Setter Property="Margin" Value="0,0,0,14"/>
+</Style>
+<Style x:Key="FieldLabel" TargetType="TextBlock" BasedOn="{StaticResource Text.Label}">
+    <Setter Property="VerticalAlignment" Value="Center"/>
+</Style>
+'@
+
+# Splices $script:WpfDesignSystemXaml into a window's own <Window.Resources>
+# (which must contain a literal "<!--DESIGN_SYSTEM-->" placeholder comment)
+# and parses the result. Every WPF window in this file should be built
+# through this helper, never raw XamlReader::Parse, so they all pick up the
+# shared palette/styles above automatically.
+function New-DesignedWindow {
+    param([string]$WindowXaml)
+    # Plain string .Replace(), not the -replace operator -- -replace's
+    # replacement side treats $ specially (capture-group refs), which would
+    # mangle the design system XAML the moment a future style adds a
+    # dynamic-looking value.
+    $full = $WindowXaml.Replace('<!--DESIGN_SYSTEM-->', $script:WpfDesignSystemXaml)
+    return [Windows.Markup.XamlReader]::Parse($full)
+}
 
 # === Embedded resources (build.ps1 may replace these markers at compile time) ===
 $_ecb64 = '##CONFIG_B64##'
@@ -496,80 +767,61 @@ function Show-ServerSetupDialog {
     # First-run / change-server dialog. Asks the user for the backend URL,
     # verifies the URL responds, then persists it to %LOCALAPPDATA% so the
     # next launch skips straight to the login screen. Returns $true on
-    # successful save, $false if the user cancelled.
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'IT Asset Sync — ตั้งค่าเซิร์ฟเวอร์'
-    $form.Size = New-Object System.Drawing.Size(480, 305)
-    $form.StartPosition = 'CenterScreen'
-    $form.FormBorderStyle = 'FixedDialog'
-    $form.MaximizeBox = $false; $form.MinimizeBox = $false
-    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    # successful save, $false if the user cancelled. WPF rewrite -- see
+    # CLAUDE.md "UI redesign"; contract (params/return value) unchanged so
+    # every caller (entry point, Ensure-LoggedIn) needed no changes.
+    $xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="IT Asset Sync — ตั้งค่าเซิร์ฟเวอร์"
+        Width="480" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        ShowInTaskbar="True"
+        FontFamily="Segoe UI"
+        Background="#F5F7FA">
+  <Window.Resources>
+    <!--DESIGN_SYSTEM-->
+  </Window.Resources>
+  <Border Style="{StaticResource Card}" Margin="20">
+    <StackPanel>
+      <TextBlock Text="เชื่อมต่อระบบ IT" Style="{StaticResource Text.Title}"/>
+      <TextBlock Text="กรอก URL ของระบบที่บริษัทตั้งไว้ — โปรแกรมจะทดสอบเชื่อมต่อก่อนจดจำไว้"
+                 Style="{StaticResource Text.Caption}" Margin="0,8,0,20"/>
+      <TextBlock Text="URL ของระบบ" Style="{StaticResource Text.Label}" Margin="0,0,0,6"/>
+      <TextBox x:Name="tbUrl" Style="{StaticResource Input.TextBox}"/>
+      <TextBlock Text="ตัวอย่าง: https://yourname.duckdns.org  หรือ  https://it.yourcompany.com"
+                 Style="{StaticResource Text.Caption}" Margin="0,6,0,0"/>
+      <TextBlock x:Name="lblStatus" Style="{StaticResource Text.Status}" Margin="0,14,0,0" MinHeight="36"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+        <Button x:Name="btnCancel" Content="ออก" Style="{StaticResource Btn.Secondary}" Width="90" Margin="0,0,10,0" IsCancel="True"/>
+        <Button x:Name="btnTest" Content="ทดสอบและบันทึก" Style="{StaticResource Btn.Primary}" Width="160" IsDefault="True"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>
+'@
+    $window = New-DesignedWindow -WindowXaml $xaml
+    $tbUrl     = $window.FindName('tbUrl')
+    $lblStatus = $window.FindName('lblStatus')
+    $btnTest   = $window.FindName('btnTest')
+    $btnCancel = $window.FindName('btnCancel')
 
-    $lblTitle = New-Object System.Windows.Forms.Label
-    $lblTitle.Text = 'เชื่อมต่อระบบ IT'
-    $lblTitle.Location = New-Object System.Drawing.Point(20, 15)
-    $lblTitle.Size = New-Object System.Drawing.Size(440, 24)
-    $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-    $form.Controls.Add($lblTitle)
-
-    $lblHint = New-Object System.Windows.Forms.Label
-    $lblHint.Text = 'กรอก URL ของระบบที่บริษัทตั้งไว้ — โปรแกรมจะทดสอบเชื่อมต่อก่อนจดจำไว้'
-    $lblHint.Location = New-Object System.Drawing.Point(20, 42)
-    $lblHint.Size = New-Object System.Drawing.Size(440, 36)
-    $lblHint.ForeColor = [System.Drawing.Color]::FromArgb(110, 110, 110)
-    $form.Controls.Add($lblHint)
-
-    $lblUrl = New-Object System.Windows.Forms.Label
-    $lblUrl.Text = 'URL ของระบบ'
-    $lblUrl.Location = New-Object System.Drawing.Point(20, 90)
-    $lblUrl.Size = New-Object System.Drawing.Size(120, 22)
-    $form.Controls.Add($lblUrl)
-
-    $tbUrl = New-Object System.Windows.Forms.TextBox
-    $tbUrl.Location = New-Object System.Drawing.Point(20, 112)
-    $tbUrl.Size = New-Object System.Drawing.Size(440, 24)
     if ($script:Config -and $script:Config.webAppUrl -and $script:Config.webAppUrl -notmatch 'PASTE_YOUR') {
         $tbUrl.Text = $script:Config.webAppUrl
     }
-    $form.Controls.Add($tbUrl)
-
-    $lblExample = New-Object System.Windows.Forms.Label
-    $lblExample.Text = 'ตัวอย่าง: https://yourname.duckdns.org  หรือ  https://it.yourcompany.com'
-    $lblExample.Location = New-Object System.Drawing.Point(20, 140)
-    $lblExample.Size = New-Object System.Drawing.Size(440, 18)
-    $lblExample.ForeColor = [System.Drawing.Color]::FromArgb(150, 150, 150)
-    $lblExample.Font = New-Object System.Drawing.Font('Segoe UI', 8)
-    $form.Controls.Add($lblExample)
-
-    $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.Location = New-Object System.Drawing.Point(20, 170)
-    $lblStatus.Size = New-Object System.Drawing.Size(440, 50)
     if ($InitialError) {
-        $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+        $lblStatus.Foreground = [System.Windows.Media.Brushes]::Firebrick
         $lblStatus.Text = $InitialError
     }
-    $form.Controls.Add($lblStatus)
 
-    $btnTest = New-Object System.Windows.Forms.Button
-    $btnTest.Text = 'ทดสอบและบันทึก'
-    $btnTest.Location = New-Object System.Drawing.Point(220, 230)
-    $btnTest.Size = New-Object System.Drawing.Size(150, 34)
-    $btnTest.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
-    $btnTest.ForeColor = [System.Drawing.Color]::White
-    $btnTest.FlatStyle = 'Flat'
-    $form.Controls.Add($btnTest)
-
-    $btnCancel = New-Object System.Windows.Forms.Button
-    $btnCancel.Text = 'ออก'
-    $btnCancel.Location = New-Object System.Drawing.Point(380, 230)
-    $btnCancel.Size = New-Object System.Drawing.Size(80, 34)
-    $form.Controls.Add($btnCancel)
-    $btnCancel.Add_Click({ $form.DialogResult = 'Cancel'; $form.Close() })
+    # IsCancel="True" above already sets DialogResult=$false and closes on
+    # click or Escape -- no explicit handler needed for btnCancel.
 
     $btnTest.Add_Click({
         $url = $tbUrl.Text.Trim()
         if (-not $url) {
-            $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+            $lblStatus.Foreground = [System.Windows.Media.Brushes]::Firebrick
             $lblStatus.Text = 'กรุณากรอก URL'
             return
         }
@@ -580,135 +832,114 @@ function Show-ServerSetupDialog {
         if ($url -notmatch '/exec/?$') {
             $url = $url.TrimEnd('/') + '/exec'
         }
-        $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
+        $lblStatus.Foreground = [System.Windows.Media.Brushes]::Gray
         $lblStatus.Text = 'กำลังทดสอบเชื่อมต่อ...'
-        $btnTest.Enabled = $false
-        $form.Refresh()
+        $btnTest.IsEnabled = $false
+        # WPF equivalent of Form.Refresh() -- force a render pass so the
+        # status text is actually on screen before the blocking HTTP call.
+        $window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render)
         $r = Test-ServerAuthentic -Url $url
-        $btnTest.Enabled = $true
+        $btnTest.IsEnabled = $true
         if ($r.ok) {
             Write-ServerOverride -WebAppUrl $url
             $script:Config.webAppUrl = $url
             # Different server = different sessions; drop any cached Bearer.
             Clear-Session
-            $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(0, 130, 0)
+            $lblStatus.Foreground = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromRgb(0x16,0xA3,0x4A))
             $lblStatus.Text = "เชื่อมต่อสำเร็จ — ($($r.status)) บันทึก URL แล้ว"
-            $form.Refresh()
+            $window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render)
             Start-Sleep -Milliseconds 700
-            $form.DialogResult = 'OK'
-            $form.Close()
+            $window.DialogResult = $true
         } else {
-            $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+            $lblStatus.Foreground = [System.Windows.Media.Brushes]::Firebrick
             $reason = if ($r.reason.Length -gt 120) { $r.reason.Substring(0, 120) + '...' } else { $r.reason }
             $lblStatus.Text = "เชื่อมต่อไม่ได้:`r`n$reason"
         }
     })
 
-    $tbUrl.Add_KeyDown({ if ($_.KeyCode -eq 'Enter') { $btnTest.PerformClick() } })
-
-    $form.AcceptButton = $btnTest
-    $form.CancelButton = $btnCancel
-    [void]$form.ShowDialog()
-    return ($form.DialogResult -eq 'OK')
+    $result = $window.ShowDialog()
+    return [bool]$result
 }
 
 function Show-LoginDialog {
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'IT Asset Sync — เข้าสู่ระบบ'
-    $form.Size = New-Object System.Drawing.Size(380, 290)
-    $form.StartPosition = 'CenterScreen'
-    $form.FormBorderStyle = 'FixedDialog'
-    $form.MaximizeBox = $false; $form.MinimizeBox = $false
-    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
-
-    # Show the server the user is connecting to -- helps catch "I'm logging
-    # in to the wrong environment" mistakes when one .exe gets re-pointed.
-    $lblServer = New-Object System.Windows.Forms.Label
-    $lblServer.Location = New-Object System.Drawing.Point(20, 12)
-    $lblServer.Size = New-Object System.Drawing.Size(320, 28)
-    $lblServer.ForeColor = [System.Drawing.Color]::FromArgb(110, 110, 110)
-    $lblServer.Font = New-Object System.Drawing.Font('Segoe UI', 8)
+    # WPF rewrite -- see CLAUDE.md "UI redesign". Return value (bool) unchanged.
     $serverDisplay = if ($script:Config -and $script:Config.webAppUrl) {
         ($script:Config.webAppUrl -replace '/exec/?$', '')
     } else { '(ยังไม่ตั้งค่าเซิร์ฟเวอร์)' }
+
+    $xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="IT Asset Sync — เข้าสู่ระบบ"
+        Width="400" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        FontFamily="Segoe UI"
+        Background="#F5F7FA">
+  <Window.Resources>
+    <!--DESIGN_SYSTEM-->
+  </Window.Resources>
+  <Border Style="{StaticResource Card}" Margin="20">
+    <StackPanel>
+      <TextBlock x:Name="lblServer" Style="{StaticResource Text.Caption}" Margin="0,0,0,16"/>
+      <TextBlock Text="ชื่อผู้ใช้" Style="{StaticResource Text.Label}" Margin="0,0,0,6"/>
+      <TextBox x:Name="tbUser" Style="{StaticResource Input.TextBox}"/>
+      <TextBlock Text="รหัสผ่าน" Style="{StaticResource Text.Label}" Margin="0,14,0,6"/>
+      <PasswordBox x:Name="tbPass" Style="{StaticResource Input.PasswordBox}"/>
+      <TextBlock x:Name="lblStatus" Style="{StaticResource Text.Status}" Margin="0,14,0,0" MinHeight="36"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+        <Button x:Name="btnCancel" Content="ยกเลิก" Style="{StaticResource Btn.Secondary}" Width="100" Margin="0,0,10,0" IsCancel="True"/>
+        <Button x:Name="btnLogin" Content="เข้าสู่ระบบ" Style="{StaticResource Btn.Primary}" Width="130" IsDefault="True"/>
+      </StackPanel>
+      <Button x:Name="lnkChange" Content="เปลี่ยน URL ของเซิร์ฟเวอร์" Style="{StaticResource Btn.Link}"
+              HorizontalAlignment="Center" Margin="0,14,0,0"/>
+    </StackPanel>
+  </Border>
+</Window>
+'@
+    $window     = New-DesignedWindow -WindowXaml $xaml
+    $lblServer  = $window.FindName('lblServer')
+    $tbUser     = $window.FindName('tbUser')
+    $tbPass     = $window.FindName('tbPass')
+    $lblStatus  = $window.FindName('lblStatus')
+    $btnLogin   = $window.FindName('btnLogin')
+    $btnCancel  = $window.FindName('btnCancel')
+    $lnkChange  = $window.FindName('lnkChange')
+
     $lblServer.Text = 'เซิร์ฟเวอร์: ' + $serverDisplay
-    $form.Controls.Add($lblServer)
 
-    $lbl1 = New-Object System.Windows.Forms.Label
-    $lbl1.Text = 'ชื่อผู้ใช้'
-    $lbl1.Location = New-Object System.Drawing.Point(20, 50)
-    $lbl1.Size = New-Object System.Drawing.Size(80, 20)
-    $form.Controls.Add($lbl1)
-    $tbUser = New-Object System.Windows.Forms.TextBox
-    $tbUser.Location = New-Object System.Drawing.Point(110, 47)
-    $tbUser.Size = New-Object System.Drawing.Size(230, 22)
-    $form.Controls.Add($tbUser)
+    # IsCancel="True" on btnCancel already sets DialogResult=$false and closes.
 
-    $lbl2 = New-Object System.Windows.Forms.Label
-    $lbl2.Text = 'รหัสผ่าน'
-    $lbl2.Location = New-Object System.Drawing.Point(20, 80)
-    $lbl2.Size = New-Object System.Drawing.Size(80, 20)
-    $form.Controls.Add($lbl2)
-    $tbPass = New-Object System.Windows.Forms.TextBox
-    $tbPass.UseSystemPasswordChar = $true
-    $tbPass.Location = New-Object System.Drawing.Point(110, 77)
-    $tbPass.Size = New-Object System.Drawing.Size(230, 22)
-    $form.Controls.Add($tbPass)
-
-    $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.Location = New-Object System.Drawing.Point(20, 110)
-    $lblStatus.Size = New-Object System.Drawing.Size(320, 40)
-    $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
-    $form.Controls.Add($lblStatus)
-
-    $btnLogin = New-Object System.Windows.Forms.Button
-    $btnLogin.Text = 'เข้าสู่ระบบ'
-    $btnLogin.Location = New-Object System.Drawing.Point(110, 165)
-    $btnLogin.Size = New-Object System.Drawing.Size(110, 32)
-    $btnLogin.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
-    $btnLogin.ForeColor = [System.Drawing.Color]::White
-    $btnLogin.FlatStyle = 'Flat'
-    $form.Controls.Add($btnLogin)
-
-    $btnCancel = New-Object System.Windows.Forms.Button
-    $btnCancel.Text = 'ยกเลิก'
-    $btnCancel.Location = New-Object System.Drawing.Point(230, 165)
-    $btnCancel.Size = New-Object System.Drawing.Size(110, 32)
-    $form.Controls.Add($btnCancel)
-    $btnCancel.Add_Click({ $form.DialogResult = 'Cancel'; $form.Close() })
-
-    # "เปลี่ยน URL" link -- escape hatch when the user is on the wrong server
-    # or the saved URL has gone stale. Sets a script-level flag that
+    # "เปลี่ยน URL" -- escape hatch when the user is on the wrong server or
+    # the saved URL has gone stale. Sets a script-level flag that
     # Ensure-LoggedIn picks up, runs the Server Setup dialog, then re-shows
     # the login form pointing at the new URL.
-    $lnkChange = New-Object System.Windows.Forms.LinkLabel
-    $lnkChange.Text = 'เปลี่ยน URL ของเซิร์ฟเวอร์'
-    $lnkChange.Location = New-Object System.Drawing.Point(20, 215)
-    $lnkChange.Size = New-Object System.Drawing.Size(320, 20)
-    $lnkChange.TextAlign = 'MiddleCenter'
-    $lnkChange.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
-    $form.Controls.Add($lnkChange)
-    $lnkChange.Add_LinkClicked({
+    $lnkChange.Add_Click({
         $script:LoginRequestChangeUrl = $true
-        $form.DialogResult = 'Cancel'
-        $form.Close()
+        $window.DialogResult = $false
     })
 
     $btnLogin.Add_Click({
+        $lblStatus.Foreground = [System.Windows.Media.Brushes]::Gray
         $lblStatus.Text = 'กำลังเข้าสู่ระบบ...'
-        $form.Refresh()
+        $window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render)
         $authBase = Get-AuthBase
-        if (-not $authBase) { $lblStatus.Text = 'config ไม่ถูกต้อง'; return }
+        if (-not $authBase) {
+            $lblStatus.Foreground = [System.Windows.Media.Brushes]::Firebrick
+            $lblStatus.Text = 'config ไม่ถูกต้อง'
+            return
+        }
         try {
-            $body = @{ username = $tbUser.Text.Trim(); password = $tbPass.Text;
+            $body = @{ username = $tbUser.Text.Trim(); password = $tbPass.Password;
                        label = $env:COMPUTERNAME } | ConvertTo-Json -Compress
             $r = Invoke-RestMethod -Uri "$authBase/api/auth/login" -Method Post `
                 -Body $body -ContentType 'application/json' -TimeoutSec 30 -UseBasicParsing
             if ($r.token) {
                 $script:Session = $r
                 Write-Session $r
-                $form.DialogResult = 'OK'; $form.Close()
+                $window.DialogResult = $true
             } else {
+                $lblStatus.Foreground = [System.Windows.Media.Brushes]::Firebrick
                 $lblStatus.Text = 'การเข้าสู่ระบบล้มเหลว'
             }
         } catch {
@@ -721,11 +952,13 @@ function Show-LoginDialog {
                     if ($body -match '"error":\s*"([^"]+)"') { $msg = $matches[1] }
                 } catch {}
             }
+            $lblStatus.Foreground = [System.Windows.Media.Brushes]::Firebrick
             $lblStatus.Text = 'ผิดพลาด: ' + $msg
         }
     })
 
-    return ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)
+    $result = $window.ShowDialog()
+    return [bool]$result
 }
 
 # Ensure a valid Bearer is available — try cache first, fall back to dialog.
@@ -829,6 +1062,16 @@ function Invoke-WebApp {
 # === Settings dialog ========================================================
 # === Main window ============================================================
 function Show-MainWindow {
+    # WPF rewrite -- see CLAUDE.md "UI redesign". All logic below
+    # (Sync-FromServer, Apply-EmployeeLock, Sync-SelectedEmployee,
+    # Update-Preview, Update-FormState, every button handler) is the exact
+    # same business logic as before, just reading/writing WPF properties
+    # (.IsEnabled not .Enabled, .IsChecked not .Checked, .IsReadOnly not
+    # .ReadOnly, .SelectedDate not .Value, Brushes not Color) instead of
+    # WinForms ones. The manual "$script:y" pixel-position bookkeeping and
+    # the pcInfoPanel-toggle "shift every control below it" hack are both
+    # gone entirely -- a StackPanel-in-ScrollViewer layout and a native
+    # WPF Expander make both unnecessary.
     param($SysInfo)
 
     $script:Options     = $null
@@ -852,482 +1095,266 @@ function Show-MainWindow {
 
     Sync-FromServer | Out-Null
 
-    # --- Build the form ---
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = "IT Asset Sync (v$($script:APP_VERSION))"
-    $screen  = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    $formW   = [Math]::Min(560, $screen.Width  - 40)
-    $formH   = [Math]::Min(780, $screen.Height - 40)
-    $form.Size        = New-Object System.Drawing.Size($formW, $formH)
-    $form.MinimumSize = New-Object System.Drawing.Size(480, 520)
-    $form.AutoScroll  = $false   # ScrollableContent panel (below) handles scroll
-    $form.StartPosition    = 'CenterScreen'
-    $form.FormBorderStyle  = 'Sizable'
-    $form.MaximizeBox = $false
-    $form.MinimizeBox = $false
-    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="IT Asset Sync"
+        Width="680" Height="820" MinWidth="540" MinHeight="560"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="CanResize"
+        FontFamily="Segoe UI"
+        Background="#F5F7FA">
+  <Window.Resources>
+    <!--DESIGN_SYSTEM-->
+  </Window.Resources>
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
 
-    # ── Bottom action panel (Dock=Bottom) ────────────────────────────────────
-    # Lives outside the scrollable area so buttons are ALWAYS visible even on
-    # tiny screens — no more "Apply is off the bottom" on 768-px laptops.
-    $bottomPanel = New-Object System.Windows.Forms.Panel
-    $bottomPanel.Dock        = 'Bottom'
-    $bottomPanel.Height      = 100
-    $bottomPanel.BackColor   = [System.Drawing.Color]::FromArgb(245, 246, 248)
-    $form.Controls.Add($bottomPanel)
+    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Padding="20,20,20,8">
+      <StackPanel MaxWidth="760" HorizontalAlignment="Stretch">
 
-    # Status bar — Dock=Bottom below the action panel
-    $statusBar = New-Object System.Windows.Forms.StatusStrip
-    $statusBar.BackColor = [System.Drawing.Color]::FromArgb(240, 241, 243)
-    $statusVersionLabel  = New-Object System.Windows.Forms.ToolStripStatusLabel
-    $statusVersionLabel.Text = "เวอร์ชัน $($script:APP_VERSION)"
-    $statusPCLabel = New-Object System.Windows.Forms.ToolStripStatusLabel
-    $statusPCLabel.Text  = "PC: $($SysInfo.PCName)   |   S/N: $($SysInfo.SerialNumber)"
-    $statusPCLabel.Spring = $true
-    $statusPCLabel.TextAlign = 'MiddleRight'
-    [void]$statusBar.Items.Add($statusVersionLabel)
-    [void]$statusBar.Items.Add($statusPCLabel)
-    $form.Controls.Add($statusBar)
+        <Expander x:Name="expPcInfo" Header="ข้อมูลเครื่อง" Style="{StaticResource Section.Expander}" IsExpanded="False" Margin="0,0,0,16">
+          <StackPanel x:Name="pcInfoPanel" Margin="0,14,0,0"/>
+        </Expander>
 
-    # ── Scrollable content panel (fills remaining space) ─────────────────────
-    $scrollPanel = New-Object System.Windows.Forms.Panel
-    $scrollPanel.Dock        = 'Fill'
-    $scrollPanel.AutoScroll  = $true
-    $form.Controls.Add($scrollPanel)
+        <Border Style="{StaticResource Card}">
+          <StackPanel>
+            <TextBlock Text="ข้อมูลผู้ใช้ (กรุณากรอก)" Style="{StaticResource Text.Section}" Margin="0,0,0,14"/>
 
-    # Controls order matters for Dock: add Fill LAST so it takes the space
-    # between Bottom panels. Bring Fill to front to avoid z-order issues.
-    $scrollPanel.BringToFront()
+            <CheckBox x:Name="cbStock" Content="📦 เก็บเป็นสต็อก (ไม่ผูกกับผู้ใช้)" Style="{StaticResource Input.CheckBox}" Margin="0,0,0,16"/>
 
-    $labelX = 15
-    $inputX = 160
-    $inputW = 360
-    $rowH   = 28
-    $script:y = 12
+            <Grid Style="{StaticResource FieldRow}">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="ชื่อผู้ใช้" Style="{StaticResource FieldLabel}"/>
+              <ComboBox x:Name="cbUser" Grid.Column="1" Style="{StaticResource Input.ComboBox}" IsEditable="True"/>
+            </Grid>
 
-    function Add-Section {
-        param([string]$Title, [System.Windows.Forms.Panel]$Target = $null)
-        $panel = if ($Target) { $Target } else { $scrollPanel }
-        $l = New-Object System.Windows.Forms.Label
-        $l.Text = $Title
-        $l.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-        $l.ForeColor = [System.Drawing.Color]::FromArgb(0, 100, 0)
-        $l.Location = New-Object System.Drawing.Point($labelX, $script:y)
-        $l.Size = New-Object System.Drawing.Size(505, 20)
-        $panel.Controls.Add($l)
-        $script:y += 22
+            <Grid Style="{StaticResource FieldRow}">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="แผนก" Style="{StaticResource FieldLabel}"/>
+              <ComboBox x:Name="cbDept" Grid.Column="1" Style="{StaticResource Input.ComboBox}"/>
+            </Grid>
+
+            <Grid Style="{StaticResource FieldRow}">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="สาขา" Style="{StaticResource FieldLabel}"/>
+              <ComboBox x:Name="cbBranch" Grid.Column="1" Style="{StaticResource Input.ComboBox}"/>
+            </Grid>
+
+            <Grid Style="{StaticResource FieldRow}">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="อีเมล" Style="{StaticResource FieldLabel}"/>
+              <TextBox x:Name="tbEmail" Grid.Column="1" Style="{StaticResource Input.TextBox}"/>
+            </Grid>
+
+            <Grid Style="{StaticResource FieldRow}">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="เบอร์โทร" Style="{StaticResource FieldLabel}"/>
+              <TextBox x:Name="tbPhone" Grid.Column="1" Style="{StaticResource Input.TextBox}"/>
+            </Grid>
+
+            <Grid Style="{StaticResource FieldRow}">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="Telegram ID" Style="{StaticResource FieldLabel}" VerticalAlignment="Top" Margin="0,8,0,0"/>
+              <StackPanel Grid.Column="1">
+                <TextBox x:Name="tbTelegram" Style="{StaticResource Input.TextBox}"/>
+                <TextBlock Text="(ไม่บังคับ — ถาม IT ว่าใช้บอทตัวไหน แล้วพิมพ์ /myid; หรือปล่อยว่างก็ได้)"
+                           Style="{StaticResource Text.Caption}" Margin="2,4,0,0"/>
+              </StackPanel>
+            </Grid>
+
+            <Grid Style="{StaticResource FieldRow}">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="โปรแกรมป้องกันไวรัส" Style="{StaticResource FieldLabel}"/>
+              <Grid Grid.Column="1">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <ComboBox x:Name="cbAV" Grid.Column="0" Style="{StaticResource Input.ComboBox}" Margin="0,0,8,0"/>
+                <Button x:Name="btnAddAV" Grid.Column="1" Content="+ เพิ่ม" Style="{StaticResource Btn.Secondary}" Width="70" Height="36" Margin="0,0,8,0"/>
+                <Button x:Name="btnRemAV" Grid.Column="2" Content="− ลบ" Style="{StaticResource Btn.Secondary}" Width="60" Height="36"/>
+              </Grid>
+            </Grid>
+
+            <Grid Style="{StaticResource FieldRow}">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="วันหมดอายุ Antivirus" Style="{StaticResource FieldLabel}"/>
+              <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <DatePicker x:Name="dpExpire" Style="{StaticResource Input.DatePicker}" Width="160"/>
+                <CheckBox x:Name="cbNoExpiry" Content="ไม่มีวันหมดอายุ (เช่น Windows Defender)" Style="{StaticResource Input.CheckBox}" Margin="16,0,0,0"/>
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </Border>
+
+        <Border Style="{StaticResource Card}" Margin="0,16,0,0">
+          <StackPanel>
+            <TextBlock x:Name="lblStatus" Style="{StaticResource Text.Status}"/>
+            <TextBlock Text="ตัวอย่างข้อมูลที่จะส่ง:" Style="{StaticResource Text.Caption}" Margin="0,14,0,6"/>
+            <Border Background="#F8F9FA" BorderBrush="{StaticResource Brush.Border}" BorderThickness="1" CornerRadius="6" Padding="12">
+              <TextBlock x:Name="lblPreview" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap"
+                         Foreground="{StaticResource Brush.TextPrimary}"/>
+            </Border>
+          </StackPanel>
+        </Border>
+
+      </StackPanel>
+    </ScrollViewer>
+
+    <Border Grid.Row="1" Background="White" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,1,0,0" Padding="20,14">
+      <StackPanel>
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <StackPanel Grid.Column="0" Orientation="Horizontal">
+            <Button x:Name="btnSysSet" Content="ตั้งค่า Windows" Style="{StaticResource Btn.Secondary}" Width="120" Margin="0,0,8,0"/>
+            <Button x:Name="btnRefresh" Content="↻ โหลดใหม่" Style="{StaticResource Btn.Secondary}" Width="90"/>
+          </StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="btnSubmit" Content="ส่งข้อมูล" Style="{StaticResource Btn.Primary}" Width="150" Margin="0,0,8,0"/>
+            <Button x:Name="btnLogout" Content="ออกระบบ" Style="{StaticResource Btn.Secondary}" Width="90" Margin="0,0,8,0"/>
+            <Button x:Name="btnClose" Content="ปิด" Style="{StaticResource Btn.Secondary}" Width="70"/>
+          </StackPanel>
+        </Grid>
+        <TextBlock x:Name="lblOwner" Style="{StaticResource Text.Caption}" Margin="0,10,0,0"/>
+      </StackPanel>
+    </Border>
+
+    <Border Grid.Row="2" Background="{StaticResource Brush.Background}" Padding="16,6">
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <TextBlock x:Name="lblVersion" Grid.Column="0" Style="{StaticResource Text.Caption}"/>
+        <TextBlock x:Name="lblPcStatus" Grid.Column="1" Style="{StaticResource Text.Caption}" HorizontalAlignment="Right"/>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>
+'@
+    $window       = New-DesignedWindow -WindowXaml $xaml
+    $window.Title = "IT Asset Sync (v$($script:APP_VERSION))"
+
+    # Clamp initial size to the work area on small screens -- WPF centers
+    # correctly on its own, but (unlike centering) does not automatically
+    # shrink a Window that's larger than the available desktop.
+    $workArea = [System.Windows.SystemParameters]::WorkArea
+    $window.Width  = [Math]::Min(680, $workArea.Width  - 40)
+    $window.Height = [Math]::Min(820, $workArea.Height - 40)
+
+    $expPcInfo  = $window.FindName('expPcInfo')
+    $pcInfoPanel = $window.FindName('pcInfoPanel')
+    $cbStock    = $window.FindName('cbStock')
+    $cbUser     = $window.FindName('cbUser')
+    $cbDept     = $window.FindName('cbDept')
+    $cbBranch   = $window.FindName('cbBranch')
+    $tbEmail    = $window.FindName('tbEmail')
+    $tbPhone    = $window.FindName('tbPhone')
+    $tbTelegram = $window.FindName('tbTelegram')
+    $cbAV       = $window.FindName('cbAV')
+    $btnAddAV   = $window.FindName('btnAddAV')
+    $btnRemAV   = $window.FindName('btnRemAV')
+    $dpExpire   = $window.FindName('dpExpire')
+    $cbNoExpiry = $window.FindName('cbNoExpiry')
+    $lblStatus  = $window.FindName('lblStatus')
+    $lblPreview = $window.FindName('lblPreview')
+    $btnSysSet  = $window.FindName('btnSysSet')
+    $btnRefresh = $window.FindName('btnRefresh')
+    $btnSubmit  = $window.FindName('btnSubmit')
+    $btnLogout  = $window.FindName('btnLogout')
+    $btnClose   = $window.FindName('btnClose')
+    $lblOwner   = $window.FindName('lblOwner')
+    $lblVersion = $window.FindName('lblVersion')
+    $lblPcStatus = $window.FindName('lblPcStatus')
+
+    $lblVersion.Text  = "เวอร์ชัน $($script:APP_VERSION)"
+    $lblPcStatus.Text = "PC: $($SysInfo.PCName)   |   S/N: $($SysInfo.SerialNumber)"
+
+    $brushLocked   = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromRgb(0xEB, 0xEB, 0xEB))
+    $brushUnlocked = [System.Windows.Media.Brushes]::White
+
+    function Add-WpfReadOnlyRow {
+        param($Target, [string]$Label, [string]$Value)
+        $row = New-Object System.Windows.Controls.Grid
+        $row.Margin = '0,0,0,10'
+        $col1 = New-Object System.Windows.Controls.ColumnDefinition
+        $col1.Width = [System.Windows.GridLength]::new(150)
+        $col2 = New-Object System.Windows.Controls.ColumnDefinition
+        $col2.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        [void]$row.ColumnDefinitions.Add($col1)
+        [void]$row.ColumnDefinitions.Add($col2)
+
+        $lbl = New-Object System.Windows.Controls.TextBlock
+        $lbl.Text = $Label
+        $lbl.FontFamily = 'Segoe UI'; $lbl.FontSize = 13
+        $lbl.Foreground = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromRgb(0x6B, 0x72, 0x80))
+        [System.Windows.Controls.Grid]::SetColumn($lbl, 0)
+        [void]$row.Children.Add($lbl)
+
+        $val = New-Object System.Windows.Controls.TextBlock
+        $val.Text = $Value
+        $val.FontFamily = 'Segoe UI'; $val.FontSize = 13
+        $val.TextWrapping = 'Wrap'
+        [System.Windows.Controls.Grid]::SetColumn($val, 1)
+        [void]$row.Children.Add($val)
+
+        [void]$Target.Children.Add($row)
     }
+    Add-WpfReadOnlyRow $pcInfoPanel 'ชื่อเครื่อง (PC Name)' $SysInfo.PCName
+    Add-WpfReadOnlyRow $pcInfoPanel 'เลขเครื่อง (Serial)'   $SysInfo.SerialNumber
+    Add-WpfReadOnlyRow $pcInfoPanel 'ยี่ห้อ'                $SysInfo.Brand
+    Add-WpfReadOnlyRow $pcInfoPanel 'รุ่น'                  $SysInfo.Model
+    Add-WpfReadOnlyRow $pcInfoPanel 'Mainboard'             $SysInfo.Mainboard
+    Add-WpfReadOnlyRow $pcInfoPanel 'BIOS'                  $SysInfo.BIOSVersion
+    Add-WpfReadOnlyRow $pcInfoPanel 'CPU'                   $SysInfo.CPU
+    Add-WpfReadOnlyRow $pcInfoPanel 'CPU Gen'               $SysInfo.CPUGen
+    Add-WpfReadOnlyRow $pcInfoPanel 'GPU'                   $SysInfo.GPU
+    Add-WpfReadOnlyRow $pcInfoPanel 'RAM'                   $SysInfo.RAM
+    Add-WpfReadOnlyRow $pcInfoPanel 'ช่องเสียบ RAM'         $SysInfo.RAMSlots
+    Add-WpfReadOnlyRow $pcInfoPanel 'ดิสก์'                 $SysInfo.Storage
+    Add-WpfReadOnlyRow $pcInfoPanel 'OS'                    $SysInfo.OS
+    Add-WpfReadOnlyRow $pcInfoPanel 'สถานะ Windows'         $SysInfo.WindowsActivation
 
-    function Add-ReadOnlyRow {
-        param([string]$Label, [string]$Value, [System.Windows.Forms.Panel]$Target = $null)
-        $panel = if ($Target) { $Target } else { $scrollPanel }
-        $l = New-Object System.Windows.Forms.Label
-        $l.Text = $Label
-        $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
-        $l.Size = New-Object System.Drawing.Size(140, 20)
-        $panel.Controls.Add($l)
+    if ($script:Existing -and $script:Existing.Email)          { $tbEmail.Text    = [string]$script:Existing.Email }
+    if ($script:Existing -and $script:Existing.Phone)           { $tbPhone.Text    = [string]$script:Existing.Phone }
+    if ($script:Existing -and $script:Existing.TelegramChatId)  { $tbTelegram.Text = [string]$script:Existing.TelegramChatId }
 
-        $tb = New-Object System.Windows.Forms.TextBox
-        $tb.Text = $Value
-        $tb.ReadOnly = $true
-        $tb.Location = New-Object System.Drawing.Point($inputX, $script:y)
-        $tb.Size = New-Object System.Drawing.Size($inputW, 22)
-        $tb.BackColor = [System.Drawing.Color]::FromArgb(245, 245, 245)
-        $panel.Controls.Add($tb)
-        $script:y += $rowH
-    }
-
-    function Add-Separator {
-        param([System.Windows.Forms.Panel]$Target = $null)
-        $panel = if ($Target) { $Target } else { $scrollPanel }
-        $sep = New-Object System.Windows.Forms.Label
-        $sep.BorderStyle = 'Fixed3D'
-        $sep.Location = New-Object System.Drawing.Point($labelX, $script:y)
-        $sep.Size = New-Object System.Drawing.Size(505, 2)
-        $panel.Controls.Add($sep)
-        $script:y += 10
-    }
-
-    # --- PC info section (collapsible, hidden by default) ---
-    # Toggle button acts as the section header
-    $btnTogglePCInfo = New-Object System.Windows.Forms.Button
-    $btnTogglePCInfo.Text      = '▶ ข้อมูลเครื่อง'
-    $btnTogglePCInfo.Location  = New-Object System.Drawing.Point($labelX, $script:y)
-    $btnTogglePCInfo.Size      = New-Object System.Drawing.Size(505, 26)
-    $btnTogglePCInfo.FlatStyle = 'Flat'
-    $btnTogglePCInfo.TextAlign = 'MiddleLeft'
-    $btnTogglePCInfo.Font      = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    $btnTogglePCInfo.ForeColor = [System.Drawing.Color]::FromArgb(0, 100, 0)
-    $btnTogglePCInfo.BackColor = [System.Drawing.Color]::FromArgb(236, 247, 236)
-    $btnTogglePCInfo.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(180, 210, 180)
-    $btnTogglePCInfo.FlatAppearance.BorderSize  = 1
-    $scrollPanel.Controls.Add($btnTogglePCInfo)
-    $script:y += 30
-
-    # Inner panel that holds all read-only rows — hidden by default
-    $pcInfoPanel = New-Object System.Windows.Forms.Panel
-    $pcInfoPanel.Location  = New-Object System.Drawing.Point(0, $script:y)
-    $pcInfoPanel.Size      = New-Object System.Drawing.Size(535, 420)
-    $pcInfoPanel.Visible   = $false
-    $scrollPanel.Controls.Add($pcInfoPanel)
-
-    # Build rows inside pcInfoPanel with local $y tracking
-    $savedY = $script:y
-    $script:y = 4
-    Add-ReadOnlyRow 'ชื่อเครื่อง (PC Name)' $SysInfo.PCName      -Target $pcInfoPanel
-    Add-ReadOnlyRow 'เลขเครื่อง (Serial)'   $SysInfo.SerialNumber -Target $pcInfoPanel
-    Add-ReadOnlyRow 'ยี่ห้อ'                $SysInfo.Brand        -Target $pcInfoPanel
-    Add-ReadOnlyRow 'รุ่น'                  $SysInfo.Model        -Target $pcInfoPanel
-    Add-ReadOnlyRow 'Mainboard'             $SysInfo.Mainboard    -Target $pcInfoPanel
-    Add-ReadOnlyRow 'BIOS'                  $SysInfo.BIOSVersion  -Target $pcInfoPanel
-    Add-ReadOnlyRow 'CPU'                   $SysInfo.CPU          -Target $pcInfoPanel
-    Add-ReadOnlyRow 'CPU Gen'               $SysInfo.CPUGen       -Target $pcInfoPanel
-    Add-ReadOnlyRow 'GPU'                   $SysInfo.GPU          -Target $pcInfoPanel
-    Add-ReadOnlyRow 'RAM'                   $SysInfo.RAM          -Target $pcInfoPanel
-    Add-ReadOnlyRow 'ช่องเสียบ RAM'         $SysInfo.RAMSlots     -Target $pcInfoPanel
-    Add-ReadOnlyRow 'ดิสก์'                 $SysInfo.Storage      -Target $pcInfoPanel
-    Add-ReadOnlyRow 'OS'                    $SysInfo.OS           -Target $pcInfoPanel
-    Add-ReadOnlyRow 'สถานะ Windows'         $SysInfo.WindowsActivation -Target $pcInfoPanel
-    $pcInfoPanelH = $script:y + 4
-    $pcInfoPanel.Height = $pcInfoPanelH
-    $script:y = $savedY
-
-    # Toggle: expand/collapse pcInfoPanel and shift subsequent controls
-    $script:pcInfoExpanded = $false
-    $btnTogglePCInfo.Add_Click({
-        $script:pcInfoExpanded = -not $script:pcInfoExpanded
-        $pcInfoPanel.Visible = $script:pcInfoExpanded
-        $btnTogglePCInfo.Text = if ($script:pcInfoExpanded) { '▼ ข้อมูลเครื่อง' } else { '▶ ข้อมูลเครื่อง' }
-        # Shift all controls below the panel
-        $shift = if ($script:pcInfoExpanded) { $pcInfoPanelH } else { -$pcInfoPanelH }
-        foreach ($c in $scrollPanel.Controls) {
-            if ($c -eq $btnTogglePCInfo) { continue }
-            if ($c -eq $pcInfoPanel)     { continue }
-            if ($c.Top -ge $pcInfoPanel.Top) {
-                $c.Top += $shift
-            }
-        }
-    })
-
-    Add-Separator
-
-    # --- User input section ---
-    Add-Section 'ข้อมูลผู้ใช้ (กรุณากรอก)'
-
-    # Stock mode: skip user fields, asset goes to Available status
-    $cbStock = New-Object System.Windows.Forms.CheckBox
-    $cbStock.Text = '📦 เก็บเป็นสต็อก (ไม่ผูกกับผู้ใช้)'
-    $cbStock.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $cbStock.Size = New-Object System.Drawing.Size(505, 22)
-    $cbStock.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
-    $scrollPanel.Controls.Add($cbStock)
-    $script:y += 26
-
-    $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'ชื่อผู้ใช้'
-    $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
-    $l.Size = New-Object System.Drawing.Size(140, 20)
-    $scrollPanel.Controls.Add($l)
-    $cbUser = New-Object System.Windows.Forms.ComboBox
-    $cbUser.DropDownStyle = 'DropDown'
-    $cbUser.AutoCompleteMode = [System.Windows.Forms.AutoCompleteMode]::SuggestAppend
-    $cbUser.AutoCompleteSource = [System.Windows.Forms.AutoCompleteSource]::ListItems
-    $cbUser.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $cbUser.Size = New-Object System.Drawing.Size($inputW, 22)
-    $scrollPanel.Controls.Add($cbUser)
-    $script:y += $rowH
-
-    # Department + Add
-    $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'แผนก'
-    $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
-    $l.Size = New-Object System.Drawing.Size(140, 20)
-    $scrollPanel.Controls.Add($l)
-    $cbDept = New-Object System.Windows.Forms.ComboBox
-    $cbDept.DropDownStyle = 'DropDownList'
-    $cbDept.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $cbDept.Size = New-Object System.Drawing.Size($inputW, 22)
-    $scrollPanel.Controls.Add($cbDept)
-    $script:y += $rowH
-
-    # Branch (สาขา) -- same pattern as Department, options come from server
-    $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'สาขา'
-    $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
-    $l.Size = New-Object System.Drawing.Size(140, 20)
-    $scrollPanel.Controls.Add($l)
-    $cbBranch = New-Object System.Windows.Forms.ComboBox
-    $cbBranch.DropDownStyle = 'DropDownList'
-    $cbBranch.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $cbBranch.Size = New-Object System.Drawing.Size($inputW, 22)
-    $scrollPanel.Controls.Add($cbBranch)
-    $script:y += $rowH
-
-    # Email (with autocomplete: past emails from Sheet + @domain auto-append)
-    $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'อีเมล'
-    $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
-    $l.Size = New-Object System.Drawing.Size(140, 20)
-    $scrollPanel.Controls.Add($l)
-    $tbEmail = New-Object System.Windows.Forms.TextBox
-    $tbEmail.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $tbEmail.Size = New-Object System.Drawing.Size($inputW, 22)
-    $tbEmail.AutoCompleteMode = [System.Windows.Forms.AutoCompleteMode]::SuggestAppend
-    $tbEmail.AutoCompleteSource = [System.Windows.Forms.AutoCompleteSource]::CustomSource
-    $tbEmail.AutoCompleteCustomSource = New-Object System.Windows.Forms.AutoCompleteStringCollection
-    if ($script:Existing -and $script:Existing.Email) { $tbEmail.Text = [string]$script:Existing.Email }
-    $scrollPanel.Controls.Add($tbEmail)
-
-    # On typing '@': if a default domain is configured and we just reached '@', append it (with selection
-    # so the user can either keep it by tabbing away or type to overwrite).
-    $script:lastEmailText = $tbEmail.Text
-    $script:emailUpdating = $false
-    $tbEmail.Add_TextChanged({
-        if ($script:emailUpdating) { return }
-        $current = $tbEmail.Text
-        $prev    = $script:lastEmailText
-        $justTypedAt = $current.EndsWith('@') -and -not $prev.EndsWith('@') -and ($current.Length -gt $prev.Length)
-        if ($justTypedAt) {
-            $domain = Get-ConfigDomain
-            if ($domain) {
-                $script:emailUpdating = $true
-                $tbEmail.Text = $current + $domain
-                $tbEmail.SelectionStart  = $current.Length
-                $tbEmail.SelectionLength = $domain.Length
-                $script:emailUpdating = $false
-            }
-        }
-        $script:lastEmailText = $tbEmail.Text
-    })
-    $script:y += $rowH
-
-    # Phone
-    $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'เบอร์โทร'
-    $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
-    $l.Size = New-Object System.Drawing.Size(140, 20)
-    $scrollPanel.Controls.Add($l)
-    $tbPhone = New-Object System.Windows.Forms.TextBox
-    $tbPhone.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $tbPhone.Size = New-Object System.Drawing.Size($inputW, 22)
-    if ($script:Existing -and $script:Existing.Phone) { $tbPhone.Text = [string]$script:Existing.Phone }
-    $scrollPanel.Controls.Add($tbPhone)
-    $script:y += $rowH
-
-    # Telegram ID (optional — links user to Telegram bot for ticket notifications.
-    # User can find their ID by sending /myid to the bot. Either Email OR
-    # Telegram ID is enough to identify the employee server-side.)
-    $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'Telegram ID'
-    $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
-    $l.Size = New-Object System.Drawing.Size(140, 20)
-    $scrollPanel.Controls.Add($l)
-    $tbTelegram = New-Object System.Windows.Forms.TextBox
-    $tbTelegram.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $tbTelegram.Size = New-Object System.Drawing.Size($inputW, 22)
-    if ($script:Existing -and $script:Existing.TelegramChatId) {
-        $tbTelegram.Text = [string]$script:Existing.TelegramChatId
-    }
-    $scrollPanel.Controls.Add($tbTelegram)
-    $script:y += 2
-    $lblTgHint = New-Object System.Windows.Forms.Label
-    $lblTgHint.Text = '(ไม่บังคับ — ถาม IT ว่าใช้บอทตัวไหน แล้วพิมพ์ /myid; หรือปล่อยว่างก็ได้)'
-    $lblTgHint.Location = New-Object System.Drawing.Point($inputX, ($script:y + $rowH - 4))
-    $lblTgHint.Size = New-Object System.Drawing.Size($inputW, 16)
-    $lblTgHint.ForeColor = [System.Drawing.Color]::FromArgb(110, 110, 110)
-    $lblTgHint.Font = New-Object System.Drawing.Font('Segoe UI', 8)
-    $scrollPanel.Controls.Add($lblTgHint)
-    $script:y += $rowH + 12
-
-    # Anti Virus + Add
-    $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'โปรแกรมป้องกันไวรัส'
-    $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
-    $l.Size = New-Object System.Drawing.Size(140, 20)
-    $scrollPanel.Controls.Add($l)
-    $cbAV = New-Object System.Windows.Forms.ComboBox
-    $cbAV.DropDownStyle = 'DropDownList'
-    $cbAV.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $cbAV.Size = New-Object System.Drawing.Size(250, 22)
-    $scrollPanel.Controls.Add($cbAV)
-    $btnAddAV = New-Object System.Windows.Forms.Button
-    $btnAddAV.Text = '+ เพิ่ม'
-    $btnAddAV.Location = New-Object System.Drawing.Point(415, ($script:y - 1))
-    $btnAddAV.Size = New-Object System.Drawing.Size(55, 25)
-    $scrollPanel.Controls.Add($btnAddAV)
-    $btnRemAV = New-Object System.Windows.Forms.Button
-    $btnRemAV.Text = '− ลบ'
-    $btnRemAV.Location = New-Object System.Drawing.Point(475, ($script:y - 1))
-    $btnRemAV.Size = New-Object System.Drawing.Size(50, 25)
-    $scrollPanel.Controls.Add($btnRemAV)
-    $script:y += $rowH
-
-    # AV Expire date
-    $l = New-Object System.Windows.Forms.Label
-    $l.Text = 'วันหมดอายุ Antivirus'
-    $l.Location = New-Object System.Drawing.Point($labelX, ($script:y + 4))
-    $l.Size = New-Object System.Drawing.Size(140, 20)
-    $scrollPanel.Controls.Add($l)
-    $dtExpire = New-Object System.Windows.Forms.DateTimePicker
-    $dtExpire.Format = [System.Windows.Forms.DateTimePickerFormat]::Custom
-    $dtExpire.CustomFormat = 'dd/MM/yyyy'
-    $dtExpire.Location = New-Object System.Drawing.Point($inputX, $script:y)
-    $dtExpire.Size = New-Object System.Drawing.Size(170, 22)
     if ($script:Existing -and $script:Existing.AVExpireDate) {
-        try { $dtExpire.Value = [DateTime]::Parse([string]$script:Existing.AVExpireDate) }
-        catch { $dtExpire.Value = (Get-Date).AddYears(1) }
+        try { $dpExpire.SelectedDate = [DateTime]::Parse([string]$script:Existing.AVExpireDate) }
+        catch { $dpExpire.SelectedDate = (Get-Date).AddYears(1) }
     } else {
-        $dtExpire.Value = (Get-Date).AddYears(1)
+        $dpExpire.SelectedDate = (Get-Date).AddYears(1)
     }
-    $scrollPanel.Controls.Add($dtExpire)
-    $cbNoExpiry = New-Object System.Windows.Forms.CheckBox
-    $cbNoExpiry.Text = 'ไม่มีวันหมดอายุ (เช่น Windows Defender)'
-    $cbNoExpiry.Location = New-Object System.Drawing.Point(($inputX + 180), ($script:y + 3))
-    $cbNoExpiry.Size = New-Object System.Drawing.Size(250, 20)
-    $cbNoExpiry.Checked = [bool]($script:Existing -and
+    $cbNoExpiry.IsChecked = [bool]($script:Existing -and
         $script:Existing.PSObject.Properties['AVExpireDate'] -and
         -not $script:Existing.AVExpireDate)
-    $dtExpire.Enabled = -not $cbNoExpiry.Checked
-    $cbNoExpiry.Add_CheckedChanged({
-        $dtExpire.Enabled = -not $cbNoExpiry.Checked
-        Update-Preview
-    })
-    $scrollPanel.Controls.Add($cbNoExpiry)
-    $script:y += $rowH + 12
-
-    # Status label (inside scroll area)
-    $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $lblStatus.Size = New-Object System.Drawing.Size(505, 36)
-    $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
-    $scrollPanel.Controls.Add($lblStatus)
-    $script:y += 40
-
-    # Preview pane (inside scroll area)
-    $lblPrevHeader = New-Object System.Windows.Forms.Label
-    $lblPrevHeader.Text = 'ตัวอย่างข้อมูลที่จะส่ง:'
-    $lblPrevHeader.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $lblPrevHeader.Size = New-Object System.Drawing.Size(505, 18)
-    $lblPrevHeader.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
-    $scrollPanel.Controls.Add($lblPrevHeader)
-    $script:y += 20
-
-    $tbPreview = New-Object System.Windows.Forms.TextBox
-    $tbPreview.Multiline = $true
-    $tbPreview.ReadOnly = $true
-    $tbPreview.ScrollBars = 'Vertical'
-    $tbPreview.BackColor = [System.Drawing.Color]::FromArgb(248, 249, 250)
-    $tbPreview.Location = New-Object System.Drawing.Point($labelX, $script:y)
-    $tbPreview.Size = New-Object System.Drawing.Size(505, 64)
-    $scrollPanel.Controls.Add($tbPreview)
-    $script:y += 68
-
-    # --- Action buttons (in bottomPanel — always visible) ---
-    # API URL + token are embedded in the .exe at build time (see build.ps1),
-    # so there is no runtime Settings dialog -- the user just clicks
-    # "Send to Cloud". "Windows Config" is the only secondary action.
-    $btnSysSet = New-Object System.Windows.Forms.Button
-    $btnSysSet.Text = 'ตั้งค่า Windows'
-    $btnSysSet.Location = New-Object System.Drawing.Point(10, 8)
-    $btnSysSet.Size = New-Object System.Drawing.Size(110, 36)
-    $bottomPanel.Controls.Add($btnSysSet)
-    # Disable the button for the button's own click for the whole time the
-    # dialog is open, not just rely on ShowDialog()'s modality -- building
-    # the dialog (Get-DOMode/Get-AllTimeZones/Get-LocalAccountsList/etc, all
-    # real system I/O) takes real, non-instant time BEFORE ShowDialog() is
-    # ever reached, and nothing blocks this button during that window. A
-    # double-click in that gap would fire Show-SystemSettingsDialog a
-    # second time, building a second, entirely separate dialog instance
-    # (own $batchState, own controls) that could end up overlapping the
-    # first almost exactly (both center on the same parent) -- easy to
-    # mistake for "one window" while two independent Apply flows are
-    # actually live at once. finally guarantees re-enable even if the
-    # dialog throws before ever showing.
-    $btnSysSet.Add_Click({
-        $btnSysSet.Enabled = $false
-        try {
-            Show-SystemSettingsDialog
-        } finally {
-            $btnSysSet.Enabled = $true
-        }
-    })
-
-    $btnRefresh = New-Object System.Windows.Forms.Button
-    $btnRefresh.Text = '↻ โหลดใหม่'
-    $btnRefresh.Location = New-Object System.Drawing.Point(125, 8)
-    $btnRefresh.Size = New-Object System.Drawing.Size(77, 36)
-    $bottomPanel.Controls.Add($btnRefresh)
-    $btnRefresh.Add_Click({
-        $oldText = $btnRefresh.Text
-        $btnRefresh.Enabled = $false; $btnRefresh.Text = '…'
-        $lblStatus.Text = 'กำลังโหลดข้อมูลล่าสุดจาก server…'
-        $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
-        $form.Refresh()
-        Sync-FromServer | Out-Null
-        Update-FormState
-        Update-Preview
-        $btnRefresh.Text = $oldText; $btnRefresh.Enabled = $true
-    })
-
-    $btnSubmit = New-Object System.Windows.Forms.Button
-    $btnSubmit.Text = 'ส่งข้อมูล'
-    $btnSubmit.Location = New-Object System.Drawing.Point(206, 8)
-    $btnSubmit.Size = New-Object System.Drawing.Size(145, 36)
-    $btnSubmit.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
-    $btnSubmit.ForeColor = [System.Drawing.Color]::White
-    $btnSubmit.FlatStyle = 'Flat'
-    $btnSubmit.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-    $bottomPanel.Controls.Add($btnSubmit)
-
-    $btnLogout = New-Object System.Windows.Forms.Button
-    $btnLogout.Text = 'ออกระบบ'
-    $btnLogout.Location = New-Object System.Drawing.Point(355, 8)
-    $btnLogout.Size = New-Object System.Drawing.Size(75, 36)
-    $bottomPanel.Controls.Add($btnLogout)
-    $btnLogout.Add_Click({
-        Clear-Session
-        $script:LogoutRequested = $true
-        $form.Close()
-    })
-
-    $btnClose = New-Object System.Windows.Forms.Button
-    $btnClose.Text = 'ปิด'
-    $btnClose.Location = New-Object System.Drawing.Point(434, 8)
-    $btnClose.Size = New-Object System.Drawing.Size(60, 36)
-    $bottomPanel.Controls.Add($btnClose)
-
-    # Second row in bottomPanel: separator + owner label
-    $lblOwner = New-Object System.Windows.Forms.Label
-    $lblOwner.Location  = New-Object System.Drawing.Point(10, 52)
-    $lblOwner.Size      = New-Object System.Drawing.Size(510, 18)
-    $lblOwner.Font      = New-Object System.Drawing.Font('Segoe UI', 8)
-    $lblOwner.ForeColor = [System.Drawing.Color]::FromArgb(100, 100, 100)
-    $bottomPanel.Controls.Add($lblOwner)
+    $dpExpire.IsEnabled = -not $cbNoExpiry.IsChecked
 
     function Apply-EmployeeLock {
         param($emp)
-        $locked   = [System.Drawing.Color]::FromArgb(235, 235, 235)
-        $unlocked = [System.Drawing.Color]::White
         if ($null -eq $emp) {
-            $cbDept.Enabled      = $false
-            $cbBranch.Enabled    = $false
-            $tbEmail.ReadOnly    = $true;  $tbEmail.BackColor    = $locked
-            $tbPhone.ReadOnly    = $true;  $tbPhone.BackColor    = $locked
-            $tbTelegram.ReadOnly = $true;  $tbTelegram.BackColor = $locked
-            $btnSubmit.Enabled   = $false
+            $cbDept.IsEnabled      = $false
+            $cbBranch.IsEnabled    = $false
+            $tbEmail.IsReadOnly    = $true;  $tbEmail.Background    = $brushLocked
+            $tbPhone.IsReadOnly    = $true;  $tbPhone.Background    = $brushLocked
+            $tbTelegram.IsReadOnly = $true;  $tbTelegram.Background = $brushLocked
+            $btnSubmit.IsEnabled   = $false
             return
         }
-        $btnSubmit.Enabled = (Test-ConfigValid $script:Config)
-        $cbDept.Enabled      = -not ($emp.department -and $cbDept.Items.Contains([string]$emp.department))
-        $cbBranch.Enabled    = -not ($emp.branch     -and $cbBranch.Items.Contains([string]$emp.branch))
-        $tbEmail.ReadOnly    = [bool]$emp.email;            $tbEmail.BackColor    = if ($emp.email)            { $locked } else { $unlocked }
-        $tbPhone.ReadOnly    = [bool]$emp.phone;            $tbPhone.BackColor    = if ($emp.phone)            { $locked } else { $unlocked }
-        $tbTelegram.ReadOnly = [bool]$emp.telegram_chat_id; $tbTelegram.BackColor = if ($emp.telegram_chat_id) { $locked } else { $unlocked }
+        $btnSubmit.IsEnabled = (Test-ConfigValid $script:Config)
+        $cbDept.IsEnabled      = -not ($emp.department -and $cbDept.Items.Contains([string]$emp.department))
+        $cbBranch.IsEnabled    = -not ($emp.branch     -and $cbBranch.Items.Contains([string]$emp.branch))
+        $tbEmail.IsReadOnly    = [bool]$emp.email;            $tbEmail.Background    = if ($emp.email)            { $brushLocked } else { $brushUnlocked }
+        $tbPhone.IsReadOnly    = [bool]$emp.phone;            $tbPhone.Background    = if ($emp.phone)            { $brushLocked } else { $brushUnlocked }
+        $tbTelegram.IsReadOnly = [bool]$emp.telegram_chat_id; $tbTelegram.Background = if ($emp.telegram_chat_id) { $brushLocked } else { $brushUnlocked }
     }
 
     function Update-Preview {
         $lines = New-Object System.Collections.Generic.List[string]
-        if ($cbStock.Checked) {
+        if ($cbStock.IsChecked) {
             $lines.Add('Mode: 📦 Stock (เก็บไว้ ไม่ผูกกับ user)')
         } else {
             $u  = $cbUser.Text.Trim()
@@ -1336,23 +1363,55 @@ function Show-MainWindow {
             $em = $tbEmail.Text.Trim(); if (-not $em) { $em = '—' }
             $tg = $tbTelegram.Text.Trim(); if (-not $tg) { $tg = '—' }
             $av = if ($cbAV.SelectedItem) { [string]$cbAV.SelectedItem } else { '—' }
-            $avExpiryText = if ($cbNoExpiry.Checked) { 'ไม่มีวันหมดอายุ' } else { $dtExpire.Value.ToString('dd/MM/yyyy') }
+            # $dpExpire.SelectedDate is a Nullable<DateTime> property, but .NET
+            # boxes a Nullable<T> with HasValue=true as a plain boxed T -- so
+            # PowerShell sees a bare [DateTime] here, not something with a
+            # .Value member (confirmed by testing; ".Value" on it silently
+            # reads back $null, and ".ToString(...)" on THAT throws "You
+            # cannot call a method on a null-valued expression"). Use the
+            # DateTime directly, no ".Value".
+            $avExpiryText = if ($cbNoExpiry.IsChecked) { 'ไม่มีวันหมดอายุ' } elseif ($dpExpire.SelectedDate) { $dpExpire.SelectedDate.ToString('dd/MM/yyyy') } else { '—' }
             $lines.Add("User: $u   |   Dept: $d   |   Branch: $br")
             $lines.Add("Email: $em   |   Telegram: $tg")
             $lines.Add("AV: $av  หมดอายุ $avExpiryText")
         }
         $lines.Add("PC: $($SysInfo.PCName)   |   S/N: $($SysInfo.SerialNumber)")
-        $tbPreview.Lines = $lines.ToArray()
+        $lblPreview.Text = ($lines -join "`n")
     }
 
+    # Employee name type-ahead: mirrors the old WinForms
+    # AutoCompleteMode.SuggestAppend behavior manually, since an editable
+    # WPF ComboBox has no built-in equivalent. TextChanged on an editable
+    # ComboBox bubbles up from its internal PART_EditableTextBox (confirmed
+    # by testing), so a plain AddHandler on the ComboBox itself catches it.
+    $script:userAutoUpdating = $false
+    $userTextChangedHandler = [System.Windows.Controls.TextChangedEventHandler]{
+        if ($script:userAutoUpdating) { return }
+        $current = $cbUser.Text
+        if ($current -and $script:Options -and $script:Options.PSObject.Properties['employees'] -and $script:Options.employees) {
+            $match = $script:Options.employees | Where-Object { $_.name.ToString().ToLower().StartsWith($current.ToLower()) } | Select-Object -First 1
+            if ($match -and $match.name.ToString().Length -gt $current.Length) {
+                $script:userAutoUpdating = $true
+                $cbUser.Text = [string]$match.name
+                $editBox = $cbUser.Template.FindName('PART_EditableTextBox', $cbUser)
+                if ($editBox) {
+                    $editBox.SelectionStart  = $current.Length
+                    $editBox.SelectionLength = ($match.name.ToString().Length - $current.Length)
+                }
+                $script:userAutoUpdating = $false
+            }
+        }
+    }
+    $cbUser.AddHandler([System.Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent, $userTextChangedHandler)
+
     # Match $cbUser's current text against the known employee list and
-    # auto-fill/lock fields accordingly. Called from both SelectedIndexChanged
-    # (dropdown click/keyboard pick) and Leave (tech typed the full name via
-    # the AutoComplete filter and tabbed/clicked away without formally
-    # invoking the dropdown) -- DropDown-style combos only fire
-    # SelectedIndexChanged for the former, so relying on it alone would leave
-    # $script:SelectedEmp (and therefore Apply-EmployeeLock / the submit-button
-    # gate) stale for the very common "type the name, hit Tab" flow.
+    # auto-fill/lock fields accordingly. Called from both SelectionChanged
+    # (dropdown click/keyboard pick) and LostFocus (tech typed the full name
+    # via the type-ahead above and tabbed/clicked away without formally
+    # invoking the dropdown) -- an editable combo only fires SelectionChanged
+    # for the former, so relying on it alone would leave $script:SelectedEmp
+    # (and therefore Apply-EmployeeLock / the submit-button gate) stale for
+    # the very common "type the name, hit Tab" flow.
     function Sync-SelectedEmployee {
         $selectedName = $cbUser.Text
         if (-not $selectedName -or -not $script:Options) {
@@ -1390,18 +1449,55 @@ function Show-MainWindow {
         Apply-EmployeeLock $emp
         Update-Preview
     }
-    $cbUser.Add_SelectedIndexChanged({ Sync-SelectedEmployee })
-    $cbUser.Add_Leave({ Sync-SelectedEmployee })
+    $cbUser.Add_SelectionChanged({ Sync-SelectedEmployee })
+    $cbUser.Add_LostFocus({ Sync-SelectedEmployee })
 
     # Wire preview updates to every input that contributes to the payload.
-    $cbUser.Add_TextChanged({ Update-Preview })
-    $cbDept.Add_SelectedIndexChanged({ Update-Preview })
-    $cbBranch.Add_SelectedIndexChanged({ Update-Preview })
-    $tbEmail.Add_TextChanged({ Update-Preview })
+    $cbUser.AddHandler([System.Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent, [System.Windows.Controls.TextChangedEventHandler]{ Update-Preview })
+    $cbDept.Add_SelectionChanged({ Update-Preview })
+    $cbBranch.Add_SelectionChanged({ Update-Preview })
+    # Email: '@' auto-appends the configured default domain (unchanged from
+    # before), plus a suggest-append against past emails from the server --
+    # same manual type-ahead approach as $cbUser above, since WPF's TextBox
+    # has no built-in AutoCompleteMode.SuggestAppend equivalent either.
+    $script:emailSuggestions = [System.Collections.Generic.List[string]]::new()
+    $script:lastEmailText = $tbEmail.Text
+    $script:emailUpdating = $false
+    $tbEmail.Add_TextChanged({
+        if ($script:emailUpdating) { Update-Preview; return }
+        $current = $tbEmail.Text
+        $prev    = $script:lastEmailText
+        $justTypedAt = $current.EndsWith('@') -and -not $prev.EndsWith('@') -and ($current.Length -gt $prev.Length)
+        if ($justTypedAt) {
+            $domain = Get-ConfigDomain
+            if ($domain) {
+                $script:emailUpdating = $true
+                $tbEmail.Text = $current + $domain
+                $tbEmail.SelectionStart  = $current.Length
+                $tbEmail.SelectionLength = $domain.Length
+                $script:emailUpdating = $false
+            }
+        } elseif ($current -and $current.Length -gt $prev.Length) {
+            $match = $script:emailSuggestions | Where-Object { $_.ToLower().StartsWith($current.ToLower()) } | Select-Object -First 1
+            if ($match -and $match.Length -gt $current.Length) {
+                $script:emailUpdating = $true
+                $tbEmail.Text = $match
+                $tbEmail.SelectionStart  = $current.Length
+                $tbEmail.SelectionLength = ($match.Length - $current.Length)
+                $script:emailUpdating = $false
+            }
+        }
+        $script:lastEmailText = $tbEmail.Text
+        Update-Preview
+    })
     $tbTelegram.Add_TextChanged({ Update-Preview })
-    $cbAV.Add_SelectedIndexChanged({ Update-Preview })
-    $dtExpire.Add_ValueChanged({ Update-Preview })
-    $cbStock.Add_CheckedChanged({ Update-Preview })
+    $cbAV.Add_SelectionChanged({ Update-Preview })
+    $dpExpire.Add_SelectedDateChanged({ Update-Preview })
+    $cbStock.Add_Checked({ Update-Preview })
+    $cbStock.Add_Unchecked({ Update-Preview })
+
+    $cbNoExpiry.Add_Checked({ $dpExpire.IsEnabled = -not $cbNoExpiry.IsChecked; Update-Preview })
+    $cbNoExpiry.Add_Unchecked({ $dpExpire.IsEnabled = -not $cbNoExpiry.IsChecked; Update-Preview })
 
     # --- Populate dropdowns + update UI state based on config validity ---
     function Update-FormState {
@@ -1409,7 +1505,7 @@ function Show-MainWindow {
         $cbDept.Items.Clear()
         $cbBranch.Items.Clear()
         $cbAV.Items.Clear()
-        $tbEmail.AutoCompleteCustomSource.Clear()
+        $script:emailSuggestions.Clear()
 
         if ($script:Options) {
             if ($script:Options.PSObject.Properties['employees'] -and $script:Options.employees) {
@@ -1423,7 +1519,7 @@ function Show-MainWindow {
             }
             foreach ($a in $script:Options.antiviruses) { [void]$cbAV.Items.Add([string]$a) }
             if ($script:Options.PSObject.Properties['emails'] -and $script:Options.emails) {
-                foreach ($e in $script:Options.emails) { [void]$tbEmail.AutoCompleteCustomSource.Add([string]$e) }
+                foreach ($e in $script:Options.emails) { $script:emailSuggestions.Add([string]$e) }
             }
         }
 
@@ -1442,48 +1538,47 @@ function Show-MainWindow {
         # Add / Del go through the server, so they need a valid config and a
         # reachable backend.
         $serverReady = (Test-ConfigValid $script:Config) -and $script:Options
-        $btnSubmit.Enabled = (Test-ConfigValid $script:Config)
-        $btnAddAV.Enabled  = $serverReady
-        $btnRemAV.Enabled  = $serverReady
+        $btnSubmit.IsEnabled = (Test-ConfigValid $script:Config)
+        $btnAddAV.IsEnabled  = $serverReady
+        $btnRemAV.IsEnabled  = $serverReady
 
         if (Test-ConfigValid $script:Config) {
             if ($script:Options) {
                 $stamp = (Get-Date).ToString('HH:mm:ss')
                 $lblStatus.Text = "✓ ข้อมูลล่าสุดจาก server เมื่อ $stamp"
-                $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(0, 120, 0)
+                $lblStatus.Foreground = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromRgb(0x16, 0xA3, 0x4A))
             } else {
                 $lblStatus.Text = 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจสอบเครือข่ายและการตั้งค่า'
-                $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+                $lblStatus.Foreground = [System.Windows.Media.Brushes]::Firebrick
             }
         } else {
             $issues = @()
             if (-not $script:Config -or [string]::IsNullOrWhiteSpace($script:Config.webAppUrl)) { $issues += 'URL ว่าง' }
             if (-not $script:Config -or [string]::IsNullOrWhiteSpace($script:Config.token))     { $issues += 'Token ว่าง' }
             $lblStatus.Text = 'การตั้งค่าไม่ครบ: ' + ($issues -join ', ') + ' — โปรดติดต่อฝ่าย IT'
-            $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+            $lblStatus.Foreground = [System.Windows.Media.Brushes]::Firebrick
         }
         Apply-EmployeeLock $script:SelectedEmp
 
         # If the backend already has an owner for this serial, lock the entire
         # user section — only admin can free the machine (via web dashboard).
         if ($script:Existing -and -not [string]::IsNullOrWhiteSpace($script:Existing.User)) {
-            $locked = [System.Drawing.Color]::FromArgb(235, 235, 235)
-            $cbUser.Enabled      = $false
-            $cbDept.Enabled      = $false
-            $cbBranch.Enabled    = $false
-            $tbEmail.ReadOnly    = $true;  $tbEmail.BackColor    = $locked
-            $tbPhone.ReadOnly    = $true;  $tbPhone.BackColor    = $locked
-            $tbTelegram.ReadOnly = $true;  $tbTelegram.BackColor = $locked
-            $cbAV.Enabled        = $false
-            $btnAddAV.Enabled    = $false
-            $btnRemAV.Enabled    = $false
-            $dtExpire.Enabled    = $false
-            $cbNoExpiry.Enabled  = $false
-            $cbStock.Enabled     = $false
-            $btnSubmit.Enabled   = $false
-            $lblStatus.Text      = "เครื่องนี้ลงทะเบียนไว้กับ: $($script:Existing.User) — ติดต่อแอดมินเพื่อแก้ไข"
-            $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(160, 80, 0)
-            $lblOwner.Text       = "เครื่องนี้ลงทะเบียนไว้กับ: $($script:Existing.User) — ติดต่อแอดมินเพื่อแก้ไข"
+            $cbUser.IsEnabled      = $false
+            $cbDept.IsEnabled      = $false
+            $cbBranch.IsEnabled    = $false
+            $tbEmail.IsReadOnly    = $true;  $tbEmail.Background    = $brushLocked
+            $tbPhone.IsReadOnly    = $true;  $tbPhone.Background    = $brushLocked
+            $tbTelegram.IsReadOnly = $true;  $tbTelegram.Background = $brushLocked
+            $cbAV.IsEnabled        = $false
+            $btnAddAV.IsEnabled    = $false
+            $btnRemAV.IsEnabled    = $false
+            $dpExpire.IsEnabled    = $false
+            $cbNoExpiry.IsEnabled  = $false
+            $cbStock.IsEnabled     = $false
+            $btnSubmit.IsEnabled   = $false
+            $lblStatus.Text        = "เครื่องนี้ลงทะเบียนไว้กับ: $($script:Existing.User) — ติดต่อแอดมินเพื่อแก้ไข"
+            $lblStatus.Foreground  = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromRgb(0xA0, 0x50, 0x00))
+            $lblOwner.Text         = "เครื่องนี้ลงทะเบียนไว้กับ: $($script:Existing.User) — ติดต่อแอดมินเพื่อแก้ไข"
         }
     }
     Update-FormState
@@ -1535,37 +1630,39 @@ function Show-MainWindow {
     # Stock checkbox: when ticked, disable the User/Department/Email/Phone
     # /AV fields and submit StockOnly=true so the server keeps the asset
     # unassigned with status=Available.
-    $cbStock.Add_CheckedChanged({
-        $userMode = -not $cbStock.Checked
+    $stockToggleHandler = {
+        $userMode = -not $cbStock.IsChecked
         $serverReady = $userMode -and (Test-ConfigValid $script:Config) -and $script:Options
-        $cbUser.Enabled = $userMode
+        $cbUser.IsEnabled = $userMode
         if (-not $userMode) {
-            $cbDept.Enabled      = $false
-            $cbBranch.Enabled    = $false
-            $tbEmail.ReadOnly    = $true
-            $tbPhone.ReadOnly    = $true
-            $tbTelegram.ReadOnly = $true
-            $btnSubmit.Enabled   = (Test-ConfigValid $script:Config)
+            $cbDept.IsEnabled      = $false
+            $cbBranch.IsEnabled    = $false
+            $tbEmail.IsReadOnly    = $true
+            $tbPhone.IsReadOnly    = $true
+            $tbTelegram.IsReadOnly = $true
+            $btnSubmit.IsEnabled   = (Test-ConfigValid $script:Config)
         } else {
             Apply-EmployeeLock $script:SelectedEmp
         }
-        $cbAV.Enabled     = $userMode
-        $btnAddAV.Enabled = $serverReady
-        $btnRemAV.Enabled = $serverReady
-        $cbNoExpiry.Enabled = $userMode
-        $dtExpire.Enabled = $userMode -and (-not $cbNoExpiry.Checked)
-    })
+        $cbAV.IsEnabled     = $userMode
+        $btnAddAV.IsEnabled = $serverReady
+        $btnRemAV.IsEnabled = $serverReady
+        $cbNoExpiry.IsEnabled = $userMode
+        $dpExpire.IsEnabled = $userMode -and (-not $cbNoExpiry.IsChecked)
+    }
+    $cbStock.Add_Checked($stockToggleHandler)
+    $cbStock.Add_Unchecked($stockToggleHandler)
 
     $btnSubmit.Add_Click({
         if (-not (Test-ConfigValid $script:Config)) {
             [System.Windows.Forms.MessageBox]::Show('โปรแกรมไม่ได้ build ด้วย config ที่ถูกต้อง — โปรดติดต่อฝ่าย IT', 'Not configured', 'OK', 'Warning') | Out-Null
             return
         }
-        $stockMode = $cbStock.Checked
+        $stockMode = [bool]$cbStock.IsChecked
         if (-not $stockMode) {
-            # $script:SelectedEmp (not $cbUser.SelectedItem) -- with the combo now
-            # a typable 'DropDown', SelectedItem only reflects an explicit
-            # dropdown pick, not "typed the exact name and tabbed away", which
+            # $script:SelectedEmp (not $cbUser.SelectedItem) -- with the combo
+            # editable, SelectedItem only reflects an explicit dropdown pick,
+            # not "typed the exact name and tabbed away", which
             # Sync-SelectedEmployee already resolves into $script:SelectedEmp.
             if (-not $script:SelectedEmp) {
                 [System.Windows.Forms.MessageBox]::Show('กรุณาเลือกชื่อเจ้าของเครื่องจากรายการ (หรือติ๊ก "เก็บเป็นสต็อก")', 'ตรวจสอบข้อมูล', 'OK', 'Warning') | Out-Null; return
@@ -1578,7 +1675,7 @@ function Show-MainWindow {
             }
         }
 
-        $btnSubmit.Enabled = $false; $btnSubmit.Text = 'กำลังส่ง...'
+        $btnSubmit.IsEnabled = $false; $btnSubmit.Content = 'กำลังส่ง...'
         try {
             $payload = @{
                 SerialNumber      = $SysInfo.SerialNumber
@@ -1612,7 +1709,7 @@ function Show-MainWindow {
                 # known employee; both empty = create new row.
                 $payload['TelegramChatId'] = $tbTelegram.Text.Trim()
                 $payload['Antivirus']      = [string]$cbAV.SelectedItem
-                $payload['AVExpireDate']   = if ($cbNoExpiry.Checked) { '' } else { $dtExpire.Value.ToString('yyyy-MM-dd') }
+                $payload['AVExpireDate']   = if ($cbNoExpiry.IsChecked -or -not $dpExpire.SelectedDate) { '' } else { $dpExpire.SelectedDate.ToString('yyyy-MM-dd') }
             }
             $r = Invoke-WebApp -Method POST -Action 'submit' -Body @{ data = $payload }
             if ($r.ok) {
@@ -1629,12 +1726,51 @@ function Show-MainWindow {
         } catch {
             [System.Windows.Forms.MessageBox]::Show("เชื่อมต่อไม่ได้: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
         }
-        $btnSubmit.Enabled = $true; $btnSubmit.Text = 'ส่งข้อมูล'
+        $btnSubmit.IsEnabled = $true; $btnSubmit.Content = 'ส่งข้อมูล'
     })
 
-    $btnClose.Add_Click({ $form.Close() })
+    # Disable the button for the button's own click for the whole time the
+    # dialog is open, not just rely on ShowDialog()'s modality -- building
+    # the dialog (Get-DOMode/Get-AllTimeZones/Get-LocalAccountsList/etc, all
+    # real system I/O) takes real, non-instant time BEFORE ShowDialog() is
+    # ever reached, and nothing blocks this button during that window. A
+    # double-click in that gap would fire Show-SystemSettingsDialog a
+    # second time, building a second, entirely separate dialog instance
+    # (own $batchState, own controls) that could end up overlapping the
+    # first almost exactly (both center on the same parent) -- easy to
+    # mistake for "one window" while two independent Apply flows are
+    # actually live at once. finally guarantees re-enable even if the
+    # dialog throws before ever showing.
+    $btnSysSet.Add_Click({
+        $btnSysSet.IsEnabled = $false
+        try {
+            Show-SystemSettingsDialog
+        } finally {
+            $btnSysSet.IsEnabled = $true
+        }
+    })
 
-    [void]$form.ShowDialog()
+    $btnRefresh.Add_Click({
+        $oldText = $btnRefresh.Content
+        $btnRefresh.IsEnabled = $false; $btnRefresh.Content = '…'
+        $lblStatus.Text = 'กำลังโหลดข้อมูลล่าสุดจาก server…'
+        $lblStatus.Foreground = [System.Windows.Media.Brushes]::Gray
+        $window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render)
+        Sync-FromServer | Out-Null
+        Update-FormState
+        Update-Preview
+        $btnRefresh.Content = $oldText; $btnRefresh.IsEnabled = $true
+    })
+
+    $btnLogout.Add_Click({
+        Clear-Session
+        $script:LogoutRequested = $true
+        $window.Close()
+    })
+
+    $btnClose.Add_Click({ $window.Close() })
+
+    [void]$window.ShowDialog()
 }
 
 # === System Settings (admin features) ======================================
@@ -1728,14 +1864,19 @@ function Start-DOModeJob {
     # -ModeName is the DeliveryOptimization module's own name parameter
     # (CdnOnly/Lan/Internet), not our internal int code. -OnComplete
     # receives one argument: @{ Success = [bool]; Error = [string] }.
+    # ProgressBar/StatusLabel are WPF controls (Show-SystemSettingsDialog is
+    # WPF now) -- polling uses DispatcherTimer, not
+    # System.Windows.Forms.Timer, so it ticks on the same Dispatcher the
+    # WPF window's own message pump runs on. The Runspace/BeginInvoke half
+    # below is UI-framework-agnostic and unchanged from the WinForms version.
     param(
         [string]$ModeName,
-        [System.Windows.Forms.ProgressBar]$ProgressBar,
-        [System.Windows.Forms.Label]$StatusLabel,
+        [System.Windows.Controls.ProgressBar]$ProgressBar,
+        [System.Windows.Controls.TextBlock]$StatusLabel,
         [scriptblock]$OnComplete
     )
     $StatusLabel.Text = 'ข้อ 2) กำลังตั้งค่า Delivery Optimization...'
-    $ProgressBar.Style = 'Blocks'
+    $ProgressBar.IsIndeterminate = $false
     $ProgressBar.Value = 2
 
     $rs = [runspacefactory]::CreateRunspace()
@@ -1758,12 +1899,13 @@ function Start-DOModeJob {
     $handle = $ps.BeginInvoke()
 
     $jobHandle = [pscustomobject]@{ IsDone = $false }
-    $timer = New-Object System.Windows.Forms.Timer
-    $timer.Interval = 300
+    $intervalMs = 300
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds($intervalMs)
     $elapsedMs = 0
     $timeoutMs = 10000
     $tick = {
-        $elapsedMs += $timer.Interval
+        $elapsedMs += $intervalMs
         if (-not $handle.IsCompleted -and $elapsedMs -lt $timeoutMs) {
             if ($ProgressBar.Value -lt 90) { $ProgressBar.Value += 8 }
             return
@@ -1780,7 +1922,7 @@ function Start-DOModeJob {
             try { $ps.Stop() } catch {}
             $res = @{ Success = $false; Error = 'หมดเวลารอ (10 วิ)' }
         }
-        $ps.Dispose(); $rs.Close(); $timer.Dispose()
+        $ps.Dispose(); $rs.Close()
         $jobHandle.IsDone = $true
         $ProgressBar.Value = 100
         $StatusLabel.Text = if ($res.Success) { 'ข้อ 2) ตั้งค่า Delivery Optimization สำเร็จ' } else { 'ข้อ 2) ตั้งค่า Delivery Optimization ล้มเหลว' }
@@ -1793,7 +1935,7 @@ function Start-DOModeJob {
         try { $ps.Stop() } catch {}
         try { $ps.Dispose() } catch {}
         try { $rs.Close() } catch {}
-        try { $timer.Stop(); $timer.Dispose() } catch {}
+        try { $timer.Stop() } catch {}
     }.GetNewClosure()
     Add-Member -InputObject $jobHandle -MemberType NoteProperty -Name Cleanup -Value $cleanup
     return $jobHandle
@@ -1850,14 +1992,16 @@ function Start-LanguagePackJob {
     # (Get/Set-WinUserLanguageList) is NOT part of this job -- that's a
     # fast, STA-only call the caller should still do inline before
     # starting this job; only the slow DISM-touching part is async here.
+    # ProgressBar/StatusLabel are WPF controls; polling uses
+    # DispatcherTimer (see Start-DOModeJob for why).
     param(
         [string]$Tag,
-        [System.Windows.Forms.ProgressBar]$ProgressBar,
-        [System.Windows.Forms.Label]$StatusLabel,
+        [System.Windows.Controls.ProgressBar]$ProgressBar,
+        [System.Windows.Controls.TextBlock]$StatusLabel,
         [scriptblock]$OnComplete
     )
     $StatusLabel.Text = "ข้อ 4) กำลังติดตั้งแพ็คภาษา $Tag ... (อาจใช้เวลาหลายนาทีถ้าต้องดาวน์โหลด)"
-    $ProgressBar.Style = 'Blocks'
+    $ProgressBar.IsIndeterminate = $false
     $ProgressBar.Value = 2
 
     $rs = [runspacefactory]::CreateRunspace()
@@ -1905,8 +2049,8 @@ function Start-LanguagePackJob {
     $handle = $ps.BeginInvoke()
 
     $jobHandle = [pscustomobject]@{ IsDone = $false }
-    $timer = New-Object System.Windows.Forms.Timer
-    $timer.Interval = 400
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(400)
     $tick = {
         if (-not $handle.IsCompleted) {
             # Simulated fill -- there is no real percentage available
@@ -1920,7 +2064,7 @@ function Start-LanguagePackJob {
         $timer.Stop()
         $out = $null
         try { $out = $ps.EndInvoke($handle) } catch {}
-        $ps.Dispose(); $rs.Close(); $timer.Dispose()
+        $ps.Dispose(); $rs.Close()
         $jobHandle.IsDone = $true
         $ProgressBar.Value = 100
         $res = if ($out -and $out.Count -gt 0) { $out[0] } else { @{ Success = $false; Error = 'ไม่ทราบสาเหตุ' } }
@@ -1931,6 +2075,7 @@ function Start-LanguagePackJob {
     $timer.Start()
 
     $cleanup = {
+        try { $timer.Stop() } catch {}
         try { $ps.Stop() } catch {}
         try { $ps.Dispose() } catch {}
         try { $rs.Close() } catch {}
@@ -2009,6 +2154,20 @@ function Get-LocalAccountsList {
     } catch { return @() }
 }
 
+# WPF's PasswordBox has no plain-text display mode -- the item 7 "แสดง/ซ่อน"
+# toggle swaps between a PasswordBox (masked) and a TextBox (visible),
+# keeping only one of the pair Visible at a time (see Show-SystemSettingsDialog).
+# This reads whichever one is currently showing. Defined at script scope (not
+# nested inside Show-SystemSettingsDialog) so it's a plain, always-reachable
+# command lookup for the factory-function continuations -- same reasoning as
+# every other Set-*/Get-* helper here staying script-scoped rather than risking
+# an untested closure-capture edge case for a nested function name.
+function Get-PasswordFieldText {
+    param($PasswordBox, $PlainTextBox)
+    if ($PlainTextBox.Visibility -eq [System.Windows.Visibility]::Visible) { return $PlainTextBox.Text }
+    return $PasswordBox.Password
+}
+
 function Set-LocalAccountPassword {
     param([string]$UserName, [securestring]$Password, [switch]$ForceChangeAtLogon)
     Set-LocalUser -Name $UserName -Password $Password -ErrorAction Stop
@@ -2070,11 +2229,15 @@ function Start-WingetJob {
     # then all lines at once). That defeats "live output for a long-running
     # command," so this uses actual background Runspaces instead, which are
     # not subject to that engine-idle-dispatch delay.
+    #
+    # OutputBox/StatusLabel/ButtonsToDisable are WPF controls now
+    # (Show-SystemSettingsDialog is WPF) -- polling uses DispatcherTimer,
+    # and ButtonsToDisable elements are toggled via .IsEnabled, not .Enabled.
     param(
         [string[]]$ArgumentList,
-        [System.Windows.Forms.TextBox]$OutputBox,
-        [System.Windows.Forms.Label]$StatusLabel,
-        [System.Windows.Forms.Control[]]$ButtonsToDisable,
+        [System.Windows.Controls.TextBox]$OutputBox,
+        [System.Windows.Controls.TextBlock]$StatusLabel,
+        [object[]]$ButtonsToDisable,
         # Optional -- invoked with the winget process's exit code once the
         # Tick handler's natural-completion branch runs. Lets a caller (the
         # item 8 "wait for this before restarting" checkbox in the shared
@@ -2085,7 +2248,7 @@ function Start-WingetJob {
 
     $OutputBox.Clear()
     $StatusLabel.Text = 'กำลังทำงาน... (อาจใช้เวลาหลายนาที)'
-    foreach ($c in $ButtonsToDisable) { $c.Enabled = $false }
+    foreach ($c in $ButtonsToDisable) { $c.IsEnabled = $false }
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'winget'
@@ -2100,7 +2263,7 @@ function Start-WingetJob {
     } catch {
         $OutputBox.Text = "เรียก winget ไม่สำเร็จ: $($_.Exception.Message)"
         $StatusLabel.Text = 'ล้มเหลว'
-        foreach ($c in $ButtonsToDisable) { $c.Enabled = $true }
+        foreach ($c in $ButtonsToDisable) { $c.IsEnabled = $true }
         return $null
     }
 
@@ -2123,22 +2286,22 @@ function Start-WingetJob {
     # flips true once the Tick handler's own natural-completion branch runs.
     $jobHandle = [pscustomobject]@{ IsDone = $false }
 
-    $timer = New-Object System.Windows.Forms.Timer
-    $timer.Interval = 300
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(300)
     $tick = {
         $line = $null
         while ($queue.TryDequeue([ref]$line)) {
             $OutputBox.AppendText($line + "`r`n")
+            $OutputBox.ScrollToEnd()
         }
         if ($proc.HasExited -and $handleOut.IsCompleted -and $handleErr.IsCompleted -and $queue.IsEmpty) {
             $timer.Stop()
             $StatusLabel.Text = if ($proc.ExitCode -eq 0) { 'เสร็จสิ้น' } else { "เสร็จสิ้น (exit code $($proc.ExitCode))" }
-            foreach ($c in $ButtonsToDisable) { $c.Enabled = $true }
+            foreach ($c in $ButtonsToDisable) { $c.IsEnabled = $true }
             try { $psOut.EndInvoke($handleOut) } catch {}
             try { $psErr.EndInvoke($handleErr) } catch {}
             $psOut.Dispose(); $rsOut.Close()
             $psErr.Dispose(); $rsErr.Close()
-            $timer.Dispose()
             $jobHandle.IsDone = $true
             if ($OnComplete) { & $OnComplete $proc.ExitCode }
         }
@@ -2154,6 +2317,7 @@ function Start-WingetJob {
     # calls this via its FormClosing handler whenever a job's IsDone is
     # still false when the dialog closes.
     $cleanup = {
+        try { $timer.Stop() } catch {}
         try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
         try { $psOut.Stop() } catch {}
         try { $psErr.Stop() } catch {}
@@ -2275,434 +2439,473 @@ function Test-ValidComputerName {
 
 # --- The dialog ------------------------------------------------------------
 function Show-SystemSettingsDialog {
-    # Redesigned with TabControl: Tab1 = items that need Restart (1,3,4);
-    # Tab2 = items that don't need Restart (2,5,6,7,8,9,10).
-    # Each tab has its own Apply button in a Dock=Bottom panel so buttons
-    # are never cut off on low-resolution screens.
+    # WPF rewrite -- see CLAUDE.md "UI redesign" -> Phase 3. Same 2-tab
+    # design as the WinForms version (Tab1 = items needing Restart: 1/3/4,
+    # Tab2 = items that don't: 2/5/6/7/8/9/10), same shared-Apply-per-tab
+    # behavior, same async-job architecture (Start-DOModeJob/
+    # Start-LanguagePackJob/Start-WingetJob, now polling via DispatcherTimer
+    # -- see those functions), and the same factory-function pattern for
+    # every Apply continuation/completion callback (New-Tab2Continuation,
+    # New-DOCompleteHandler, New-Tab1Continuation, New-LangCompleteHandler)
+    # -- .GetNewClosure() built directly inside a WPF Add_Click body still
+    # captures nothing from the enclosing scope, exactly like the WinForms
+    # bug documented in CLAUDE.md under "The .GetNewClosure()-inside-a-
+    # delegate bug applies here too". Every control the continuations touch
+    # rides along as an explicit property on $tab1Ctx/$tab2Ctx instead.
+    #
+    # Along the way this also fixes three pre-existing bugs found while
+    # porting (none introduced by this rewrite, all present in the
+    # WinForms version being replaced):
+    #   - Item 2's Apply call site passed a nonexistent -TargetMode
+    #     parameter to Start-DOModeJob (whose real parameter is -ModeName,
+    #     an Internet/CdnOnly string) and never passed -ProgressBar/
+    #     -StatusLabel at all -- ticking item 2 and clicking Apply would
+    #     have thrown a parameter-binding error. Fixed to call it correctly.
+    #   - Item 3's Apply handler called `Set-SystemLocale`, which is not a
+    #     real cmdlet (only `Set-WinSystemLocale` exists, already wrapped
+    #     by the existing `Set-SystemLocaleName` helper this dialog's own
+    #     Get-side already uses) -- same class of typo'd-cmdlet bug as the
+    #     Set-InputHotkey/Set-TimeZoneById/Add-UiLanguage ones already
+    #     fixed elsewhere in this file. Fixed to call Set-SystemLocaleName.
+    #   - Item 1's Apply handler validated the new computer name with its
+    #     own inline regex instead of calling the already-defined
+    #     Test-ValidComputerName -- missing that function's all-digit and
+    #     leading/trailing-hyphen rejections, so a name it accepted could
+    #     still be rejected by Windows itself a step later. Fixed to call
+    #     Test-ValidComputerName.
     $elevated = Test-IsElevated
 
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Windows Config — v$($script:APP_VERSION)"
-    $screen2 = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    $formW2  = [Math]::Min(700, $screen2.Width  - 40)
-    $formH2  = [Math]::Min(820, $screen2.Height - 40)
-    $form.Size        = New-Object System.Drawing.Size($formW2, $formH2)
-    $form.MinimumSize = New-Object System.Drawing.Size(620, 540)
-    $form.StartPosition    = 'CenterParent'
-    $form.FormBorderStyle  = 'Sizable'
-    $form.MaximizeBox = $false; $form.MinimizeBox = $true
-    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    # --- Gather current values up front (same as the WinForms version) ---
+    $sysLoc     = Get-SystemLocaleName
+    $dispLang   = Get-DisplayLanguageTag
+    $listLangs  = Get-LanguageListTags
+    $hasTh      = ($listLangs -contains 'th-TH')
+    $curDO      = Get-DOMode
+    $doLabel    = if ($script:DOModeLabels.Contains($curDO)) { $script:DOModeLabels[$curDO] } else { "Unknown ($curDO)" }
+    $curHk      = Get-InputHotkeyCode
+    $curHkLabel = if ($script:HotkeyLabels.Contains($curHk)) { $script:HotkeyLabels[$curHk] } else { "Unknown ($curHk)" }
+    $curTzId    = Get-CurrentTimeZoneId
+    $tzAll      = Get-AllTimeZones
+    $curTzObj   = $tzAll | Where-Object { $_.Id -eq $curTzId } | Select-Object -First 1
+    $curTzLabel = if ($curTzObj) { $curTzObj.Display } else { $curTzId }
+    $localUsers7 = Get-LocalAccountsList
+    $wingetOk   = Test-WingetAvailable
+    $curWu      = Get-WindowsUpdateStatus
 
-    # Status bar
-    $statusBar2 = New-Object System.Windows.Forms.StatusStrip
-    $statusBar2.BackColor = [System.Drawing.Color]::FromArgb(240, 241, 243)
-    $statusVersionLabel2 = New-Object System.Windows.Forms.ToolStripStatusLabel
-    $statusVersionLabel2.Text = "เวอร์ชัน $($script:APP_VERSION)"
-    $statusAdminLabel2 = New-Object System.Windows.Forms.ToolStripStatusLabel
-    $statusAdminLabel2.Spring = $true
-    $statusAdminLabel2.TextAlign = 'MiddleRight'
+    $xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Windows Config"
+        Width="820" Height="860" MinWidth="760" MinHeight="560"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="CanResize"
+        FontFamily="Segoe UI"
+        Background="#F5F7FA">
+  <Window.Resources>
+    <!--DESIGN_SYSTEM-->
+  </Window.Resources>
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <TabControl Grid.Row="0" FontFamily="Segoe UI" FontSize="13" Background="{StaticResource Brush.Background}" BorderThickness="0">
+      <TabItem Header="ต้องรีสตาร์ทเครื่อง">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Padding="16">
+            <StackPanel>
+
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                  <CheckBox x:Name="cb1" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
+                  <Grid Margin="26,12,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="70"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="ชื่อใหม่:" Style="{StaticResource FieldLabel}" VerticalAlignment="Top" Margin="0,8,0,0"/>
+                    <StackPanel Grid.Column="1">
+                      <TextBox x:Name="tbNewName" Style="{StaticResource Input.TextBox}" Width="280" HorizontalAlignment="Left"/>
+                      <TextBlock Text="A-Z 0-9 - ไม่เกิน 15 ตัว, ต้องรีสตาร์ท" Style="{StaticResource Text.Caption}" Margin="0,6,0,0"/>
+                    </StackPanel>
+                  </Grid>
+                </StackPanel>
+              </Border>
+
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                  <CheckBox x:Name="cb3" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
+                  <StackPanel Margin="26,12,0,0">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton x:Name="rbLocTH" GroupName="grpLocale" FontFamily="Segoe UI" FontSize="13" Content="Thai (th-TH)" Margin="0,0,24,0"/>
+                      <RadioButton x:Name="rbLocEN" GroupName="grpLocale" FontFamily="Segoe UI" FontSize="13" Content="English (en-US)"/>
+                    </StackPanel>
+                    <TextBlock Text="ต้องรีสตาร์ท" Style="{StaticResource Text.Caption}" Margin="0,8,0,0"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <Border Style="{StaticResource Card}">
+                <StackPanel>
+                  <CheckBox x:Name="cb4" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
+                  <StackPanel Margin="26,12,0,0">
+                    <RadioButton x:Name="rbDispAdd" GroupName="grpDispLang" FontFamily="Segoe UI" FontSize="13" Content="เพิ่ม Thai เข้ารายการ + ติดตั้ง language pack (ต้อง Admin)" Margin="0,0,0,8"/>
+                    <RadioButton x:Name="rbDispSetTh" GroupName="grpDispLang" FontFamily="Segoe UI" FontSize="13" Content="ตั้ง Thai เป็น Windows Display Language" Margin="0,0,0,8"/>
+                    <RadioButton x:Name="rbDispSetEn" GroupName="grpDispLang" FontFamily="Segoe UI" FontSize="13" Content="ตั้ง English เป็น Windows Display Language"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+            </StackPanel>
+          </ScrollViewer>
+          <Border Grid.Row="1" Background="#F5F6F8" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,1,0,0" Padding="16,10,16,12">
+            <StackPanel>
+              <TextBlock x:Name="t1Status" Style="{StaticResource Text.Status}" FontWeight="SemiBold" Foreground="{StaticResource Brush.Primary}" Margin="0,0,0,8"/>
+              <ProgressBar x:Name="t1Progress" Height="8" Minimum="0" Maximum="100" Margin="0,0,0,10"/>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Button x:Name="t1BtnElev" Grid.Column="0" Content="เปิดใหม่แบบ Administrator" Style="{StaticResource Btn.Secondary}" Width="210"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                  <Button x:Name="t1BtnCancel" Content="ยกเลิก" Style="{StaticResource Btn.Secondary}" Width="90" Margin="0,0,10,0"/>
+                  <Button x:Name="t1BtnApply" Content="Apply &amp; Restart" Style="{StaticResource Btn.Primary}" Width="160"/>
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </Border>
+        </Grid>
+      </TabItem>
+
+      <TabItem Header="ไม่ต้องรีสตาร์ทเครื่อง">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Padding="16">
+            <StackPanel>
+
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                  <CheckBox x:Name="cb2" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
+                  <StackPanel Margin="26,12,0,0" Orientation="Horizontal">
+                    <RadioButton x:Name="rbDOOff" GroupName="grpDO" FontFamily="Segoe UI" FontSize="13" Content="ปิด" Margin="0,0,24,0"/>
+                    <RadioButton x:Name="rbDOOn" GroupName="grpDO" FontFamily="Segoe UI" FontSize="13" Content="เปิด"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                  <CheckBox x:Name="cb5" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
+                  <WrapPanel Margin="26,12,0,0">
+                    <RadioButton x:Name="rbHk1" GroupName="grpHotkey" FontFamily="Segoe UI" FontSize="13" Content="Left Alt + Shift" Margin="0,0,24,8"/>
+                    <RadioButton x:Name="rbHk2" GroupName="grpHotkey" FontFamily="Segoe UI" FontSize="13" Content="Ctrl + Shift" Margin="0,0,24,8"/>
+                    <RadioButton x:Name="rbHk3" GroupName="grpHotkey" FontFamily="Segoe UI" FontSize="13" Content="Not Assigned" Margin="0,0,24,8"/>
+                    <RadioButton x:Name="rbHk4" GroupName="grpHotkey" FontFamily="Segoe UI" FontSize="13" Content="Grave Accent ( ` )" Margin="0,0,24,8"/>
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
+
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                  <CheckBox x:Name="cb6" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
+                  <StackPanel Margin="26,12,0,0">
+                    <ComboBox x:Name="cbTZ" Style="{StaticResource Input.ComboBox}" HorizontalAlignment="Stretch"/>
+                    <CheckBox x:Name="cbSyncNtp" Style="{StaticResource Input.CheckBox}" Content="ซิงค์วันที่/เวลาจากอินเทอร์เน็ตหลัง Apply (w32tm /resync)" Margin="0,10,0,0"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                  <CheckBox x:Name="cb7" Content="ตั้งรหัสผ่านบัญชี Windows" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
+                  <StackPanel Margin="26,12,0,0">
+                    <Grid Margin="0,0,0,4">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="70"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                      <TextBlock Grid.Column="0" Text="บัญชี:" Style="{StaticResource FieldLabel}"/>
+                      <ComboBox x:Name="cbUser7" Grid.Column="1" Style="{StaticResource Input.ComboBox}" HorizontalAlignment="Left" Width="280"/>
+                    </Grid>
+                    <TextBlock x:Name="lblNoUsers7" Text="(หาบัญชี local user ไม่พบ)" Style="{StaticResource Text.Caption}" Foreground="{StaticResource Brush.Danger}" Visibility="Collapsed" Margin="70,0,0,0"/>
+                    <Grid Margin="0,14,0,10">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="95"/>
+                        <ColumnDefinition Width="130"/>
+                        <ColumnDefinition Width="65"/>
+                        <ColumnDefinition Width="16"/>
+                        <ColumnDefinition Width="115"/>
+                        <ColumnDefinition Width="130"/>
+                        <ColumnDefinition Width="65"/>
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Grid.Column="0" Text="รหัสผ่านใหม่:" Style="{StaticResource FieldLabel}" VerticalAlignment="Center"/>
+                      <Grid Grid.Column="1">
+                        <PasswordBox x:Name="pwBox1" Style="{StaticResource Input.PasswordBox}"/>
+                        <TextBox x:Name="tbPw1Visible" Style="{StaticResource Input.TextBox}" Visibility="Collapsed"/>
+                      </Grid>
+                      <Button x:Name="btnShowPw1" Grid.Column="2" Content="แสดง" Style="{StaticResource Btn.Secondary}" Height="36" Margin="6,0,0,0"/>
+                      <TextBlock Grid.Column="4" Text="ยืนยันรหัสผ่าน:" Style="{StaticResource FieldLabel}" VerticalAlignment="Center"/>
+                      <Grid Grid.Column="5">
+                        <PasswordBox x:Name="pwBox2" Style="{StaticResource Input.PasswordBox}"/>
+                        <TextBox x:Name="tbPw2Visible" Style="{StaticResource Input.TextBox}" Visibility="Collapsed"/>
+                      </Grid>
+                      <Button x:Name="btnShowPw2" Grid.Column="6" Content="แสดง" Style="{StaticResource Btn.Secondary}" Height="36" Margin="6,0,0,0"/>
+                    </Grid>
+                    <CheckBox x:Name="cbForceChange7" Content="บังคับให้เปลี่ยนรหัสผ่านตอน login ครั้งถัดไป" Style="{StaticResource Input.CheckBox}"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                  <TextBlock Text="อัปเดตโปรแกรม (winget)" Style="{StaticResource Text.Label}" FontWeight="SemiBold"/>
+                  <CheckBox x:Name="cb8" Content="อัปเดตโปรแกรมทั้งหมด (winget) — รอจนเสร็จก่อนค่อย Apply ต่อ" Style="{StaticResource Input.CheckBox}" Margin="0,10,0,0"/>
+                  <TextBlock x:Name="lblStatus8" Text="สถานะ: ยังไม่เริ่ม" Style="{StaticResource Text.Caption}" Margin="0,10,0,6"/>
+                  <TextBox x:Name="tbOutput8" FontFamily="Consolas" FontSize="11" Height="160" IsReadOnly="True" TextWrapping="NoWrap"
+                           AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                           Background="#F8F9FA" BorderBrush="{StaticResource Brush.Border}" BorderThickness="1" Padding="8"/>
+                </StackPanel>
+              </Border>
+
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                  <CheckBox x:Name="cb9" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
+                  <StackPanel Margin="26,12,0,0">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton x:Name="rbWuOn" GroupName="grpWU" FontFamily="Segoe UI" FontSize="13" Content="เปิดใช้งาน Windows Update" Margin="0,0,24,0"/>
+                      <RadioButton x:Name="rbWuOff" GroupName="grpWU" FontFamily="Segoe UI" FontSize="13" Content="ปิดใช้งาน Windows Update"/>
+                    </StackPanel>
+                    <TextBlock Text="(ปิด = เครื่องจะไม่ตรวจ/ติดตั้งอัปเดตเองอีก จนกว่าจะเปิดกลับ)" Style="{StaticResource Text.Caption}" Margin="0,8,0,0"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <Border Style="{StaticResource Card}">
+                <StackPanel>
+                  <TextBlock x:Name="lbl10" Text="SmartCleanAI — ล้าง/ปรับแต่ง Windows ด้วยเครื่องมือภายนอก (Win11Debloat)" Style="{StaticResource Text.Label}" FontWeight="SemiBold"/>
+                  <TextBlock Text="ดาวน์โหลด+รันสคริปต์จากอินเทอร์เน็ต (raphi.re) — ต้องต่ออินเทอร์เน็ต ทำงานทันทีเมื่อกด ไม่ต้องกด Apply" Style="{StaticResource Text.Caption}" Margin="0,6,0,10"/>
+                  <Button x:Name="btnSmartClean" Content="เปิด SmartCleanAI" Style="{StaticResource Btn.Secondary}" Width="200" HorizontalAlignment="Left"/>
+                </StackPanel>
+              </Border>
+
+            </StackPanel>
+          </ScrollViewer>
+          <Border Grid.Row="1" Background="#F5F6F8" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,1,0,0" Padding="16,10,16,12">
+            <StackPanel>
+              <TextBlock x:Name="t2Status" Style="{StaticResource Text.Status}" FontWeight="SemiBold" Foreground="{StaticResource Brush.Primary}" Margin="0,0,0,8"/>
+              <ProgressBar x:Name="t2Progress" Height="8" Minimum="0" Maximum="100" Margin="0,0,0,10"/>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Button x:Name="t2BtnElev" Grid.Column="0" Content="เปิดใหม่แบบ Administrator" Style="{StaticResource Btn.Secondary}" Width="210"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                  <Button x:Name="t2BtnCancel" Content="ยกเลิก" Style="{StaticResource Btn.Secondary}" Width="90" Margin="0,0,10,0"/>
+                  <Button x:Name="t2BtnApply" Content="Apply" Style="{StaticResource Btn.Primary}" Width="160"/>
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </Border>
+        </Grid>
+      </TabItem>
+    </TabControl>
+
+    <Border Grid.Row="1" Background="{StaticResource Brush.Background}" Padding="16,6">
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <TextBlock x:Name="lblVersion" Grid.Column="0" Style="{StaticResource Text.Caption}"/>
+        <TextBlock x:Name="lblAdmin" Grid.Column="1" Style="{StaticResource Text.Caption}" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>
+'@
+
+    $window = New-DesignedWindow -WindowXaml $xaml
+    $window.Title = "Windows Config — v$($script:APP_VERSION)"
+
+    # Clamp initial size to the work area on small screens, same as Show-MainWindow.
+    $workArea = [System.Windows.SystemParameters]::WorkArea
+    $window.Width  = [Math]::Min(820, $workArea.Width  - 40)
+    $window.Height = [Math]::Min(860, $workArea.Height - 40)
+
+    $t1Status    = $window.FindName('t1Status')
+    $t1Progress  = $window.FindName('t1Progress')
+    $t1BtnElev   = $window.FindName('t1BtnElev')
+    $t1BtnApply  = $window.FindName('t1BtnApply')
+    $t1BtnCancel = $window.FindName('t1BtnCancel')
+    $t2Status    = $window.FindName('t2Status')
+    $t2Progress  = $window.FindName('t2Progress')
+    $t2BtnElev   = $window.FindName('t2BtnElev')
+    $t2BtnApply  = $window.FindName('t2BtnApply')
+    $t2BtnCancel = $window.FindName('t2BtnCancel')
+    $lblVersion  = $window.FindName('lblVersion')
+    $lblAdmin    = $window.FindName('lblAdmin')
+
+    $cb1        = $window.FindName('cb1')
+    $tbNewName  = $window.FindName('tbNewName')
+    $cb3        = $window.FindName('cb3')
+    $rbLocTH    = $window.FindName('rbLocTH')
+    $rbLocEN    = $window.FindName('rbLocEN')
+    $cb4        = $window.FindName('cb4')
+    $rbDispAdd   = $window.FindName('rbDispAdd')
+    $rbDispSetTh = $window.FindName('rbDispSetTh')
+    $rbDispSetEn = $window.FindName('rbDispSetEn')
+
+    $cb2     = $window.FindName('cb2')
+    $rbDOOff = $window.FindName('rbDOOff')
+    $rbDOOn  = $window.FindName('rbDOOn')
+    $cb5     = $window.FindName('cb5')
+    $rbHk1 = $window.FindName('rbHk1'); $rbHk2 = $window.FindName('rbHk2')
+    $rbHk3 = $window.FindName('rbHk3'); $rbHk4 = $window.FindName('rbHk4')
+    $cb6       = $window.FindName('cb6')
+    $cbTZ      = $window.FindName('cbTZ')
+    $cbSyncNtp = $window.FindName('cbSyncNtp')
+    $cb7            = $window.FindName('cb7')
+    $cbUser7        = $window.FindName('cbUser7')
+    $lblNoUsers7    = $window.FindName('lblNoUsers7')
+    $pwBox1         = $window.FindName('pwBox1')
+    $tbPw1Visible   = $window.FindName('tbPw1Visible')
+    $btnShowPw1     = $window.FindName('btnShowPw1')
+    $pwBox2         = $window.FindName('pwBox2')
+    $tbPw2Visible   = $window.FindName('tbPw2Visible')
+    $btnShowPw2     = $window.FindName('btnShowPw2')
+    $cbForceChange7 = $window.FindName('cbForceChange7')
+    $cb8        = $window.FindName('cb8')
+    $lblStatus8 = $window.FindName('lblStatus8')
+    $tbOutput8  = $window.FindName('tbOutput8')
+    $cb9     = $window.FindName('cb9')
+    $rbWuOn  = $window.FindName('rbWuOn')
+    $rbWuOff = $window.FindName('rbWuOff')
+    $lbl10         = $window.FindName('lbl10')
+    $btnSmartClean = $window.FindName('btnSmartClean')
+
+    # --- Overall status footer ---
+    $lblVersion.Text = "เวอร์ชัน $($script:APP_VERSION)"
     if ($elevated) {
-        $statusAdminLabel2.Text      = 'Administrator'
-        $statusAdminLabel2.ForeColor = [System.Drawing.Color]::FromArgb(0, 120, 0)
+        $lblAdmin.Text = 'Administrator'
+        $lblAdmin.Foreground = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromRgb(0, 120, 0))
     } else {
-        $statusAdminLabel2.Text      = 'ไม่ใช่ Administrator — บางข้อถูกล็อก'
-        $statusAdminLabel2.ForeColor = [System.Drawing.Color]::FromArgb(180, 0, 0)
+        $lblAdmin.Text = 'ไม่ใช่ Administrator — บางข้อถูกล็อก'
+        $lblAdmin.Foreground = [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromRgb(180, 0, 0))
     }
-    [void]$statusBar2.Items.Add($statusVersionLabel2)
-    [void]$statusBar2.Items.Add($statusAdminLabel2)
-    $form.Controls.Add($statusBar2)
+    $t1BtnElev.IsEnabled = (-not $elevated)
+    $t2BtnElev.IsEnabled = (-not $elevated)
+    $t1BtnElev.Add_Click({ Restart-Elevated })
+    $t2BtnElev.Add_Click({ Restart-Elevated })
 
-    # Shared Apply state object — same pattern as before
-    $batchState = [pscustomobject]@{ Running = $false; WingetJob = $null; LangJob = $null; DOJob = $null }
+    # --- Item 1: Rename Computer ---
+    $cb1.Content = "Rename Computer — ปัจจุบัน: $env:COMPUTERNAME"
+    if (-not $elevated) { $cb1.IsEnabled = $false; $cb1.Content = "$($cb1.Content)  [ต้อง Admin]" }
+    $cb1.Add_Checked({ $tbNewName.IsEnabled = $true })
+    $cb1.Add_Unchecked({ $tbNewName.IsEnabled = $false })
 
-    # ── TabControl (fills the form) ──────────────────────────────────────────
-    $tabCtrl = New-Object System.Windows.Forms.TabControl
-    $tabCtrl.Dock = 'Fill'
-    $tabCtrl.Font = New-Object System.Drawing.Font('Segoe UI', 9)
-    $form.Controls.Add($tabCtrl)
-    $tabCtrl.BringToFront()
+    # --- Item 3: System Locale ---
+    $cb3.Content = "System Locale (non-Unicode) — ปัจจุบัน: $sysLoc"
+    if (-not $elevated) { $cb3.IsEnabled = $false; $cb3.Content = "$($cb3.Content)  [ต้อง Admin]" }
+    if ($sysLoc -like 'th*') { $rbLocTH.IsChecked = $true } else { $rbLocEN.IsChecked = $true }
+    $cb3.Add_Checked({ $rbLocTH.IsEnabled = $true; $rbLocEN.IsEnabled = $true })
+    $cb3.Add_Unchecked({ $rbLocTH.IsEnabled = $false; $rbLocEN.IsEnabled = $false })
 
-    $tabRestart   = New-Object System.Windows.Forms.TabPage
-    $tabRestart.Text    = 'ต้องการ Restart'
-    $tabRestart.Padding = New-Object System.Windows.Forms.Padding(8)
-    $tabNoRestart = New-Object System.Windows.Forms.TabPage
-    $tabNoRestart.Text    = 'ไม่ต้อง Restart'
-    $tabNoRestart.Padding = New-Object System.Windows.Forms.Padding(8)
-    $tabCtrl.TabPages.AddRange(@($tabRestart, $tabNoRestart))
-
-    # Helper: create Dock=Bottom panel with Apply + Elev + progress for a tab
-    function New-TabBottomPanel {
-        param([System.Windows.Forms.TabPage]$Tab, [string]$ApplyText)
-        $bp = New-Object System.Windows.Forms.Panel
-        $bp.Dock   = 'Bottom'
-        $bp.Height = 90
-        $bp.BackColor = [System.Drawing.Color]::FromArgb(245, 246, 248)
-        [void]$Tab.Controls.Add($bp)
-
-        $lbl = New-Object System.Windows.Forms.Label
-        $lbl.Location  = New-Object System.Drawing.Point(8, 6)
-        $lbl.Size      = New-Object System.Drawing.Size(620, 18)
-        $lbl.ForeColor = [System.Drawing.Color]::FromArgb(0, 90, 160)
-        $lbl.Font      = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-        [void]$bp.Controls.Add($lbl)
-
-        $pb = New-Object System.Windows.Forms.ProgressBar
-        $pb.Location = New-Object System.Drawing.Point(8, 28)
-        $pb.Size     = New-Object System.Drawing.Size(630, 18)
-        $pb.Minimum  = 0; $pb.Maximum = 100; $pb.Value = 0
-        [void]$bp.Controls.Add($pb)
-
-        $btnElev2 = New-Object System.Windows.Forms.Button
-        $btnElev2.Text     = 'เปิดใหม่แบบ Administrator'
-        $btnElev2.Location = New-Object System.Drawing.Point(8, 54)
-        $btnElev2.Size     = New-Object System.Drawing.Size(200, 30)
-        $btnElev2.Enabled  = (-not $elevated)
-        $btnElev2.Add_Click({ Restart-Elevated })
-        [void]$bp.Controls.Add($btnElev2)
-
-        $btnApply = New-Object System.Windows.Forms.Button
-        $btnApply.Text      = $ApplyText
-        $btnApply.Location  = New-Object System.Drawing.Point(430, 54)
-        $btnApply.Size      = New-Object System.Drawing.Size(115, 30)
-        $btnApply.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
-        $btnApply.ForeColor = [System.Drawing.Color]::White
-        $btnApply.FlatStyle = 'Flat'
-        $btnApply.Font      = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-        [void]$bp.Controls.Add($btnApply)
-
-        $btnCancelT = New-Object System.Windows.Forms.Button
-        $btnCancelT.Text     = 'ยกเลิก'
-        $btnCancelT.Location = New-Object System.Drawing.Point(552, 54)
-        $btnCancelT.Size     = New-Object System.Drawing.Size(90, 30)
-        [void]$bp.Controls.Add($btnCancelT)
-
-        return [pscustomobject]@{
-            Panel       = $bp
-            StatusLbl   = $lbl
-            ProgressBar = $pb
-            BtnApply    = $btnApply
-            BtnCancel   = $btnCancelT
-        }
-    }
-
-    # ─────────────────────────────────────────────────────────────────────────
-    # TAB 1: ต้องการ Restart  (items 1, 3, 4)
-    # ─────────────────────────────────────────────────────────────────────────
-    $t1 = New-TabBottomPanel -Tab $tabRestart -ApplyText 'Apply & Restart'
-
-    $t1Scroll = New-Object System.Windows.Forms.Panel
-    $t1Scroll.Dock       = 'Fill'
-    $t1Scroll.AutoScroll = $true
-    $tabRestart.Controls.Add($t1Scroll)
-    $t1Scroll.BringToFront()
-
-    $bw = 630; $y = 8
-
-    # ----- 1. Rename Computer -----
-    $gb1 = New-Object System.Windows.Forms.GroupBox
-    $gb1.Location = New-Object System.Drawing.Point(8, $y); $gb1.Size = New-Object System.Drawing.Size($bw, 78)
-    $gb1.Text = ''
-    $t1Scroll.Controls.Add($gb1)
-    $cb1 = New-Object System.Windows.Forms.CheckBox
-    $cb1.Text = "Rename Computer — ปัจจุบัน: $env:COMPUTERNAME"
-    $cb1.Location = New-Object System.Drawing.Point(10, 0); $cb1.Size = New-Object System.Drawing.Size(610, 22)
-    $cb1.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    if (-not $elevated) { $cb1.Enabled = $false; $cb1.Text += '  [ต้อง Admin]' }
-    $gb1.Controls.Add($cb1)
-    $lblNN = New-Object System.Windows.Forms.Label
-    $lblNN.Text = 'ชื่อใหม่:'; $lblNN.Location = New-Object System.Drawing.Point(30, 41); $lblNN.Size = New-Object System.Drawing.Size(60, 18)
-    $gb1.Controls.Add($lblNN)
-    $tbNewName = New-Object System.Windows.Forms.TextBox
-    $tbNewName.Location = New-Object System.Drawing.Point(95, 38); $tbNewName.Size = New-Object System.Drawing.Size(290, 22); $tbNewName.Enabled = $false
-    $gb1.Controls.Add($tbNewName)
-    $lblNNHint = New-Object System.Windows.Forms.Label
-    $lblNNHint.Text = '(A-Z 0-9 - ไม่เกิน 15 ตัว, ต้องรีสตาร์ท)'
-    $lblNNHint.Location = New-Object System.Drawing.Point(395, 41); $lblNNHint.Size = New-Object System.Drawing.Size(230, 18)
-    $lblNNHint.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
-    $gb1.Controls.Add($lblNNHint)
-    $cb1.Add_CheckedChanged({ $tbNewName.Enabled = $cb1.Checked })
-    $y += 78 + 8
-
-    # ----- 3. System Locale -----
-    $sysLoc = Get-SystemLocaleName
-    $gb3 = New-Object System.Windows.Forms.GroupBox
-    $gb3.Location = New-Object System.Drawing.Point(8, $y); $gb3.Size = New-Object System.Drawing.Size($bw, 78)
-    $gb3.Text = ''
-    $t1Scroll.Controls.Add($gb3)
-    $cb3 = New-Object System.Windows.Forms.CheckBox
-    $cb3.Text = "System Locale (non-Unicode) — ปัจจุบัน: $sysLoc"
-    $cb3.Location = New-Object System.Drawing.Point(10, 0); $cb3.Size = New-Object System.Drawing.Size(610, 22)
-    $cb3.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    if (-not $elevated) { $cb3.Enabled = $false; $cb3.Text += '  [ต้อง Admin]' }
-    $gb3.Controls.Add($cb3)
-    $rbLocTH = New-Object System.Windows.Forms.RadioButton
-    $rbLocTH.Text = 'Thai (th-TH)'; $rbLocTH.Location = New-Object System.Drawing.Point(30, 41); $rbLocTH.Size = New-Object System.Drawing.Size(140, 22); $rbLocTH.Enabled = $false
-    $rbLocEN = New-Object System.Windows.Forms.RadioButton
-    $rbLocEN.Text = 'English (en-US)'; $rbLocEN.Location = New-Object System.Drawing.Point(180, 41); $rbLocEN.Size = New-Object System.Drawing.Size(140, 22); $rbLocEN.Enabled = $false
-    $gb3.Controls.AddRange(@($rbLocTH, $rbLocEN))
-    if ($sysLoc -like 'th*') { $rbLocTH.Checked = $true } else { $rbLocEN.Checked = $true }
-    $lblLocHint = New-Object System.Windows.Forms.Label
-    $lblLocHint.Text = '(ต้องรีสตาร์ท)'; $lblLocHint.Location = New-Object System.Drawing.Point(400, 44); $lblLocHint.Size = New-Object System.Drawing.Size(200, 18)
-    $lblLocHint.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
-    $gb3.Controls.Add($lblLocHint)
-    $cb3.Add_CheckedChanged({ $en = $cb3.Checked; $rbLocTH.Enabled = $en; $rbLocEN.Enabled = $en })
-    $y += 78 + 8
-
-    # ----- 4. Display Language -----
-    $dispLang = Get-DisplayLanguageTag
-    $listLangs = Get-LanguageListTags
-    $hasTh = ($listLangs -contains 'th-TH')
-    $gb4 = New-Object System.Windows.Forms.GroupBox
-    $gb4.Location = New-Object System.Drawing.Point(8, $y); $gb4.Size = New-Object System.Drawing.Size($bw, 122)
-    $gb4.Text = ''
-    $t1Scroll.Controls.Add($gb4)
-    $cb4 = New-Object System.Windows.Forms.CheckBox
-    $cb4.Text = "Display Language — ปัจจุบัน: $dispLang   |   ในรายการ: $($listLangs -join ', ')"
-    $cb4.Location = New-Object System.Drawing.Point(10, 0); $cb4.Size = New-Object System.Drawing.Size(610, 22)
-    $cb4.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    $gb4.Controls.Add($cb4)
-    $rbDispAdd = New-Object System.Windows.Forms.RadioButton
-    $rbDispAdd.Text = 'เพิ่ม Thai เข้ารายการ + ติดตั้ง language pack (ต้อง Admin)'
-    $rbDispAdd.Location = New-Object System.Drawing.Point(30, 30); $rbDispAdd.Size = New-Object System.Drawing.Size(590, 22); $rbDispAdd.Enabled = $false
-    $rbDispSetTh = New-Object System.Windows.Forms.RadioButton
-    $rbDispSetTh.Text = 'ตั้ง Thai เป็น Windows Display Language'
-    $rbDispSetTh.Location = New-Object System.Drawing.Point(30, 56); $rbDispSetTh.Size = New-Object System.Drawing.Size(590, 22); $rbDispSetTh.Enabled = $false
-    $rbDispSetEn = New-Object System.Windows.Forms.RadioButton
-    $rbDispSetEn.Text = 'ตั้ง English เป็น Windows Display Language'
-    $rbDispSetEn.Location = New-Object System.Drawing.Point(30, 82); $rbDispSetEn.Size = New-Object System.Drawing.Size(590, 22); $rbDispSetEn.Enabled = $false
-    $gb4.Controls.AddRange(@($rbDispAdd, $rbDispSetTh, $rbDispSetEn))
-    if (-not $hasTh) { $rbDispAdd.Checked = $true } else { $rbDispSetTh.Checked = $true }
-    $cb4.Add_CheckedChanged({
-        $en = $cb4.Checked
-        $rbDispAdd.Enabled   = ($en -and $elevated)
-        $rbDispSetTh.Enabled = $en
-        $rbDispSetEn.Enabled = $en
+    # --- Item 4: Display Language ---
+    $cb4.Content = "Display Language — ปัจจุบัน: $dispLang   |   ในรายการ: $($listLangs -join ', ')"
+    if (-not $hasTh) { $rbDispAdd.IsChecked = $true } else { $rbDispSetTh.IsChecked = $true }
+    $cb4.Add_Checked({
+        $rbDispAdd.IsEnabled   = $elevated
+        $rbDispSetTh.IsEnabled = $true
+        $rbDispSetEn.IsEnabled = $true
+    })
+    $cb4.Add_Unchecked({
+        $rbDispAdd.IsEnabled   = $false
+        $rbDispSetTh.IsEnabled = $false
+        $rbDispSetEn.IsEnabled = $false
     })
 
-    # ─────────────────────────────────────────────────────────────────────────
-    # TAB 2: ไม่ต้อง Restart  (items 2, 5, 6, 7, 8, 9, 10)
-    # ─────────────────────────────────────────────────────────────────────────
-    $t2 = New-TabBottomPanel -Tab $tabNoRestart -ApplyText 'Apply'
+    # --- Item 2: Delivery Optimization ---
+    $cb2.Content = "Delivery Optimization — สถานะปัจจุบัน: $doLabel"
+    if (-not $elevated) { $cb2.IsEnabled = $false; $cb2.Content = "$($cb2.Content)  [ต้อง Admin]" }
+    if ($curDO -eq 0) { $rbDOOff.IsChecked = $true } else { $rbDOOn.IsChecked = $true }
+    $cb2.Add_Checked({ $rbDOOff.IsEnabled = $true; $rbDOOn.IsEnabled = $true })
+    $cb2.Add_Unchecked({ $rbDOOff.IsEnabled = $false; $rbDOOn.IsEnabled = $false })
 
-    $t2Scroll = New-Object System.Windows.Forms.Panel
-    $t2Scroll.Dock       = 'Fill'
-    $t2Scroll.AutoScroll = $true
-    $tabNoRestart.Controls.Add($t2Scroll)
-    $t2Scroll.BringToFront()
+    # --- Item 5: Input Hotkey ---
+    $cb5.Content = "Switch Input Language Hotkey — ปัจจุบัน: $curHkLabel"
+    switch ($curHk) {
+        '1' { $rbHk1.IsChecked = $true }
+        '2' { $rbHk2.IsChecked = $true }
+        '3' { $rbHk3.IsChecked = $true }
+        '4' { $rbHk4.IsChecked = $true }
+        default { $rbHk3.IsChecked = $true }
+    }
+    $cb5.Add_Checked({ $rbHk1.IsEnabled=$true; $rbHk2.IsEnabled=$true; $rbHk3.IsEnabled=$true; $rbHk4.IsEnabled=$true })
+    $cb5.Add_Unchecked({ $rbHk1.IsEnabled=$false; $rbHk2.IsEnabled=$false; $rbHk3.IsEnabled=$false; $rbHk4.IsEnabled=$false })
 
-    $y2 = 8
-
-    # ----- 2. Delivery Optimization -----
-    $curDO = Get-DOMode
-    $doLabel = if ($script:DOModeLabels.Contains($curDO)) { $script:DOModeLabels[$curDO] } else { "Unknown ($curDO)" }
-    $gb2 = New-Object System.Windows.Forms.GroupBox
-    $gb2.Location = New-Object System.Drawing.Point(8, $y2); $gb2.Size = New-Object System.Drawing.Size($bw, 78)
-    $gb2.Text = ''
-    $t2Scroll.Controls.Add($gb2)
-    $cb2 = New-Object System.Windows.Forms.CheckBox
-    $cb2.Text = "Delivery Optimization — สถานะปัจจุบัน: $doLabel"
-    $cb2.Location = New-Object System.Drawing.Point(10, 0); $cb2.Size = New-Object System.Drawing.Size(610, 22)
-    $cb2.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    if (-not $elevated) { $cb2.Enabled = $false; $cb2.Text += '  [ต้อง Admin]' }
-    $gb2.Controls.Add($cb2)
-    $rbDOOff = New-Object System.Windows.Forms.RadioButton
-    $rbDOOff.Text = 'ปิด'; $rbDOOff.Location = New-Object System.Drawing.Point(30, 41); $rbDOOff.Size = New-Object System.Drawing.Size(100, 22); $rbDOOff.Enabled = $false
-    $rbDOOn = New-Object System.Windows.Forms.RadioButton
-    $rbDOOn.Text = 'เปิด'; $rbDOOn.Location = New-Object System.Drawing.Point(140, 41); $rbDOOn.Size = New-Object System.Drawing.Size(100, 22); $rbDOOn.Enabled = $false
-    $gb2.Controls.AddRange(@($rbDOOff, $rbDOOn))
-    if ($curDO -eq 0) { $rbDOOff.Checked = $true } else { $rbDOOn.Checked = $true }
-    $cb2.Add_CheckedChanged({ $en = $cb2.Checked; $rbDOOff.Enabled = $en; $rbDOOn.Enabled = $en })
-    $y2 += 78 + 8
-
-    # ----- 5. Input Hotkey -----
-    $curHk = Get-InputHotkeyCode
-    $curHkLabel = if ($script:HotkeyLabels.Contains($curHk)) { $script:HotkeyLabels[$curHk] } else { "Unknown ($curHk)" }
-    $gb5 = New-Object System.Windows.Forms.GroupBox
-    $gb5.Location = New-Object System.Drawing.Point(8, $y2); $gb5.Size = New-Object System.Drawing.Size($bw, 78)
-    $gb5.Text = ''
-    $t2Scroll.Controls.Add($gb5)
-    $cb5 = New-Object System.Windows.Forms.CheckBox
-    $cb5.Text = "Switch Input Language Hotkey — ปัจจุบัน: $curHkLabel"
-    $cb5.Location = New-Object System.Drawing.Point(10, 0); $cb5.Size = New-Object System.Drawing.Size(610, 22)
-    $cb5.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    $gb5.Controls.Add($cb5)
-    $rbHk3 = New-Object System.Windows.Forms.RadioButton
-    $rbHk3.Text = 'Not Assigned'; $rbHk3.Location = New-Object System.Drawing.Point(30, 41); $rbHk3.Size = New-Object System.Drawing.Size(120, 22); $rbHk3.Enabled = $false
-    $rbHk2 = New-Object System.Windows.Forms.RadioButton
-    $rbHk2.Text = 'Ctrl + Shift'; $rbHk2.Location = New-Object System.Drawing.Point(155, 41); $rbHk2.Size = New-Object System.Drawing.Size(110, 22); $rbHk2.Enabled = $false
-    $rbHk1 = New-Object System.Windows.Forms.RadioButton
-    $rbHk1.Text = 'L Alt + Shift'; $rbHk1.Location = New-Object System.Drawing.Point(270, 41); $rbHk1.Size = New-Object System.Drawing.Size(120, 22); $rbHk1.Enabled = $false
-    $rbHk4 = New-Object System.Windows.Forms.RadioButton
-    $rbHk4.Text = 'Grave Accent (` )'; $rbHk4.Location = New-Object System.Drawing.Point(395, 41); $rbHk4.Size = New-Object System.Drawing.Size(170, 22); $rbHk4.Enabled = $false
-    $gb5.Controls.AddRange(@($rbHk1, $rbHk2, $rbHk3, $rbHk4))
-    switch ($curHk) { '1' { $rbHk1.Checked=$true } '2' { $rbHk2.Checked=$true } '3' { $rbHk3.Checked=$true } '4' { $rbHk4.Checked=$true } default { $rbHk3.Checked=$true } }
-    $cb5.Add_CheckedChanged({ $en = $cb5.Checked; $rbHk1.Enabled=$en; $rbHk2.Enabled=$en; $rbHk3.Enabled=$en; $rbHk4.Enabled=$en })
-    $y2 += 78 + 8
-
-    # ----- 6. Time Zone -----
-    $curTzId  = Get-CurrentTimeZoneId
-    $tzAll    = Get-AllTimeZones
-    $curTzObj = $tzAll | Where-Object { $_.Id -eq $curTzId } | Select-Object -First 1
-    $curTzLabel = if ($curTzObj) { $curTzObj.Display } else { $curTzId }
-    $gb6 = New-Object System.Windows.Forms.GroupBox
-    $gb6.Location = New-Object System.Drawing.Point(8, $y2); $gb6.Size = New-Object System.Drawing.Size($bw, 105)
-    $gb6.Text = ''
-    $t2Scroll.Controls.Add($gb6)
-    $cb6 = New-Object System.Windows.Forms.CheckBox
-    $cb6.Text = "Time Zone — ปัจจุบัน: $curTzLabel"
-    $cb6.Location = New-Object System.Drawing.Point(10, 0); $cb6.Size = New-Object System.Drawing.Size(610, 22)
-    $cb6.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    if (-not $elevated) { $cb6.Enabled = $false; $cb6.Text += '  [ต้อง Admin]' }
-    $gb6.Controls.Add($cb6)
-    $cbTZ = New-Object System.Windows.Forms.ComboBox
-    $cbTZ.DropDownStyle = 'DropDownList'
-    $cbTZ.Location = New-Object System.Drawing.Point(30, 32); $cbTZ.Size = New-Object System.Drawing.Size(560, 22); $cbTZ.Enabled = $false
+    # --- Item 6: Time Zone ---
+    $cb6.Content = "Time Zone — ปัจจุบัน: $curTzLabel"
+    if (-not $elevated) { $cb6.IsEnabled = $false; $cb6.Content = "$($cb6.Content)  [ต้อง Admin]" }
     $script:_TZDisplayToId = @{}
     foreach ($tz in $tzAll) { [void]$cbTZ.Items.Add([string]$tz.Display); $script:_TZDisplayToId[$tz.Display] = $tz.Id }
     if ($curTzObj) { $cbTZ.SelectedItem = $curTzObj.Display } elseif ($cbTZ.Items.Count -gt 0) { $cbTZ.SelectedIndex = 0 }
-    $gb6.Controls.Add($cbTZ)
-    $cbSyncNtp = New-Object System.Windows.Forms.CheckBox
-    $cbSyncNtp.Text = 'ซิงค์วันที่/เวลาจากอินเทอร์เน็ตหลัง Apply (w32tm /resync)'
-    $cbSyncNtp.Location = New-Object System.Drawing.Point(30, 62); $cbSyncNtp.Size = New-Object System.Drawing.Size(560, 22); $cbSyncNtp.Enabled = $false; $cbSyncNtp.Checked = $true
-    $gb6.Controls.Add($cbSyncNtp)
-    $cb6.Add_CheckedChanged({ $en = $cb6.Checked; $cbTZ.Enabled = $en; $cbSyncNtp.Enabled = $en })
-    $y2 += 105 + 8
+    $cbSyncNtp.IsChecked = $true
+    $cb6.Add_Checked({ $cbTZ.IsEnabled = $true; $cbSyncNtp.IsEnabled = $true })
+    $cb6.Add_Unchecked({ $cbTZ.IsEnabled = $false; $cbSyncNtp.IsEnabled = $false })
 
-    # ----- 7. Local Account Password -----
-    $localUsers7 = Get-LocalAccountsList
-    $gb7 = New-Object System.Windows.Forms.GroupBox
-    $gb7.Location = New-Object System.Drawing.Point(8, $y2); $gb7.Size = New-Object System.Drawing.Size($bw, 130)
-    $gb7.Text = ''
-    $t2Scroll.Controls.Add($gb7)
-    $cb7 = New-Object System.Windows.Forms.CheckBox
-    $cb7.Text = 'ตั้งรหัสผ่านบัญชี Windows'
-    $cb7.Location = New-Object System.Drawing.Point(10, 0); $cb7.Size = New-Object System.Drawing.Size(610, 22)
-    $cb7.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    if (-not $elevated) { $cb7.Enabled = $false; $cb7.Text += '  [ต้อง Admin]' }
-    $gb7.Controls.Add($cb7)
-    $lblUser7 = New-Object System.Windows.Forms.Label
-    $lblUser7.Text = 'บัญชี:'; $lblUser7.Location = New-Object System.Drawing.Point(30, 33); $lblUser7.Size = New-Object System.Drawing.Size(60, 22)
-    $gb7.Controls.Add($lblUser7)
-    $cbUser7 = New-Object System.Windows.Forms.ComboBox
-    $cbUser7.DropDownStyle = 'DropDownList'
-    $cbUser7.Location = New-Object System.Drawing.Point(90, 30); $cbUser7.Size = New-Object System.Drawing.Size(280, 22); $cbUser7.Enabled = $false
+    # --- Item 7: Local Account Password ---
+    if (-not $elevated) { $cb7.IsEnabled = $false; $cb7.Content = "$($cb7.Content)  [ต้อง Admin]" }
     $curUserIdx7 = -1
     for ($i = 0; $i -lt $localUsers7.Count; $i++) {
         [void]$cbUser7.Items.Add($(if ($localUsers7[$i].Enabled) { $localUsers7[$i].Name } else { "$($localUsers7[$i].Name) (ปิดใช้งาน)" }))
         if ($localUsers7[$i].Name -eq $env:USERNAME) { $curUserIdx7 = $i }
     }
     if ($curUserIdx7 -ge 0) { $cbUser7.SelectedIndex = $curUserIdx7 } elseif ($cbUser7.Items.Count -gt 0) { $cbUser7.SelectedIndex = 0 }
-    $gb7.Controls.Add($cbUser7)
-    if ($localUsers7.Count -eq 0) {
-        $lblNoUsers7 = New-Object System.Windows.Forms.Label
-        $lblNoUsers7.Text = '(หาบัญชี local user ไม่พบ)'
-        $lblNoUsers7.Location = New-Object System.Drawing.Point(380, 33); $lblNoUsers7.Size = New-Object System.Drawing.Size(240, 22)
-        $lblNoUsers7.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
-        $gb7.Controls.Add($lblNoUsers7)
-    }
-    $lblPw1 = New-Object System.Windows.Forms.Label
-    $lblPw1.Text = 'รหัสผ่านใหม่:'; $lblPw1.Location = New-Object System.Drawing.Point(30, 63); $lblPw1.Size = New-Object System.Drawing.Size(85, 22)
-    $gb7.Controls.Add($lblPw1)
-    $tbPw1 = New-Object System.Windows.Forms.TextBox
-    $tbPw1.Location = New-Object System.Drawing.Point(115, 60); $tbPw1.Size = New-Object System.Drawing.Size(130, 22); $tbPw1.Enabled = $false; $tbPw1.UseSystemPasswordChar = $true
-    $gb7.Controls.Add($tbPw1)
-    $btnShowPw1 = New-Object System.Windows.Forms.Button
-    $btnShowPw1.Text = 'แสดง'; $btnShowPw1.Location = New-Object System.Drawing.Point(250, 60); $btnShowPw1.Size = New-Object System.Drawing.Size(55, 22); $btnShowPw1.Enabled = $false
-    $btnShowPw1.Add_Click({ $tbPw1.UseSystemPasswordChar = -not $tbPw1.UseSystemPasswordChar; $btnShowPw1.Text = if ($tbPw1.UseSystemPasswordChar) { 'แสดง' } else { 'ซ่อน' } })
-    $gb7.Controls.Add($btnShowPw1)
-    $lblPw2 = New-Object System.Windows.Forms.Label
-    $lblPw2.Text = 'ยืนยันรหัสผ่าน:'; $lblPw2.Location = New-Object System.Drawing.Point(315, 63); $lblPw2.Size = New-Object System.Drawing.Size(95, 22)
-    $gb7.Controls.Add($lblPw2)
-    $tbPw2 = New-Object System.Windows.Forms.TextBox
-    $tbPw2.Location = New-Object System.Drawing.Point(410, 60); $tbPw2.Size = New-Object System.Drawing.Size(130, 22); $tbPw2.Enabled = $false; $tbPw2.UseSystemPasswordChar = $true
-    $gb7.Controls.Add($tbPw2)
-    $btnShowPw2 = New-Object System.Windows.Forms.Button
-    $btnShowPw2.Text = 'แสดง'; $btnShowPw2.Location = New-Object System.Drawing.Point(545, 60); $btnShowPw2.Size = New-Object System.Drawing.Size(55, 22); $btnShowPw2.Enabled = $false
-    $btnShowPw2.Add_Click({ $tbPw2.UseSystemPasswordChar = -not $tbPw2.UseSystemPasswordChar; $btnShowPw2.Text = if ($tbPw2.UseSystemPasswordChar) { 'แสดง' } else { 'ซ่อน' } })
-    $gb7.Controls.Add($btnShowPw2)
-    $cbForceChange7 = New-Object System.Windows.Forms.CheckBox
-    $cbForceChange7.Text = 'บังคับให้เปลี่ยนรหัสผ่านตอน login ครั้งถัดไป'
-    $cbForceChange7.Location = New-Object System.Drawing.Point(30, 93); $cbForceChange7.Size = New-Object System.Drawing.Size(420, 22); $cbForceChange7.Enabled = $false
-    $gb7.Controls.Add($cbForceChange7)
-    $cb7.Add_CheckedChanged({
-        $en = $cb7.Checked
-        $cbUser7.Enabled=$en; $tbPw1.Enabled=$en; $tbPw2.Enabled=$en; $cbForceChange7.Enabled=$en
-        $btnShowPw1.Enabled=$en; $btnShowPw2.Enabled=$en
+    if ($localUsers7.Count -eq 0) { $lblNoUsers7.Visibility = 'Visible' }
+    $cb7.Add_Checked({
+        $cbUser7.IsEnabled=$true; $cbForceChange7.IsEnabled=$true
+        $pwBox1.IsEnabled=$true; $tbPw1Visible.IsEnabled=$true; $btnShowPw1.IsEnabled=$true
+        $pwBox2.IsEnabled=$true; $tbPw2Visible.IsEnabled=$true; $btnShowPw2.IsEnabled=$true
     })
-    $y2 += 130 + 8
+    $cb7.Add_Unchecked({
+        $cbUser7.IsEnabled=$false; $cbForceChange7.IsEnabled=$false
+        $pwBox1.IsEnabled=$false; $tbPw1Visible.IsEnabled=$false; $btnShowPw1.IsEnabled=$false
+        $pwBox2.IsEnabled=$false; $tbPw2Visible.IsEnabled=$false; $btnShowPw2.IsEnabled=$false
+    })
+    # Show/hide toggles: keep whichever control becomes hidden in sync with
+    # whichever becomes visible, so the "current" password text is always
+    # readable from whichever one is on screen (see Get-PasswordFieldText).
+    $btnShowPw1.Add_Click({
+        if ($pwBox1.Visibility -eq [System.Windows.Visibility]::Visible) {
+            $tbPw1Visible.Text = $pwBox1.Password
+            $pwBox1.Visibility = 'Collapsed'; $tbPw1Visible.Visibility = 'Visible'
+            $btnShowPw1.Content = 'ซ่อน'
+        } else {
+            $pwBox1.Password = $tbPw1Visible.Text
+            $tbPw1Visible.Visibility = 'Collapsed'; $pwBox1.Visibility = 'Visible'
+            $btnShowPw1.Content = 'แสดง'
+        }
+    })
+    $btnShowPw2.Add_Click({
+        if ($pwBox2.Visibility -eq [System.Windows.Visibility]::Visible) {
+            $tbPw2Visible.Text = $pwBox2.Password
+            $pwBox2.Visibility = 'Collapsed'; $tbPw2Visible.Visibility = 'Visible'
+            $btnShowPw2.Content = 'ซ่อน'
+        } else {
+            $pwBox2.Password = $tbPw2Visible.Text
+            $tbPw2Visible.Visibility = 'Collapsed'; $pwBox2.Visibility = 'Visible'
+            $btnShowPw2.Content = 'แสดง'
+        }
+    })
 
-    # ----- 8. Update Programs (winget) -----
-    $wingetOk = Test-WingetAvailable
-    $gb8 = New-Object System.Windows.Forms.GroupBox
-    $gb8.Location = New-Object System.Drawing.Point(8, $y2); $gb8.Size = New-Object System.Drawing.Size($bw, 240)
-    $gb8.Text = ''
-    $t2Scroll.Controls.Add($gb8)
-    $lbl8 = New-Object System.Windows.Forms.Label
-    $lbl8.Text = 'อัปเดตโปรแกรม (winget)'; $lbl8.Location = New-Object System.Drawing.Point(10, 0); $lbl8.Size = New-Object System.Drawing.Size(610, 22)
-    $lbl8.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    $gb8.Controls.Add($lbl8)
-    $cb8 = New-Object System.Windows.Forms.CheckBox
-    $cb8.Text = 'อัปเดตโปรแกรมทั้งหมด (winget) — รอจนเสร็จก่อนค่อย Apply ต่อ'
-    $cb8.Location = New-Object System.Drawing.Point(30, 22); $cb8.Size = New-Object System.Drawing.Size(590, 22)
-    $gb8.Controls.Add($cb8)
-    $lblStatus8 = New-Object System.Windows.Forms.Label
-    $lblStatus8.Text = 'สถานะ: ยังไม่เริ่ม'; $lblStatus8.Location = New-Object System.Drawing.Point(30, 48); $lblStatus8.Size = New-Object System.Drawing.Size(580, 20)
-    $lblStatus8.ForeColor = [System.Drawing.Color]::FromArgb(80, 80, 80)
-    $gb8.Controls.Add($lblStatus8)
-    $tbOutput8 = New-Object System.Windows.Forms.TextBox
-    $tbOutput8.Location = New-Object System.Drawing.Point(30, 70); $tbOutput8.Size = New-Object System.Drawing.Size(580, 160)
-    $tbOutput8.Multiline = $true; $tbOutput8.ReadOnly = $true; $tbOutput8.ScrollBars = 'Vertical'
-    $tbOutput8.Font = New-Object System.Drawing.Font('Consolas', 8.5)
-    $gb8.Controls.Add($tbOutput8)
-    if (-not $wingetOk) { $cb8.Enabled = $false; $tbOutput8.Text = 'ไม่พบ winget บนเครื่องนี้ — ต้องติดตั้ง "App Installer" จาก Microsoft Store ก่อน' }
-    $y2 += 240 + 8
+    # --- Item 8: winget ---
+    if (-not $wingetOk) { $cb8.IsEnabled = $false; $tbOutput8.Text = 'ไม่พบ winget บนเครื่องนี้ — ต้องติดตั้ง "App Installer" จาก Microsoft Store ก่อน' }
 
-    # ----- 9. Windows Update -----
-    $curWu = Get-WindowsUpdateStatus
-    $gb9 = New-Object System.Windows.Forms.GroupBox
-    $gb9.Location = New-Object System.Drawing.Point(8, $y2); $gb9.Size = New-Object System.Drawing.Size($bw, 100)
-    $gb9.Text = ''
-    $t2Scroll.Controls.Add($gb9)
-    $cb9 = New-Object System.Windows.Forms.CheckBox
-    $cb9.Text = "Windows Update — ปัจจุบัน: $curWu"
-    $cb9.Location = New-Object System.Drawing.Point(10, 0); $cb9.Size = New-Object System.Drawing.Size(610, 22)
-    $cb9.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    if (-not $elevated) { $cb9.Enabled = $false; $cb9.Text += '  [ต้อง Admin]' }
-    $gb9.Controls.Add($cb9)
-    $rbWuOn  = New-Object System.Windows.Forms.RadioButton
-    $rbWuOn.Text = 'เปิดใช้งาน Windows Update'; $rbWuOn.Location = New-Object System.Drawing.Point(30, 41); $rbWuOn.Size = New-Object System.Drawing.Size(220, 22); $rbWuOn.Enabled = $false
-    $rbWuOff = New-Object System.Windows.Forms.RadioButton
-    $rbWuOff.Text = 'ปิดใช้งาน Windows Update'; $rbWuOff.Location = New-Object System.Drawing.Point(260, 41); $rbWuOff.Size = New-Object System.Drawing.Size(220, 22); $rbWuOff.Enabled = $false
-    $gb9.Controls.AddRange(@($rbWuOn, $rbWuOff))
-    if ($curWu -eq 'ปิดใช้งาน') { $rbWuOff.Checked = $true } else { $rbWuOn.Checked = $true }
-    $lblWuHint = New-Object System.Windows.Forms.Label
-    $lblWuHint.Text = '(ปิด = เครื่องจะไม่ตรวจ/ติดตั้งอัปเดตเองอีก จนกว่าจะเปิดกลับ)'
-    $lblWuHint.Location = New-Object System.Drawing.Point(30, 68); $lblWuHint.Size = New-Object System.Drawing.Size(590, 18)
-    $lblWuHint.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
-    $gb9.Controls.Add($lblWuHint)
-    $cb9.Add_CheckedChanged({ $en = $cb9.Checked; $rbWuOn.Enabled=$en; $rbWuOff.Enabled=$en })
-    $y2 += 100 + 8
+    # --- Item 9: Windows Update ---
+    $cb9.Content = "Windows Update — ปัจจุบัน: $curWu"
+    if (-not $elevated) { $cb9.IsEnabled = $false; $cb9.Content = "$($cb9.Content)  [ต้อง Admin]" }
+    if ($curWu -eq 'ปิดใช้งาน') { $rbWuOff.IsChecked = $true } else { $rbWuOn.IsChecked = $true }
+    $cb9.Add_Checked({ $rbWuOn.IsEnabled=$true; $rbWuOff.IsEnabled=$true })
+    $cb9.Add_Unchecked({ $rbWuOn.IsEnabled=$false; $rbWuOff.IsEnabled=$false })
 
-    # ----- 10. SmartCleanAI -----
-    $gb10 = New-Object System.Windows.Forms.GroupBox
-    $gb10.Location = New-Object System.Drawing.Point(8, $y2); $gb10.Size = New-Object System.Drawing.Size($bw, 90)
-    $gb10.Text = ''
-    $t2Scroll.Controls.Add($gb10)
-    $lbl10 = New-Object System.Windows.Forms.Label
-    $lbl10.Text = 'SmartCleanAI — ล้าง/ปรับแต่ง Windows ด้วยเครื่องมือภายนอก (Win11Debloat)'
-    $lbl10.Location = New-Object System.Drawing.Point(10, 0); $lbl10.Size = New-Object System.Drawing.Size(610, 22)
-    $lbl10.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    if (-not $elevated) { $lbl10.Text += '  [ต้อง Admin]' }
-    $gb10.Controls.Add($lbl10)
-    $lblHint10 = New-Object System.Windows.Forms.Label
-    $lblHint10.Text = 'ดาวน์โหลด+รันสคริปต์จากอินเทอร์เน็ต (raphi.re) — ต้องต่ออินเทอร์เน็ต ทำงานทันทีเมื่อกด ไม่ต้องกด Apply'
-    $lblHint10.Location = New-Object System.Drawing.Point(30, 28); $lblHint10.Size = New-Object System.Drawing.Size(590, 18)
-    $lblHint10.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
-    $gb10.Controls.Add($lblHint10)
-    $btnSmartClean = New-Object System.Windows.Forms.Button
-    $btnSmartClean.Text = 'เปิด SmartCleanAI'; $btnSmartClean.Location = New-Object System.Drawing.Point(30, 52); $btnSmartClean.Size = New-Object System.Drawing.Size(180, 30)
-    $btnSmartClean.Enabled = $elevated
-    $gb10.Controls.Add($btnSmartClean)
+    # --- Item 10: SmartCleanAI ---
+    if (-not $elevated) { $lbl10.Text = "$($lbl10.Text)  [ต้อง Admin]" }
+    $btnSmartClean.IsEnabled = $elevated
     $btnSmartClean.Add_Click({
         $confirm = [System.Windows.Forms.MessageBox]::Show(
             "เครื่องมือนี้จะดาวน์โหลดและรันสคริปต์จาก raphi.re (Win11Debloat) ด้วยสิทธิ์ Administrator`nการเปลี่ยนแปลงส่วนใหญ่ย้อนกลับได้ยาก`n`nต้องการดำเนินการต่อหรือไม่?",
@@ -2714,18 +2917,177 @@ function Show-SystemSettingsDialog {
             [System.Windows.Forms.MessageBox]::Show("เปิด SmartCleanAI ไม่สำเร็จ: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
         }
     })
-    $y2 += 90 + 8
 
-    # Lock list used during Apply to disable all interactive controls
+    # Shared Apply state -- same pattern as the WinForms version.
+    $batchState = [pscustomobject]@{ Running = $false; WingetJob = $null; LangJob = $null; DOJob = $null }
+
+    # Lock list used during Apply to disable all interactive controls.
     $dialogLock = @(
-        $t1.BtnApply, $t1.BtnCancel,
-        $t2.BtnApply, $t2.BtnCancel,
+        $t1BtnApply, $t1BtnCancel,
+        $t2BtnApply, $t2BtnCancel,
         $cb1, $cb3, $cb4,
         $cb2, $cb5, $cb6, $cb7, $cb8, $cb9, $btnSmartClean
     )
 
-    # FormClosing: block close during any running Apply
-    $form.Add_FormClosing({
+    $t1 = [pscustomobject]@{ StatusLbl = $t1Status; ProgressBar = $t1Progress; BtnApply = $t1BtnApply; BtnCancel = $t1BtnCancel }
+    $t2 = [pscustomobject]@{ StatusLbl = $t2Status; ProgressBar = $t2Progress; BtnApply = $t2BtnApply; BtnCancel = $t2BtnCancel }
+
+    # Context objects for the Apply-continuation factory functions below --
+    # see CLAUDE.md "The .GetNewClosure()-inside-a-delegate bug applies here
+    # too". Every control the continuation logic touches rides along
+    # explicitly via one of these context objects instead of being read as
+    # an ambient closure variable, which does not survive a
+    # .GetNewClosure() built directly inside a WPF Add_Click body either.
+    $tab2Ctx = [pscustomobject]@{
+        T2 = $t2
+        Cb5 = $cb5; RbHk1 = $rbHk1; RbHk2 = $rbHk2; RbHk3 = $rbHk3
+        Cb6 = $cb6; CbTZ = $cbTZ; TZMap = $script:_TZDisplayToId; CbSyncNtp = $cbSyncNtp
+        Cb7 = $cb7; PwBox1 = $pwBox1; TxtBox1 = $tbPw1Visible; PwBox2 = $pwBox2; TxtBox2 = $tbPw2Visible
+        CbUser7 = $cbUser7; LocalUsers7 = $localUsers7; CbForceChange7 = $cbForceChange7
+        Cb9 = $cb9; RbWuOn = $rbWuOn
+        Cb8 = $cb8; WingetOk = $wingetOk; TbOutput8 = $tbOutput8; LblStatus8 = $lblStatus8
+    }
+    $tab1Ctx = [pscustomobject]@{ T1 = $t1 }
+
+    # Forces a WPF render pass so status-label text updates are visible
+    # before a slow synchronous step runs -- the WPF equivalent of the
+    # WinForms version's [System.Windows.Forms.Application]::DoEvents()
+    # calls, matching the idiom Show-MainWindow's btnRefresh handler
+    # already uses.
+    function Update-DialogUi {
+        $window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render)
+    }
+
+    # Factory functions: each builds and returns its continuation/completion
+    # scriptblock via .GetNewClosure() from inside a NORMAL function call
+    # (not a WPF event delegate) -- this is the only construction confirmed
+    # (in the WinForms version of this dialog) to capture correctly.
+    function New-Tab2Continuation {
+        param($Ctx)
+        return {
+            param($appliedArg, $errorsArg, $formRef, $lockRef, $batchRef)
+
+            # 5. Hotkey
+            if ($Ctx.Cb5.IsChecked) {
+                $Ctx.T2.StatusLbl.Text = 'ตั้งค่า Hotkey...'; Update-DialogUi
+                $wantedHk = if ($Ctx.RbHk1.IsChecked) { '1' } elseif ($Ctx.RbHk2.IsChecked) { '2' } elseif ($Ctx.RbHk3.IsChecked) { '3' } else { '4' }
+                try { Set-InputHotkeyCode -Code $wantedHk; $appliedArg.Add("Hotkey แล้ว") } catch { $errorsArg.Add("Hotkey: $($_.Exception.Message)") }
+            }
+
+            # 6. Time Zone
+            if ($Ctx.Cb6.IsChecked) {
+                $Ctx.T2.StatusLbl.Text = 'ตั้งค่า Time Zone...'; Update-DialogUi
+                $selDisp = [string]$Ctx.CbTZ.SelectedItem
+                $tzId    = if ($Ctx.TZMap.ContainsKey($selDisp)) { $Ctx.TZMap[$selDisp] } else { $selDisp }
+                try {
+                    Set-CurrentTimeZoneId -Id $tzId
+                    $appliedArg.Add("Time Zone: $selDisp")
+                    if ($Ctx.CbSyncNtp.IsChecked) { try { w32tm /resync /force 2>$null | Out-Null } catch {} }
+                } catch { $errorsArg.Add("Time Zone: $($_.Exception.Message)") }
+            }
+
+            # 7. Password
+            if ($Ctx.Cb7.IsChecked) {
+                $Ctx.T2.StatusLbl.Text = 'ตั้งรหัสผ่าน...'; Update-DialogUi
+                $pw1 = Get-PasswordFieldText -PasswordBox $Ctx.PwBox1 -PlainTextBox $Ctx.TxtBox1
+                $pw2 = Get-PasswordFieldText -PasswordBox $Ctx.PwBox2 -PlainTextBox $Ctx.TxtBox2
+                if ($pw1 -ne $pw2) { $errorsArg.Add('รหัสผ่านไม่ตรงกัน') }
+                elseif ([string]::IsNullOrEmpty($pw1)) { $errorsArg.Add('รหัสผ่านว่าง') }
+                else {
+                    $si = $Ctx.CbUser7.SelectedIndex
+                    if ($si -ge 0 -and $si -lt $Ctx.LocalUsers7.Count) {
+                        try {
+                            $securePw = ConvertTo-SecureString -String $pw1 -AsPlainText -Force
+                            Set-LocalAccountPassword -UserName $Ctx.LocalUsers7[$si].Name -Password $securePw -ForceChangeAtLogon:$Ctx.CbForceChange7.IsChecked
+                            $appliedArg.Add("รหัสผ่าน $($Ctx.LocalUsers7[$si].Name)")
+                        } catch { $errorsArg.Add("รหัสผ่าน: $($_.Exception.Message)") }
+                    }
+                }
+            }
+
+            # 9. Windows Update
+            if ($Ctx.Cb9.IsChecked) {
+                $Ctx.T2.StatusLbl.Text = 'ตั้งค่า Windows Update...'; Update-DialogUi
+                try { Set-WindowsUpdateEnabled -Enabled ($Ctx.RbWuOn.IsChecked); $appliedArg.Add("Windows Update: $(if($Ctx.RbWuOn.IsChecked){'เปิด'}else{'ปิด'})") } catch { $errorsArg.Add("Windows Update: $($_.Exception.Message)") }
+            }
+
+            # 8. Winget (async, last)
+            if ($Ctx.Cb8.IsChecked -and $Ctx.WingetOk) {
+                $Ctx.T2.StatusLbl.Text = 'อัปเดต winget...'; $Ctx.T2.ProgressBar.IsIndeterminate = $true; Update-DialogUi
+                $onWingetDone = {
+                    param($exitCode)
+                    try {
+                        $Ctx.T2.ProgressBar.IsIndeterminate = $false; $Ctx.T2.ProgressBar.Value = 100
+                        if ([int]$exitCode -eq 0 -or [int]$exitCode -eq -1978335212) { $appliedArg.Add('winget upgrade --all สำเร็จ') }
+                        else { $errorsArg.Add("winget exit $exitCode") }
+                    } catch {}
+                    $batchRef.Running = $false; $Ctx.T2.StatusLbl.Text = ''
+                    foreach ($c in $lockRef) { $c.IsEnabled = $true }
+                    $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $false; NeedsLogout = $false }
+                    $formRef.Close()
+                }.GetNewClosure()
+                $batchRef.WingetJob = Start-WingetJob -ArgumentList @('upgrade','--all','--include-unknown','--silent','--accept-package-agreements','--accept-source-agreements') -OutputBox $Ctx.TbOutput8 -StatusLabel $Ctx.LblStatus8 -ButtonsToDisable $lockRef -OnComplete $onWingetDone
+                return
+            }
+
+            # Done, no async job
+            $batchRef.Running = $false; $Ctx.T2.StatusLbl.Text = ''
+            foreach ($c in $lockRef) { $c.IsEnabled = $true }
+            $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $false; NeedsLogout = $false }
+            $formRef.Close()
+        }.GetNewClosure()
+    }
+
+    function New-DOCompleteHandler {
+        param($Ctx, $Applied, $Errors, $ModeLabel2, $ContinueAfterDO, $FormRef, $LockRef, $BatchRef)
+        return {
+            param($res)
+            try {
+                if ($res.Success) { $Applied.Add("Delivery Optimization: $ModeLabel2") }
+                else { $Errors.Add("Delivery Optimization: $($res.Error)") }
+                & $ContinueAfterDO $Applied $Errors $FormRef $LockRef $BatchRef
+            } catch {
+                $BatchRef.Running = $false
+                foreach ($c in $LockRef) { $c.IsEnabled = $true }
+                $Ctx.T2.StatusLbl.Text = ''
+            }
+        }.GetNewClosure()
+    }
+
+    function New-Tab1Continuation {
+        param($Ctx)
+        return {
+            param($appliedArg, $errorsArg, $needsRestartArg, $needsLogoutArg, $formRef, $lockRef, $batchRef)
+            $batchRef.Running = $false; $Ctx.T1.StatusLbl.Text = ''
+            $Ctx.T1.ProgressBar.IsIndeterminate = $false; $Ctx.T1.ProgressBar.Value = 0
+            foreach ($c in $lockRef) { $c.IsEnabled = $true }
+            try { $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $needsRestartArg; NeedsLogout = $needsLogoutArg }; $formRef.Close() } catch {}
+        }.GetNewClosure()
+    }
+
+    function New-LangCompleteHandler {
+        param($Ctx, $Applied, $Errors, $NeedsRestartRef, $NeedsLogoutRef, $ContinueAfterItem4, $FormRef, $LockRef, $BatchRef)
+        return {
+            param($res)
+            try {
+                $Ctx.T1.StatusLbl.Text = ''; $Ctx.T1.ProgressBar.IsIndeterminate = $false
+                if ($res.Success) {
+                    try { Set-WinUILanguageOverride -Language 'th-TH'; $Applied.Add('ตั้ง Thai Display + Language pack (มีผลหลัง Logout)'); $NeedsLogoutRef.Value = $true }
+                    catch { $Applied.Add('ติดตั้ง Language pack สำเร็จ') }
+                } else { $Errors.Add("Language pack: $($res.Error)") }
+                & $ContinueAfterItem4 $Applied $Errors $NeedsRestartRef.Value $NeedsLogoutRef.Value $FormRef $LockRef $BatchRef
+            } catch {
+                $BatchRef.Running = $false
+                foreach ($c in $LockRef) { $c.IsEnabled = $true }
+                $Ctx.T1.StatusLbl.Text = ''
+            }
+        }.GetNewClosure()
+    }
+
+    # Window Closing: block close during any running Apply -- WPF's
+    # Closing event mirrors WinForms' FormClosing (a CancelEventArgs on
+    # $_ / $PSItem, cancel via $_.Cancel = $true).
+    $window.Add_Closing({
         if ($batchState.Running) {
             $_.Cancel = $true
             [System.Windows.Forms.MessageBox]::Show(
@@ -2734,14 +3096,14 @@ function Show-SystemSettingsDialog {
     })
 
     # Cancel buttons
-    $t1.BtnCancel.Add_Click({ if (-not $batchState.Running) { $form.Close() } })
-    $t2.BtnCancel.Add_Click({ if (-not $batchState.Running) { $form.Close() } })
+    $t1BtnCancel.Add_Click({ if (-not $batchState.Running) { $window.Close() } })
+    $t2BtnCancel.Add_Click({ if (-not $batchState.Running) { $window.Close() } })
 
-    # ─────────────────────────────────────────────────────────────────────────
+    # ─────────────────────────────────────────────────────────────────────
     # TAB 2 APPLY (items 2, 5, 6, 7, 8, 9 — no restart)
-    # ─────────────────────────────────────────────────────────────────────────
-    $t2.BtnApply.Add_Click({
-        $anyTicked = $cb2.Checked -or $cb5.Checked -or $cb6.Checked -or $cb7.Checked -or $cb8.Checked -or $cb9.Checked
+    # ─────────────────────────────────────────────────────────────────────
+    $t2BtnApply.Add_Click({
+        $anyTicked = $cb2.IsChecked -or $cb5.IsChecked -or $cb6.IsChecked -or $cb7.IsChecked -or $cb8.IsChecked -or $cb9.IsChecked
         if (-not $anyTicked) {
             [System.Windows.Forms.MessageBox]::Show('ยังไม่ได้เลือกข้อใดเลย', 'Nothing to do', 'OK', 'Information') | Out-Null
             return
@@ -2749,110 +3111,42 @@ function Show-SystemSettingsDialog {
         $applied = [System.Collections.Generic.List[string]]::new()
         $errors  = [System.Collections.Generic.List[string]]::new()
         $batchState.Running = $true
-        foreach ($c in $dialogLock) { $c.Enabled = $false }
-        $t2.StatusLbl.Text = 'กำลัง Apply...'; [System.Windows.Forms.Application]::DoEvents()
+        foreach ($c in $dialogLock) { $c.IsEnabled = $false }
+        $t2Status.Text = 'กำลัง Apply...'; Update-DialogUi
 
-        $hotkeyLabelsLocal = $script:HotkeyLabels
+        # Safety net: any exception here must never escape unhandled -- see
+        # CLAUDE.md "Apply flow hardening". An uncaught exception from a
+        # Click handler leaves $batchState.Running stuck $true, and the
+        # Closing handler refuses to close the dialog unconditionally
+        # while that's true.
+        try {
+            $continueAfterDO = New-Tab2Continuation -Ctx $tab2Ctx
 
-        $continueAfterDO = {
-            param($appliedArg, $errorsArg, $formRef, $lockRef, $batchRef)
-
-            # 5. Hotkey
-            if ($cb5.Checked) {
-                $t2.StatusLbl.Text = 'ตั้งค่า Hotkey...'; [System.Windows.Forms.Application]::DoEvents()
-                $wantedHk = if ($rbHk1.Checked) { '1' } elseif ($rbHk2.Checked) { '2' } elseif ($rbHk3.Checked) { '3' } else { '4' }
-                try { Set-InputHotkey -Code $wantedHk; $appliedArg.Add("Hotkey แล้ว") } catch { $errorsArg.Add("Hotkey: $($_.Exception.Message)") }
-            }
-
-            # 6. Time Zone
-            if ($cb6.Checked) {
-                $t2.StatusLbl.Text = 'ตั้งค่า Time Zone...'; [System.Windows.Forms.Application]::DoEvents()
-                $selDisp = [string]$cbTZ.SelectedItem
-                $tzId    = if ($script:_TZDisplayToId.ContainsKey($selDisp)) { $script:_TZDisplayToId[$selDisp] } else { $selDisp }
-                try {
-                    Set-TimeZoneById -Id $tzId
-                    $appliedArg.Add("Time Zone: $selDisp")
-                    if ($cbSyncNtp.Checked) { try { w32tm /resync /force 2>$null | Out-Null } catch {} }
-                } catch { $errorsArg.Add("Time Zone: $($_.Exception.Message)") }
-            }
-
-            # 7. Password
-            if ($cb7.Checked) {
-                $t2.StatusLbl.Text = 'ตั้งรหัสผ่าน...'; [System.Windows.Forms.Application]::DoEvents()
-                if ($tbPw1.Text -ne $tbPw2.Text) { $errorsArg.Add('รหัสผ่านไม่ตรงกัน') }
-                elseif ([string]::IsNullOrEmpty($tbPw1.Text)) { $errorsArg.Add('รหัสผ่านว่าง') }
-                else {
-                    $si = $cbUser7.SelectedIndex
-                    if ($si -ge 0 -and $si -lt $localUsers7.Count) {
-                        try {
-                            Set-LocalAccountPassword -UserName $localUsers7[$si].Name -Password $tbPw1.Text -ForceChange:$cbForceChange7.Checked
-                            $appliedArg.Add("รหัสผ่าน $($localUsers7[$si].Name)")
-                        } catch { $errorsArg.Add("รหัสผ่าน: $($_.Exception.Message)") }
-                    }
-                }
-            }
-
-            # 9. Windows Update
-            if ($cb9.Checked) {
-                $t2.StatusLbl.Text = 'ตั้งค่า Windows Update...'; [System.Windows.Forms.Application]::DoEvents()
-                try { Set-WindowsUpdateEnabled -Enabled ($rbWuOn.Checked); $appliedArg.Add("Windows Update: $(if($rbWuOn.Checked){'เปิด'}else{'ปิด'})") } catch { $errorsArg.Add("Windows Update: $($_.Exception.Message)") }
-            }
-
-            # 8. Winget (async, last)
-            if ($cb8.Checked -and $wingetOk) {
-                $t2.StatusLbl.Text = 'อัปเดต winget...'; $t2.ProgressBar.Style = 'Marquee'; [System.Windows.Forms.Application]::DoEvents()
-                $onWingetDone = {
-                    param($res)
-                    try {
-                        $t2.ProgressBar.Style = 'Blocks'; $t2.ProgressBar.Value = 100
-                        if ([int]$res.ExitCode -eq 0 -or [int]$res.ExitCode -eq -1978335212) { $appliedArg.Add('winget upgrade --all สำเร็จ') }
-                        else { $errorsArg.Add("winget exit $($res.ExitCode)") }
-                    } catch {}
-                    $batchRef.Running = $false; $t2.StatusLbl.Text = ''
-                    foreach ($c in $lockRef) { $c.Enabled = $true }
-                    $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $false; NeedsLogout = $false }
-                    $formRef.Close()
-                }.GetNewClosure()
-                $batchRef.WingetJob = Start-WingetJob -ArgumentList @('upgrade','--all','--include-unknown','--silent','--accept-package-agreements','--accept-source-agreements') -OutputBox $tbOutput8 -StatusLabel $lblStatus8 -ButtonsToDisable $lockRef -OnComplete $onWingetDone
+            # 2. Delivery Optimization (async)
+            if ($cb2.IsChecked) {
+                $targetDOName = if ($rbDOOff.IsChecked) { 'CdnOnly' } else { 'Internet' }
+                $modeLabel2   = if ($rbDOOff.IsChecked) { 'ปิด' } else { 'เปิด' }
+                $t2Status.Text = 'Delivery Optimization...'; Update-DialogUi
+                $onDODone = New-DOCompleteHandler -Ctx $tab2Ctx -Applied $applied -Errors $errors -ModeLabel2 $modeLabel2 `
+                    -ContinueAfterDO $continueAfterDO -FormRef $window -LockRef $dialogLock -BatchRef $batchState
+                $batchState.DOJob = Start-DOModeJob -ModeName $targetDOName -ProgressBar $t2Progress -StatusLabel $t2Status -OnComplete $onDODone
                 return
             }
 
-            # Done, no async job
-            $batchRef.Running = $false; $t2.StatusLbl.Text = ''
-            foreach ($c in $lockRef) { $c.Enabled = $true }
-            $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $false; NeedsLogout = $false }
-            $formRef.Close()
-        }.GetNewClosure()
-
-        # 2. Delivery Optimization (async)
-        if ($cb2.Checked) {
-            $targetDO   = if ($rbDOOff.Checked) { 0 } else { 3 }
-            $modeLabel2 = if ($rbDOOff.Checked) { 'ปิด' } else { 'เปิด' }
-            $t2.StatusLbl.Text = 'Delivery Optimization...'; [System.Windows.Forms.Application]::DoEvents()
-            $onDODone = {
-                param($res)
-                try {
-                    if ($res.Success) { $applied.Add("Delivery Optimization: $modeLabel2") }
-                    else { $errors.Add("Delivery Optimization: $($res.Error)") }
-                    & $continueAfterDO $applied $errors $form $dialogLock $batchState
-                } catch {
-                    $batchState.Running = $false
-                    foreach ($c in $dialogLock) { $c.Enabled = $true }
-                    $t2.StatusLbl.Text = ''
-                }
-            }.GetNewClosure()
-            $batchState.DOJob = Start-DOModeJob -TargetMode $targetDO -OnComplete $onDODone
-            return
+            & $continueAfterDO $applied $errors $window $dialogLock $batchState
+        } catch {
+            $batchState.Running = $false
+            foreach ($c in $dialogLock) { $c.IsEnabled = $true }
+            $t2Status.Text = ''
+            [System.Windows.Forms.MessageBox]::Show("เกิดข้อผิดพลาดที่ไม่คาดคิด: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
         }
-
-        & $continueAfterDO $applied $errors $form $dialogLock $batchState
     })
 
-    # ─────────────────────────────────────────────────────────────────────────
+    # ─────────────────────────────────────────────────────────────────────
     # TAB 1 APPLY (items 1, 3, 4 — restart required)
-    # ─────────────────────────────────────────────────────────────────────────
-    $t1.BtnApply.Add_Click({
-        $anyTicked = $cb1.Checked -or $cb3.Checked -or $cb4.Checked
+    # ─────────────────────────────────────────────────────────────────────
+    $t1BtnApply.Add_Click({
+        $anyTicked = $cb1.IsChecked -or $cb3.IsChecked -or $cb4.IsChecked
         if (-not $anyTicked) {
             [System.Windows.Forms.MessageBox]::Show('ยังไม่ได้เลือกข้อใดเลย', 'Nothing to do', 'OK', 'Information') | Out-Null
             return
@@ -2862,84 +3156,74 @@ function Show-SystemSettingsDialog {
         $needsRestart = $false
         $needsLogout  = $false
         $batchState.Running = $true
-        foreach ($c in $dialogLock) { $c.Enabled = $false }
-        $t1.StatusLbl.Text = 'กำลัง Apply...'; [System.Windows.Forms.Application]::DoEvents()
+        foreach ($c in $dialogLock) { $c.IsEnabled = $false }
+        $t1Status.Text = 'กำลัง Apply...'; Update-DialogUi
 
-        # 1. Rename
-        if ($cb1.Checked) {
-            $t1.StatusLbl.Text = 'กำลัง Rename...'; [System.Windows.Forms.Application]::DoEvents()
-            $nn = $tbNewName.Text.Trim()
-            if (-not $nn)                                    { $errors.Add('ชื่อเครื่องว่าง') }
-            elseif ($nn.Length -gt 15)                       { $errors.Add("ชื่อเครื่องยาวเกิน 15 ตัว ($($nn.Length))") }
-            elseif ($nn -notmatch '^[A-Za-z0-9\-]+$')       { $errors.Add('ชื่อเครื่องมีตัวอักษรที่ไม่อนุญาต') }
-            else {
-                try { Rename-Computer -NewName $nn -Force -ErrorAction Stop; $applied.Add("เปลี่ยนชื่อเครื่อง: $nn (มีผลหลัง Restart)"); $needsRestart = $true }
-                catch { $errors.Add("Rename: $($_.Exception.Message)") }
-            }
-        }
-
-        # 3. System Locale
-        if ($cb3.Checked) {
-            $t1.StatusLbl.Text = 'กำลังตั้ง System Locale...'; [System.Windows.Forms.Application]::DoEvents()
-            $targetLoc = if ($rbLocTH.Checked) { 'th-TH' } else { 'en-US' }
-            try { Set-SystemLocale -SystemLocale $targetLoc -ErrorAction Stop; $applied.Add("System Locale: $targetLoc (มีผลหลัง Restart)"); $needsRestart = $true }
-            catch { $errors.Add("System Locale: $($_.Exception.Message)") }
-        }
-
-        # continueAfterItem4: close form after item 4 completes (sync or async)
-        $continueAfterItem4 = {
-            param($appliedArg, $errorsArg, $needsRestartArg, $needsLogoutArg, $formRef, $lockRef, $batchRef)
-            $batchRef.Running = $false; $t1.StatusLbl.Text = ''
-            $t1.ProgressBar.Style = 'Blocks'; $t1.ProgressBar.Value = 0
-            foreach ($c in $lockRef) { $c.Enabled = $true }
-            try { $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $needsRestartArg; NeedsLogout = $needsLogoutArg }; $formRef.Close() } catch {}
-        }.GetNewClosure()
-
-        # 4. Display Language
-        if ($cb4.Checked) {
-            if ($rbDispSetEn.Checked) {
-                try { Set-WinUILanguageOverride -Language 'en-US'; $applied.Add('ตั้ง English Display (มีผลหลัง Logout)'); $needsLogout = $true }
-                catch { $errors.Add("Display Language: $($_.Exception.Message)") }
-                & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $form $dialogLock $batchState
-                return
-            }
-            try {
-                $t1.StatusLbl.Text = 'ตั้งค่า Display Language...'; [System.Windows.Forms.Application]::DoEvents()
-                if ((Get-LanguageListTags) -notcontains 'th-TH') {
-                    if (-not $elevated) { throw 'ต้อง Admin เพื่อเพิ่ม Thai' }
-                    Add-UiLanguage -Language 'th-TH' -ErrorAction Stop
+        try {
+            # 1. Rename
+            if ($cb1.IsChecked) {
+                $t1Status.Text = 'กำลัง Rename...'; Update-DialogUi
+                $nn = $tbNewName.Text.Trim()
+                if (-not (Test-ValidComputerName -Name $nn)) {
+                    $errors.Add('ชื่อเครื่องไม่ถูกต้อง (A-Z 0-9 - ไม่เกิน 15 ตัว ห้ามขึ้นต้น/ลงท้ายด้วย - และห้ามเป็นตัวเลขล้วน)')
+                } else {
+                    try { Rename-Computer -NewName $nn -Force -ErrorAction Stop; $applied.Add("เปลี่ยนชื่อเครื่อง: $nn (มีผลหลัง Restart)"); $needsRestart = $true }
+                    catch { $errors.Add("Rename: $($_.Exception.Message)") }
                 }
-            } catch {
-                $errors.Add("Display Language: $($_.Exception.Message)")
-                & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $form $dialogLock $batchState
-                return
             }
-            $onLangDone = {
-                param($res)
+
+            # 3. System Locale
+            if ($cb3.IsChecked) {
+                $t1Status.Text = 'กำลังตั้ง System Locale...'; Update-DialogUi
+                $targetLoc = if ($rbLocTH.IsChecked) { 'th-TH' } else { 'en-US' }
+                try { Set-SystemLocaleName -Tag $targetLoc; $applied.Add("System Locale: $targetLoc (มีผลหลัง Restart)"); $needsRestart = $true }
+                catch { $errors.Add("System Locale: $($_.Exception.Message)") }
+            }
+
+            # continueAfterItem4: close window after item 4 completes (sync or async)
+            $continueAfterItem4 = New-Tab1Continuation -Ctx $tab1Ctx
+
+            # 4. Display Language
+            if ($cb4.IsChecked) {
+                if ($rbDispSetEn.IsChecked) {
+                    try { Set-WinUILanguageOverride -Language 'en-US'; $applied.Add('ตั้ง English Display (มีผลหลัง Logout)'); $needsLogout = $true }
+                    catch { $errors.Add("Display Language: $($_.Exception.Message)") }
+                    & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $window $dialogLock $batchState
+                    return
+                }
                 try {
-                    $t1.StatusLbl.Text = ''; $t1.ProgressBar.Style = 'Blocks'
-                    if ($res.Success) {
-                        try { Set-WinUILanguageOverride -Language 'th-TH'; $applied.Add('ตั้ง Thai Display + Language pack (มีผลหลัง Logout)'); $needsLogout = $true }
-                        catch { $applied.Add('ติดตั้ง Language pack สำเร็จ') }
-                    } else { $errors.Add("Language pack: $($res.Error)") }
-                    & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $form $dialogLock $batchState
+                    $t1Status.Text = 'ตั้งค่า Display Language...'; Update-DialogUi
+                    if ((Get-LanguageListTags) -notcontains 'th-TH') {
+                        if (-not $elevated) { throw 'ต้อง Admin เพื่อเพิ่ม Thai' }
+                        $langList = Get-WinUserLanguageList
+                        $langList.Add('th-TH')
+                        Set-WinUserLanguageList -LanguageList $langList -Force -ErrorAction Stop
+                    }
                 } catch {
-                    $batchState.Running = $false
-                    foreach ($c in $dialogLock) { $c.Enabled = $true }
-                    $t1.StatusLbl.Text = ''
+                    $errors.Add("Display Language: $($_.Exception.Message)")
+                    & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $window $dialogLock $batchState
+                    return
                 }
-            }.GetNewClosure()
-            $batchState.LangJob = Start-LanguagePackJob -Tag 'th-TH' -ProgressBar $t1.ProgressBar -StatusLabel $t1.StatusLbl -OnComplete $onLangDone
-            return
-        }
+                $onLangDone = New-LangCompleteHandler -Ctx $tab1Ctx -Applied $applied -Errors $errors `
+                    -NeedsRestartRef ([ref]$needsRestart) -NeedsLogoutRef ([ref]$needsLogout) `
+                    -ContinueAfterItem4 $continueAfterItem4 -FormRef $window -LockRef $dialogLock -BatchRef $batchState
+                $batchState.LangJob = Start-LanguagePackJob -Tag 'th-TH' -ProgressBar $t1Progress -StatusLabel $t1Status -OnComplete $onLangDone
+                return
+            }
 
-        & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $form $dialogLock $batchState
+            & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $window $dialogLock $batchState
+        } catch {
+            $batchState.Running = $false
+            foreach ($c in $dialogLock) { $c.IsEnabled = $true }
+            $t1Status.Text = ''
+            [System.Windows.Forms.MessageBox]::Show("เกิดข้อผิดพลาดที่ไม่คาดคิด: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null
+        }
     })
 
-    [void]$form.ShowDialog()
+    [void]$window.ShowDialog()
 
-    if ($form.Tag) {
-        $r = $form.Tag
+    if ($window.Tag) {
+        $r = $window.Tag
         $summary = ''
         if ($r.Applied -and $r.Applied.Count -gt 0) { $summary += "ทำสำเร็จ:`n" + ($r.Applied -join "`n") + "`n`n" }
         if ($r.Errors  -and $r.Errors.Count  -gt 0) { $summary += "ผิดพลาด:`n" + ($r.Errors  -join "`n") }
@@ -2951,71 +3235,93 @@ function Show-SystemSettingsDialog {
     }
 }
 
-function Show-RestartPrompt {
-    # Auto-closing 10-second prompt. OK -> shutdown.exe /r /t 10 (Windows adds
-    # its own 10s grace and toast). Cancel or 10s timeout -> close, no restart.
-    $popup = New-Object System.Windows.Forms.Form
-    $popup.Text = 'Restart Required'
-    $popup.Size = New-Object System.Drawing.Size(460, 220)
-    $popup.StartPosition = 'CenterScreen'
-    $popup.FormBorderStyle = 'FixedDialog'
-    $popup.MaximizeBox = $false; $popup.MinimizeBox = $false
-    $popup.Font = New-Object System.Drawing.Font('Segoe UI', 9)
-    $popup.TopMost = $true
+# Shared shape behind Show-RestartPrompt/Show-LogoutPrompt below -- WPF
+# rewrite, see CLAUDE.md "UI redesign". The two were already documented as
+# deliberately mirroring each other's shape; this factors that shape into
+# one place instead of two near-identical control trees. $OnConfirm is a
+# plain scriptblock PARAMETER of this function (not built via
+# .GetNewClosure() inside a delegate), so the Yes button's Click handler
+# can safely read it directly -- same safe pattern as every other
+# non-GetNewClosure Add_Click in this file.
+function Show-CountdownConfirmDialog {
+    param(
+        [string]$Title,
+        [string]$Message,
+        [string]$ConfirmButtonText,
+        [string]$CancelConsequenceText,
+        [scriptblock]$OnConfirm,
+        [int]$CountdownSeconds = 10
+    )
+    $xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Confirm"
+        Width="440" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        Topmost="True"
+        FontFamily="Segoe UI"
+        Background="#F5F7FA">
+  <Window.Resources>
+    <!--DESIGN_SYSTEM-->
+  </Window.Resources>
+  <Border Style="{StaticResource Card}" Margin="20">
+    <StackPanel>
+      <TextBlock x:Name="lblMsg" Style="{StaticResource Text.Body}"/>
+      <TextBlock x:Name="lblCountdown" Style="{StaticResource Text.Caption}" Margin="0,14,0,0"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+        <Button x:Name="btnNo" Content="ยกเลิก" Style="{StaticResource Btn.Secondary}" Width="110" Margin="0,0,10,0"/>
+        <Button x:Name="btnYes" Style="{StaticResource Btn.Danger}" Width="220"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>
+'@
+    $window       = New-DesignedWindow -WindowXaml $xaml
+    $lblMsg       = $window.FindName('lblMsg')
+    $lblCountdown = $window.FindName('lblCountdown')
+    $btnYes       = $window.FindName('btnYes')
+    $btnNo        = $window.FindName('btnNo')
 
-    $lblMsg = New-Object System.Windows.Forms.Label
-    $lblMsg.Text = 'การตั้งค่าบางอย่างต้องรีสตาร์ทจึงจะมีผล' + "`r`n" + 'ต้องการรีสตาร์ทตอนนี้ไหม?'
-    $lblMsg.Location = New-Object System.Drawing.Point(20, 20)
-    $lblMsg.Size = New-Object System.Drawing.Size(410, 50)
-    $popup.Controls.Add($lblMsg)
+    $window.Title     = $Title
+    $lblMsg.Text      = $Message
+    $btnYes.Content   = $ConfirmButtonText
 
-    $lblCD = New-Object System.Windows.Forms.Label
-    $lblCD.Location = New-Object System.Drawing.Point(20, 78)
-    $lblCD.Size = New-Object System.Drawing.Size(410, 22)
-    $lblCD.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
-    $popup.Controls.Add($lblCD)
+    $script:_countdownRemaining = $CountdownSeconds
+    $lblCountdown.Text = "ถ้าไม่ตัดสินใจภายใน $($script:_countdownRemaining) วินาที หน้าต่างนี้จะปิดเอง ($CancelConsequenceText)"
 
-    $btnYes = New-Object System.Windows.Forms.Button
-    $btnYes.Text = 'ตกลง (รีสตาร์ทใน 10 วิ)'
-    $btnYes.Location = New-Object System.Drawing.Point(40, 120)
-    $btnYes.Size = New-Object System.Drawing.Size(200, 38)
-    $btnYes.BackColor = [System.Drawing.Color]::FromArgb(200, 60, 60)
-    $btnYes.ForeColor = [System.Drawing.Color]::White
-    $btnYes.FlatStyle = 'Flat'
-    $btnYes.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    $popup.Controls.Add($btnYes)
-
-    $btnNo = New-Object System.Windows.Forms.Button
-    $btnNo.Text = 'ยกเลิก'
-    $btnNo.Location = New-Object System.Drawing.Point(260, 120)
-    $btnNo.Size = New-Object System.Drawing.Size(170, 38)
-    $popup.Controls.Add($btnNo)
-
-    $script:rsCountdown = 10
-    $lblCD.Text = "ถ้าไม่ตัดสินใจภายใน $($script:rsCountdown) วินาที หน้าต่างนี้จะปิดเอง (ไม่รีสตาร์ท)"
-
-    $timer = New-Object System.Windows.Forms.Timer
-    $timer.Interval = 1000
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromSeconds(1)
     $timer.Add_Tick({
-        $script:rsCountdown--
-        $lblCD.Text = "ถ้าไม่ตัดสินใจภายใน $($script:rsCountdown) วินาที หน้าต่างนี้จะปิดเอง (ไม่รีสตาร์ท)"
-        if ($script:rsCountdown -le 0) { $timer.Stop(); $popup.Close() }
+        $script:_countdownRemaining--
+        $lblCountdown.Text = "ถ้าไม่ตัดสินใจภายใน $($script:_countdownRemaining) วินาที หน้าต่างนี้จะปิดเอง ($CancelConsequenceText)"
+        if ($script:_countdownRemaining -le 0) { $timer.Stop(); $window.Close() }
     })
     $timer.Start()
 
     $btnYes.Add_Click({
         $timer.Stop()
         try {
-            & shutdown.exe /r /t 10 /c 'IT Asset Sync: รีสตาร์ทตามคำขอ' | Out-Null
+            & $OnConfirm
         } catch {
-            [System.Windows.Forms.MessageBox]::Show("รีสตาร์ทไม่ได้: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("ผิดพลาด: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
         }
-        $popup.Close()
+        $window.Close()
     })
-    $btnNo.Add_Click({ $timer.Stop(); $popup.Close() })
+    $btnNo.Add_Click({ $timer.Stop(); $window.Close() })
 
-    [void]$popup.ShowDialog()
-    $timer.Dispose()
+    [void]$window.ShowDialog()
+    $timer.Stop()
+}
+
+function Show-RestartPrompt {
+    # Auto-closing 10-second prompt. OK -> shutdown.exe /r /t 10 (Windows adds
+    # its own 10s grace and toast). Cancel or 10s timeout -> close, no restart.
+    Show-CountdownConfirmDialog -Title 'Restart Required' `
+        -Message ('การตั้งค่าบางอย่างต้องรีสตาร์ทจึงจะมีผล' + "`r`n" + 'ต้องการรีสตาร์ทตอนนี้ไหม?') `
+        -ConfirmButtonText 'ตกลง (รีสตาร์ทใน 10 วิ)' `
+        -CancelConsequenceText 'ไม่รีสตาร์ท' `
+        -OnConfirm { & shutdown.exe /r /t 10 /c 'IT Asset Sync: รีสตาร์ทตามคำขอ' | Out-Null }
 }
 
 function Show-LogoutPrompt {
@@ -3031,68 +3337,11 @@ function Show-LogoutPrompt {
     # window is delayed; clicking "ตกลง" logs off immediately with no
     # further countdown or chance to save work, so make sure the tech
     # understands that before clicking it.
-    $popup = New-Object System.Windows.Forms.Form
-    $popup.Text = 'Logout Required'
-    $popup.Size = New-Object System.Drawing.Size(460, 220)
-    $popup.StartPosition = 'CenterScreen'
-    $popup.FormBorderStyle = 'FixedDialog'
-    $popup.MaximizeBox = $false; $popup.MinimizeBox = $false
-    $popup.Font = New-Object System.Drawing.Font('Segoe UI', 9)
-    $popup.TopMost = $true
-
-    $lblMsg = New-Object System.Windows.Forms.Label
-    $lblMsg.Text = 'ตั้งรหัสผ่านใหม่ให้บัญชีที่ใช้งานอยู่ขณะนี้แล้ว' + "`r`n" + 'ต้องการออกจากระบบตอนนี้เพื่อทดสอบรหัสผ่านใหม่ไหม?'
-    $lblMsg.Location = New-Object System.Drawing.Point(20, 20)
-    $lblMsg.Size = New-Object System.Drawing.Size(410, 50)
-    $popup.Controls.Add($lblMsg)
-
-    $lblCD = New-Object System.Windows.Forms.Label
-    $lblCD.Location = New-Object System.Drawing.Point(20, 78)
-    $lblCD.Size = New-Object System.Drawing.Size(410, 22)
-    $lblCD.ForeColor = [System.Drawing.Color]::FromArgb(120, 60, 60)
-    $popup.Controls.Add($lblCD)
-
-    $btnYes = New-Object System.Windows.Forms.Button
-    $btnYes.Text = 'ตกลง (ออกจากระบบทันที)'
-    $btnYes.Location = New-Object System.Drawing.Point(30, 120)
-    $btnYes.Size = New-Object System.Drawing.Size(220, 38)
-    $btnYes.BackColor = [System.Drawing.Color]::FromArgb(200, 60, 60)
-    $btnYes.ForeColor = [System.Drawing.Color]::White
-    $btnYes.FlatStyle = 'Flat'
-    $btnYes.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    $popup.Controls.Add($btnYes)
-
-    $btnNo = New-Object System.Windows.Forms.Button
-    $btnNo.Text = 'ยกเลิก'
-    $btnNo.Location = New-Object System.Drawing.Point(270, 120)
-    $btnNo.Size = New-Object System.Drawing.Size(160, 38)
-    $popup.Controls.Add($btnNo)
-
-    $script:loCountdown = 10
-    $lblCD.Text = "ถ้าไม่ตัดสินใจภายใน $($script:loCountdown) วินาที หน้าต่างนี้จะปิดเอง (ไม่ออกจากระบบ)"
-
-    $timer = New-Object System.Windows.Forms.Timer
-    $timer.Interval = 1000
-    $timer.Add_Tick({
-        $script:loCountdown--
-        $lblCD.Text = "ถ้าไม่ตัดสินใจภายใน $($script:loCountdown) วินาที หน้าต่างนี้จะปิดเอง (ไม่ออกจากระบบ)"
-        if ($script:loCountdown -le 0) { $timer.Stop(); $popup.Close() }
-    })
-    $timer.Start()
-
-    $btnYes.Add_Click({
-        $timer.Stop()
-        try {
-            & shutdown.exe /l | Out-Null
-        } catch {
-            [System.Windows.Forms.MessageBox]::Show("ออกจากระบบไม่ได้: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
-        }
-        $popup.Close()
-    })
-    $btnNo.Add_Click({ $timer.Stop(); $popup.Close() })
-
-    [void]$popup.ShowDialog()
-    $timer.Dispose()
+    Show-CountdownConfirmDialog -Title 'Logout Required' `
+        -Message ('ตั้งรหัสผ่านใหม่ให้บัญชีที่ใช้งานอยู่ขณะนี้แล้ว' + "`r`n" + 'ต้องการออกจากระบบตอนนี้เพื่อทดสอบรหัสผ่านใหม่ไหม?') `
+        -ConfirmButtonText 'ตกลง (ออกจากระบบทันที)' `
+        -CancelConsequenceText 'ไม่ออกจากระบบ' `
+        -OnConfirm { & shutdown.exe /l | Out-Null }
 }
 
 # === Entry point ============================================================

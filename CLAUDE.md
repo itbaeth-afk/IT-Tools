@@ -114,9 +114,10 @@ MySQL-specific spots that used to carry a Postgres branch:
 | `platform/backend/app/runtime_config.py` | DB-backed runtime settings (bot token, SMTP, app URL) |
 | `platform/backend/app/print_templates.py` | Print Template Designer: field catalog, paper size presets, PDF/Excel/image processing, field-value resolvers |
 | `platform/backend/app/templates/` | Jinja templates — one `base.html` + per-feature pages |
-| `client/ITAssetSync.ps1` | Collector — Windows Forms WMI/CIM, posts to `/exec`. Employee dropdown (`DropDown` style + `AutoCompleteMode=SuggestAppend`/`AutoCompleteSource=ListItems`, so typing filters the list) backed by `getOptions.employees`; selecting/typing a name auto-fills and locks dept/branch/email/phone/Telegram for non-empty fields; empty fields remain editable. Submit button disabled until employee is selected (or stock mode) — gated on `$script:SelectedEmp`, not `$cbUser.SelectedItem` (the latter only reflects an explicit dropdown pick, not "typed the exact name and tabbed away"). If `getAsset` returns an asset that already has an owner, the **entire form is locked** and submit is disabled — user must ask admin to free the machine via web dashboard. No add/remove buttons for dept/branch — managed via web dashboard only. |
+| `client/ITAssetSync.ps1` | Collector — WPF UI (see "UI redesign" below; WMI/CIM data collection itself is UI-framework-agnostic and unchanged), posts to `/exec`. Employee dropdown (`DropDown` style + `AutoCompleteMode=SuggestAppend`/`AutoCompleteSource=ListItems`, so typing filters the list) backed by `getOptions.employees`; selecting/typing a name auto-fills and locks dept/branch/email/phone/Telegram for non-empty fields; empty fields remain editable. Submit button disabled until employee is selected (or stock mode) — gated on `$script:SelectedEmp`, not `$cbUser.SelectedItem` (the latter only reflects an explicit dropdown pick, not "typed the exact name and tabbed away"). If `getAsset` returns an asset that already has an owner, the **entire form is locked** and submit is disabled — user must ask admin to free the machine via web dashboard. No add/remove buttons for dept/branch — managed via web dashboard only. |
 | `client/build.ps1` | ps2exe wrapper. Bakes `config.json` + `settings.ico` into the binary as base64 |
 | `client/output/ITAssetSync.exe` | Built collector binary (gitignored) |
+| `client/installer.iss` | Inno Setup script — optional installer wrapper around the built exe (see "Build collector .exe") |
 | `client/test-syssettings.ps1` | Read-only headless smoke test for the "Windows Config" dialog's `Get-*` helpers (see "Windows Config dialog") — never calls a `Set-*` |
 | `client/launch-admin.cmd` | Double-click launcher that relaunches `ITAssetSync.ps1` elevated (UAC prompt) for testing admin-only Windows Config items without building the `.exe` |
 | `server/AppsScript.gs` | Legacy Apps Script source (reference only, NOT embedded in .exe) |
@@ -1219,7 +1220,7 @@ Items 1 (Rename), 3 (System Locale), and 4 (Display Language) can leave
 `$needsRestart = $true`; items 2, 5, 6, 7, 8, 9, 10 never do. To prevent
 admins from mixing restart-needing actions with non-restart-needing ones
 and losing track of pending state, the dialog is split into two tabs:
-"ต้องการ Restart" (Tab 1) and "ไม่ต้อง Restart" (Tab 2). Each tab has its
+"ต้องรีสตาร์ทเครื่อง" (Tab 1) and "ไม่ต้องรีสตาร์ทเครื่อง" (Tab 2). Each tab has its
 own independent Apply button. Ticking checkboxes in one tab and applying
 only runs the items in that tab. The action buttons are placed in a 
 `Dock=Bottom` panel to prevent them from falling off-screen on low
@@ -1311,6 +1312,551 @@ synchronous dispatch path but aren't already caught by a more specific
 per-item try/catch. `$onWingetComplete` (item 8) didn't need this — it
 already resets `$batchState.Running = $false` *before* its own
 `Tag`/`.Close()` try/catch, so that path was already safe.
+
+### 2-tab redesign reintroduced this bug in a worse form — fixed via factory functions
+
+The single-`$btnOK` design above was later replaced by the 2-tab layout
+(`$t1.BtnApply`/`$t2.BtnApply`, see "2-Tab Windows Config Dialog" below),
+and that refactor silently reintroduced the exact same crash class the
+section above fixed — confirmed by a real field report (item 7 password
+change, unhandled `System.Management.Automation.RuntimeException: The
+property 'Text' cannot be found on this object`) and reproduced in
+isolation with a minimal WinForms + `.GetNewClosure()` harness outside
+this codebase. The root cause is actually **broader** than the original
+finding: it's not only `$script:`-qualified variables that fail inside a
+`.GetNewClosure()`'d scriptblock — **`.GetNewClosure()` called *directly*
+inside the exact scriptblock wired to `Add_Click` (i.e. the literal .NET
+event delegate) does not capture *any* of the enclosing function's local
+variables, plain or `$script:`-qualified.** Every one of them reads back
+as `$null` inside that closure — only actual scriptblock **parameters**
+survive. Confirmed empirically: a plain local variable read directly in
+the Add_Click body (not inside any nested closure) resolves correctly;
+the *same* variable read from inside a `.GetNewClosure()`'d block built
+directly inside that same Add_Click body reads as `$null`. This is why
+`$continueAfterDO`/`$continueAfterItem4` (and `$onDODone`/`$onLangDone`,
+both built directly in the Add_Click body too) crashed on `$t1`/`$t2` and
+every other outer control (`$cb5`-`$cb9`, `$tbPw1`/`$tbPw2`/`$cbUser7`/
+`$localUsers7`/`$cbForceChange7`, `$cbTZ`/`$cbSyncNtp`, `$rbHk1`-`3`,
+`$rbWuOn`, `$wingetOk`/`$tbOutput8`/`$lblStatus8`) the instant any one of
+them was checked — item 7 just happened to be the one a real user hit.
+
+**Also confirmed empirically, and this is the actual fix**: a
+`.GetNewClosure()` call made from inside a **normal PowerShell function
+call** (not the raw Add_Click delegate itself) captures correctly, every
+time — including a *second*-level `.GetNewClosure()` built inside a
+scriptblock that itself only has explicit parameters (no broken ambient
+capture) and was invoked via `&` from inside the delegate. So the general
+fix is a **factory-function pattern**: every continuation/completion
+scriptblock that used to be built inline in `$t1.BtnApply.Add_Click`/
+`$t2.BtnApply.Add_Click` (`$continueAfterDO`, `$continueAfterItem4`,
+`$onDODone`, `$onLangDone`) is now built by a dedicated factory function
+(`New-Tab2Continuation`, `New-Tab1Continuation`, `New-DOCompleteHandler`,
+`New-LangCompleteHandler`) that takes every needed control as an explicit
+parameter (bundled into one `$tab2Ctx`/`$tab1Ctx` context object per tab,
+built once as a plain assignment — not inside any closure — right after
+all the tab's controls exist) and returns the `.GetNewClosure()`'d
+scriptblock from its own ordinary function-call frame. `$onWingetDone`
+(nested *inside* `New-Tab2Continuation`'s returned scriptblock, itself
+invoked via `&` rather than as a raw delegate) needed no extra treatment
+beyond referencing `$Ctx`/the outer scriptblock's own parameters — that
+nesting case is exactly the validated "works fine" case above. Both
+`$t1.BtnApply.Add_Click`/`$t2.BtnApply.Add_Click` also got the same
+top-level try/catch safety net the old `$btnOK` had (reset
+`$batchState.Running`, re-enable `$dialogLock`, show a normal error
+`MessageBox`) — lost in the same refactor, restored here.
+
+**Do not go back to building any of these continuation/completion
+scriptblocks inline, directly inside `$t1.BtnApply.Add_Click`/
+`$t2.BtnApply.Add_Click`, reading outer controls as ambient closure
+variables** — even a plain (non-`$script:`) local variable will read as
+`$null` there, regardless of what this section's *previous* finding
+implied was safe. Route every new control the Tab 1/Tab 2 Apply flow
+needs to touch through `$tab1Ctx`/`$tab2Ctx` and a factory function
+instead.
+
+**Also fixed alongside this** (found while tracing the crash, a real,
+separate, confirmed bug): item 7's password change **never actually
+worked** — `Set-LocalAccountPassword`'s `-Password` parameter is
+`[securestring]`, but the call site passed `$tbPw1.Text` (a plain
+`[string]`) directly, which always throws a parameter-binding conversion
+error (`Cannot convert ... to type "System.Security.SecureString"`),
+silently caught and reported as a generic "รหัสผ่าน: Cannot convert..."
+line in the Apply summary. Fixed by converting explicitly first:
+`ConvertTo-SecureString -String $Ctx.TbPw1.Text -AsPlainText -Force`
+before calling `Set-LocalAccountPassword`. Don't pass a plain string to
+that parameter again.
+
+**A follow-up audit of the whole file (prompted by the crash above) found
+three more call sites invoking a function name that doesn't exist**,
+each silently caught by that item's own try/catch and reported as a
+generic error line — meaning these items never actually applied anything
+on a real machine, only reported failure, easy to miss in a busy Apply
+summary:
+- Item 5 (Hotkey): called `Set-InputHotkey`, but the real function is
+  `Set-InputHotkeyCode` (defined near `Get-InputHotkeyCode`). Fixed to
+  call the real name.
+- Item 6 (Time Zone): called `Set-TimeZoneById`, which was never
+  defined — the real function is `Set-CurrentTimeZoneId`. Fixed to call
+  the real name.
+- Item 4 (Display Language, "add Thai to the list" step only — the
+  install-a-new-pack path via `Start-LanguagePackJob`/`Install-Language`
+  was unaffected): called `Add-UiLanguage`, which was never a real
+  cmdlet or a function defined anywhere in this file. Fixed to do what
+  the comment already claimed was happening — `Get-WinUserLanguageList`,
+  `.Add('th-TH')`, `Set-WinUserLanguageList -LanguageList ... -Force`.
+  This one only broke on a machine that didn't already have Thai in its
+  language list, which is why it likely went unnoticed in testing.
+
+When adding or renaming a helper function in this file, grep the whole
+file for the old AND new name before considering the rename done —
+`Set-InputHotkeyCode`/`Set-CurrentTimeZoneId` prove a call site can go
+stale silently for a long time since the failure is caught and merely
+shown as a vague error message, not a crash.
+
+## UI redesign (collector .exe): WinForms → WPF, phase by phase
+
+### Status checkpoint (2026-07-30) — read this first when resuming
+
+**Not committed yet.** Everything below is uncommitted working-tree
+changes on top of `48e7e93` — `CLAUDE.md` and `client/ITAssetSync.ps1`
+only. Review the diff before committing; nothing has been split into
+separate commits per logical change yet.
+
+**Done this session, in order:**
+
+1. **Fixed a real production crash** in `Show-SystemSettingsDialog`
+   (Windows Config dialog): ticking item 7 (password change) and clicking
+   Apply threw an unhandled `System.Management.Automation.RuntimeException`
+   ("The property 'Text' cannot be found on this object") that froze the
+   whole dialog. Root cause and fix are fully written up under "Apply flow
+   hardening" → "2-tab redesign reintroduced this bug in a worse form" —
+   short version: `.GetNewClosure()` called *directly* inside an
+   `Add_Click` body captures nothing from the enclosing scope; fixed via a
+   factory-function pattern (`New-Tab2Continuation` etc.).
+2. **Full-file audit** turned up three more items that silently never
+   worked (function-name typos, each caught by its own try/catch and
+   reported as a vague error, easy to miss): item 5 (`Set-InputHotkey` →
+   `Set-InputHotkeyCode`), item 6 (`Set-TimeZoneById` →
+   `Set-CurrentTimeZoneId`), item 4's "add a new language" path
+   (`Add-UiLanguage`, never a real function → real
+   `Get/Set-WinUserLanguageList` calls). All three fixed. No other
+   `.GetNewClosure()`-in-delegate instances found elsewhere in the file.
+3. **UI redesign kicked off** (user-requested, explicit decision to move
+   off WinForms onto WPF — see the rationale in the paragraph below).
+   Style direction: flat blue/white, business-appropriate (user's choice
+   over a "modern card + shadow + rounded" option and a dark-mode-first
+   option).
+   - **Phase 1 — done**: shared design system
+     (`$script:WpfDesignSystemXaml` + `New-DesignedWindow`) plus
+     `Show-ServerSetupDialog`, `Show-LoginDialog`, and
+     `Show-RestartPrompt`/`Show-LogoutPrompt` (factored into one shared
+     `Show-CountdownConfirmDialog`). Smoke-tested headless (auto-Escape /
+     auto-Enter with mocked network calls) — all pass.
+   - **Phase 2 — done**: `Show-MainWindow` rebuilt in WPF. Two real bugs
+     found and fixed during this phase — see "Don't write `--` ... inside
+     an XML comment" and "Don't read a WPF `DatePicker.SelectedDate` ...
+     via `.Value`" under "Things to NOT do". Smoke-tested (window builds
+     and shows with mocked employee/department/AV data, no exceptions);
+     a live interactive preview was launched for the user with fake data
+     to visually check (not yet confirmed liked/disliked in this
+     session).
+   - **Phase 3 — done**: `Show-SystemSettingsDialog` rebuilt in WPF —
+     `TabControl` with two `TabItem`s ("ต้องรีสตาร์ทเครื่อง" / "ไม่ต้อง
+     รีสตาร์ทเครื่อง"), each a card-per-item `StackPanel` inside a `ScrollViewer`
+     over its own shared bottom Apply bar (status `TextBlock` +
+     `ProgressBar` + "เปิดใหม่แบบ Administrator"/Cancel/Apply buttons),
+     plus an overall version/admin-status footer. `Start-DOModeJob`/
+     `Start-LanguagePackJob`/`Start-WingetJob` now take WPF
+     `ProgressBar`/`TextBlock`/`TextBox` parameters and poll via
+     `System.Windows.Threading.DispatcherTimer` instead of
+     `System.Windows.Forms.Timer` (the Runspace/`BeginInvoke` half of each
+     job was already UI-framework-agnostic and is unchanged) —
+     `DispatcherTimer` has no `Dispose()` method, unlike `Forms.Timer`, so
+     every former `$timer.Dispose()` call was dropped, not translated.
+     `Start-WingetJob`'s `-ButtonsToDisable` now toggles `.IsEnabled`
+     instead of `.Enabled` (still typed loosely as `[object[]]` since it's
+     WPF-only content now). The factory-function pattern
+     (`New-Tab2Continuation`/`New-Tab1Continuation`/
+     `New-DOCompleteHandler`/`New-LangCompleteHandler`) carried over
+     unchanged in shape, just with WPF property names
+     (`.IsChecked`/`.IsEnabled`/`.IsIndeterminate` instead of
+     `.Checked`/`.Enabled`/`.Style='Marquee'`) — confirmed still
+     necessary: a `.GetNewClosure()` built directly inside a WPF
+     `Add_Click` body is exactly as broken as the WinForms case (see "The
+     `.GetNewClosure()`-inside-a-delegate bug applies here too").
+     RadioButtons use an explicit `GroupName` per group (`grpLocale`/
+     `grpDispLang`/`grpDO`/`grpHotkey`/`grpWU`) rather than relying on
+     WPF's implicit same-parent grouping, since nesting depth varies
+     across the item cards. Item 7's "แสดง/ซ่อน" password toggle has no
+     direct WPF equivalent (`PasswordBox` has no plain-text display mode)
+     — implemented as a `PasswordBox`/`TextBox` pair per field with only
+     one `Visible` at a time, toggled by the show/hide button (copying
+     `.Password`/`.Text` across on each toggle) and read at Apply time via
+     a new script-scoped `Get-PasswordFieldText` helper (kept at script
+     scope rather than nested in the dialog, for the same closure-safety
+     reason as every other nested-function risk documented above).
+     **Three pre-existing bugs found and fixed while porting** (none
+     introduced by this rewrite): (1) item 2's Apply call site passed a
+     nonexistent `-TargetMode` parameter to `Start-DOModeJob` (whose real
+     parameter is `-ModeName`, an `Internet`/`CdnOnly` string) and never
+     passed `-ProgressBar`/`-StatusLabel` at all — ticking item 2 and
+     clicking Apply would have thrown a parameter-binding error; (2) item
+     3's Apply handler called `Set-SystemLocale`, which was never a real
+     cmdlet (only `Set-WinSystemLocale` exists, already wrapped by the
+     existing `Set-SystemLocaleName` helper this same dialog's Get-side
+     already used) — same class of typo'd-cmdlet bug as the
+     `Set-InputHotkey`/`Set-TimeZoneById`/`Add-UiLanguage` ones fixed
+     earlier this session, confirmed via `Get-Command`; (3) item 1's
+     Apply handler validated the new computer name with its own inline
+     regex instead of calling the already-defined `Test-ValidComputerName`
+     — missing that function's all-digit and leading/trailing-hyphen
+     rejections. All three fixed in the WPF version.
+     **Tested headless**: the whole file loads (`ParseFile`/dot-source
+     with explicit UTF-8 decode) with no syntax errors; the dialog builds
+     and shows with no exceptions in both `elevated=$true` and
+     `elevated=$false` (mocked `Test-IsElevated`) states; every one of the
+     9 checkboxes (`cb1`-`cb9`) was toggled checked → unchecked from
+     outside via `Dispatcher.Invoke` + `FindName` with no exceptions
+     (exercises every item's enable/disable wiring); the password
+     show/hide toggle was exercised both directions. Deliberately **not**
+     tested: actually clicking an Apply button (would run real `Set-*`
+     system-modifying commands — `Rename-Computer`, `Set-TimeZone`,
+     `Set-LocalUser`, etc. — against this real dev machine) or the three
+     async jobs actually running — same real-machine-safety reasoning as
+     `test-syssettings.ps1` staying read-only.
+
+**Real `.exe` build + launch, done same session as Phase 3:**
+
+- App icon swapped: the old `settings.ico`/`settings.png` at the repo
+  root had already been deleted (by the user, in parallel, replacing the
+  branding — not something this session touched) and a new
+  `setting.ico` (singular) added. Renamed `setting.ico` → `settings.ico`
+  (matching the filename `client/build.ps1`/CLAUDE.md already document —
+  no code change needed) rather than updating `build.ps1` to look for a
+  different filename.
+- **Found and fixed a real `build.ps1` bug while rebuilding**: the
+  `finally` block's `Remove-Item $tempPs1` raced a file lock ps2exe
+  (confirmed genuinely v1.0.18 despite printing the stale "PS2EXE-GUI
+  v0.5.0.34" banner text baked into that module version's own source —
+  not actually the old broken build) still held on the temp file for a
+  moment after `Invoke-PS2EXE` returned, throwing "Cannot remove item...
+  being used by another process" and leaving `_ITAssetSync.build.ps1`
+  (gitignored, but holds the **real API token in cleartext**) sitting on
+  disk. Fixed with a short retry loop (5× / 500ms) around the delete,
+  with a loud warning if it still can't be removed after that — confirmed
+  fixed by rebuilding again immediately after, clean run, no leftover file.
+- **Rebuilt `client/output/ITAssetSync.exe`** with the real production
+  `client/config.json` (already filled in: real `webAppUrl`
+  `https://it-tools.bitsoft.app/exec`, real token, real server-signing
+  public key) — confirmed the embedded config actually round-tripped
+  (searched the compiled binary's bytes: the `##CONFIG_B64##` marker is
+  gone, a distinctive fragment of the real base64 config is present) and
+  confirmed the new icon is actually embedded (extracted the compiled
+  exe's icon via `System.Drawing.Icon`, matches the new artwork, not a
+  default/missing icon).
+- **Real end-to-end launch test against the live production backend** —
+  launched the actual compiled `.exe` (not dev-mode dot-sourcing): it
+  passed `Test-ServerAuthentic`'s real RSA signature check against the
+  real deployed backend (proving this build's embedded public key
+  matches the real private key currently live on production), found a
+  still-valid cached `session.json` next to the exe from a prior test
+  session and skipped straight to `Show-MainWindow` (Bearer session
+  restore working correctly), pulled real `getOptions`/`getAsset` data
+  from production, and rendered correctly — screenshot-verified: new
+  icon showing in the title bar/taskbar, correct v4.8 version string,
+  fields correctly locked (this test machine's asset already has a real
+  owner on file, so the whole form was correctly disabled per that
+  existing rule), DatePicker/ComboBox/Button styling all rendering as
+  designed. Closed via a real `WM_CLOSE` to the window (not a hard kill)
+  to exercise the normal close path — exited cleanly. **Did not** click
+  "ส่งข้อมูล" (Submit) — it was correctly disabled anyway (existing
+  owner), and regardless this session never intentionally exercises a
+  real mutating call against production.
+
+**Further real-machine verification, same session:**
+
+- **Fresh-login flow, for real**: copied the compiled `.exe` to an
+  isolated temp folder (no adjacent `session.json`, so no cached-session
+  shortcut) and launched it. Confirmed `Show-LoginDialog` renders
+  correctly against the *real* production backend — title bar shows the
+  new icon, "เชื่อมต่อ: https://it-tools.bitsoft.app" status line,
+  username/password fields, "เปลี่ยน URL ของเซิร์ฟเวอร์" link, all
+  styled per the design system. Closed via the dialog's own Cancel path
+  (not a hard kill) and confirmed the whole app exits instead of falling
+  through to the main window — matches the documented "login is
+  mandatory" behavior for real. Didn't attempt an actual login (no real
+  credentials to test with safely from here).
+- **Window resize / responsive layout, for real**: relaunched the real
+  `.exe` (cached session → straight to `Show-MainWindow`) and resized its
+  real window via `MoveWindow` across three sizes — 540×560 (the declared
+  `MinWidth`/`MinHeight` floor), 900×900, and 1300×1000 — capturing each
+  with `PrintWindow` (works even when the window isn't the foreground/on
+  a secondary monitor, which is where it happened to render this time).
+  All three held up: at the floor size the `ScrollViewer` scrolls with no
+  clipped controls and the bottom button row still fits un-wrapped; at
+  medium/wide sizes the `StackPanel MaxWidth="760"` correctly caps the
+  form's width and centers it instead of stretching fields absurdly wide,
+  and the disabled "ส่งข้อมูล" button visibly renders at the `Btn.Base`
+  style's 0.45-opacity disabled trigger. This is the core thing the whole
+  WinForms→WPF migration set out to fix (the old UI had zero
+  `Anchor`/layout-manager usage at all) — confirmed working across a
+  window-size range on this real display. Not yet tested: an actual
+  different-DPI-scaled monitor (this machine's available displays are
+  all the same scaling), which would need separate hardware to check.
+- **Item 5 (hotkey) — real Apply click, attempted and only partially
+  completed.** Tried hard to fully automate a real mouse click on the
+  compiled dialog's Apply button (SendInput at the button's actual screen
+  coordinates, after switching to Tab 2 and forcing layout) but hit a
+  genuine, reproducible PowerShell/WPF cross-thread automation deadlock
+  along the way, isolated and confirmed via a minimal repro: **a
+  scriptblock invoked via `Dispatcher.Invoke()` from a different
+  Runspace's thread deadlocks if it uses a PowerShell *pipeline* cmdlet
+  (`Where-Object`, `Select-Object`, etc.)** — those need the runspace's
+  pipeline-execution engine, which isn't available from the thread the
+  action actually runs on (the calling background thread is itself
+  blocked inside that same `Invoke` call). Plain language constructs
+  (`foreach`/`if`, property access, method calls, non-piped single
+  cmdlets like `New-Object`) don't hit this and run fine — useful to know
+  for any future WPF UI-automation test in this repo, not just this one.
+  Fixing that unblocked the harness, but a further, still-unresolved race
+  (the dialog's own construction — real `Get-AllTimeZones`/
+  `Get-LocalAccountsList`/`Test-WingetAvailable`/etc. calls — apparently
+  taking longer than expected before `ShowDialog()`'s message pump starts
+  actually draining queued `Dispatcher.Invoke` calls) meant the automated
+  click still didn't reliably land in the time available this session.
+  Given the effort already sunk was disproportionate to what's actually a
+  test-harness limitation (not evidence of an app bug — a real user click
+  runs natively on the UI thread and never hits any of this), settled for
+  verifying the **exact function `Show-SystemSettingsDialog`'s Apply
+  handler calls for item 5** directly instead:
+  `Set-InputHotkeyCode -Code '2'` then back to `'4'`, both confirmed via
+  `Get-InputHotkeyCode` round-tripping correctly on this real machine.
+  Combined with the dialog's own headless build/toggle verification from
+  the Phase 3 write-up above (checkbox wiring, closures, no exceptions),
+  this is strong but not 100%-identical evidence to an actual button
+  click — flagging the gap honestly rather than claiming more than was
+  verified.
+- Items 2 (Delivery Optimization) and 6 (Time Zone) need `$elevated =
+  $true` to even enable their checkboxes, and this session has no way to
+  click through a real UAC consent prompt (it runs on the secure desktop,
+  isolated from any input this session can send) — confirmed the current
+  shell is not elevated. Not attempted for this reason, not because
+  they're considered unsafe like items 1/7/8/9/10.
+
+**Next steps — still open (deliberately not attempted this session, needs
+a human at a real/disposable machine):**
+
+- Actually click through each of the 10 Windows Config items' Apply flow
+  in the compiled `.exe` while elevated (ideally on a disposable/VM
+  machine, given several are genuinely hard to reverse — rename, locale,
+  time zone, Windows Update, local account password) and confirm the two
+  async jobs (item 4 language pack, item 8 winget) still stream live
+  progress correctly under real `DispatcherTimer` polling. Everything
+  validated so far for this dialog is headless (build/toggle/close, no
+  Apply click, no elevation) — see the Phase 3 write-up above for why.
+  Deliberately not attempted from this session even on request to "do
+  what's doable next" — several of these items (local account password,
+  Windows Update, computer rename, SmartCleanAI's third-party script) are
+  hard/impossible to cleanly reverse and this session has no
+  disposable/VM machine to run them on instead of the real one.
+- Real different-DPI-scaled monitor check (see above) — needs hardware
+  this session doesn't have access to.
+- Optional polish, only if the user asks for it later: a full custom
+  `ControlTemplate` re-skin for `ComboBox`/`DatePicker` (currently "light
+  touch" property-only styling, see "UI redesign" → `Show-MainWindow`
+  specifics); dark mode (explicitly not requested — user picked the flat
+  blue/white option only).
+
+The collector's UI is being redesigned for a modern, flat blue/white look
+that's actually responsive across resolutions/DPI — audited and found the
+old WinForms UI used **zero** `Anchor`/`TableLayoutPanel`/`FlowLayoutPanel`/
+DPI-scaling anywhere, 100% hardcoded pixel `Point`/`Size` positions, which
+is why it looked fine at one resolution and broken at another. Decision
+(explicit, discussed with the user): migrate to WPF rather than
+"modernize WinForms in place" — WPF's device-independent units give real
+DPI correctness for free, `Grid`/`Star`-sizing gives real adaptive reflow,
+and `Style`/`ControlTemplate` give an actual shared design system, none of
+which WinForms does natively without a lot of fragile owner-draw code that
+still wouldn't look as polished. Business logic (Get-SystemInfo,
+Invoke-WebApp, every `Set-*`/`Test-*`/`Start-*Job` function) is UI-agnostic
+and untouched by this migration — only the presentation layer changes,
+window by window. WinForms and WPF coexist fine on the same STA thread as
+long as windows are only ever shown modally and sequentially (never
+nested/embedded in each other) — confirmed still works after this file
+started mixing both.
+
+**Migrated so far (all of it — the redesign is code-complete)**:
+`Show-ServerSetupDialog`, `Show-LoginDialog`,
+`Show-RestartPrompt`/`Show-LogoutPrompt` (the last two now share one
+factored-out `Show-CountdownConfirmDialog` helper instead of two
+near-duplicate control trees — see below), `Show-MainWindow`, and
+`Show-SystemSettingsDialog` (the largest one — 10 settings items across 2
+tabs, plus the async Runspace/`DispatcherTimer` job pattern — see the
+Phase 3 write-up in "Status checkpoint" above). No more WinForms `Form`s
+remain anywhere in this file — `System.Windows.Forms` is still loaded and
+used for `MessageBox`/`InputBox` (no WPF equivalent adopted for those, by
+design — see every WPF dialog's `[System.Windows.Forms.MessageBox]::Show`
+calls) and for `Screen`/`Cursor` if referenced elsewhere, but every actual
+window/dialog shown to the user is WPF now. Every migrated function keeps
+its exact original signature and return value, so no caller (entry point,
+`Ensure-LoggedIn`, `Show-SystemSettingsDialog`'s restart/logout calls)
+needed to change.
+
+### `Show-MainWindow` specifics
+
+The old `$script:y` manual pixel-position bookkeeping and the
+"toggle-button + shift every control below it by a hardcoded pixel
+amount" hack for the collapsible PC-info section are both gone entirely —
+replaced by a `StackPanel`-in-`ScrollViewer` layout and a native WPF
+`Expander` (`Section.Expander` style), which handle both concerns for
+free. A few WinForms features have no exact WPF equivalent and were
+reimplemented manually rather than skipped:
+
+- **Employee-name and email autocomplete** (`AutoCompleteMode.SuggestAppend`
+  in WinForms) has no built-in WPF equivalent for an editable `ComboBox`
+  or a `TextBox`. Reimplemented manually: a `TextChanged` handler finds
+  the first matching entry by prefix and sets `.Text` to the full match
+  with the added suffix selected (so typing continues to overwrite it,
+  tabbing away keeps it) — same UX as before. For `$cbUser` (an editable
+  `ComboBox`), the handler is attached via
+  `AddHandler([TextBoxBase]::TextChangedEvent, ...)` rather than a normal
+  `Add_TextChanged`, since an editable `ComboBox` has no such event of its
+  own — the event bubbles up from its internal `PART_EditableTextBox`
+  (confirmed by testing) and a plain `AddHandler` on the `ComboBox` itself
+  catches it. Both handlers use the same "guard flag + skip on the
+  synthetic re-entrant TextChanged" pattern `$script:emailUpdating`
+  already used for the pre-existing '@'-domain-append behavior, now
+  renamed `$script:userAutoUpdating` / kept as `$script:emailUpdating` for
+  the two respective fields — don't remove either guard, or setting
+  `.Text` to complete the suggestion re-triggers the same handler
+  recursively.
+- **`DateTimePicker` → `DatePicker`, `CheckBox.Checked`/`CheckedChanged` →
+  `IsChecked`/`Checked`+`Unchecked`.** WPF's `CheckBox` has no single
+  `CheckedChanged`-equivalent event — `Checked` and `Unchecked` fire
+  separately, both in response to `IsChecked` changing for *any* reason
+  (user click or programmatic set), unlike `Click` (interaction only) —
+  confirmed by testing that `Click` does **not** fire when `IsChecked` is
+  set from code, so `Checked`/`Unchecked` (wired to the same handler
+  scriptblock in both cases) is the correct equivalent, not `Click`.
+- **`DatePicker`'s default display format follows the OS locale** rather
+  than the WinForms version's explicit `dd/MM/yyyy` `CustomFormat` — WPF's
+  `DatePicker` has no direct custom-format-string property. Not a
+  functional regression (the submitted payload format is unaffected,
+  still built explicitly via `.ToString('yyyy-MM-dd')`), just a cosmetic
+  difference worth knowing about; a custom format would need a
+  `TextBox`-in-`Popup` reimplementation of `DatePicker` if ever wanted.
+- **`ComboBox`/`DatePicker`/`CheckBox` got "light touch" styling only**
+  (colors, spacing, typography via plain `Setter`s), not a full
+  `ControlTemplate` re-skin — see the `Input.ComboBox`/`Input.DatePicker`/
+  `Input.CheckBox` style comments. Their native WPF chrome is already
+  reasonably flat; a fully custom popup/glyph re-skin is a nice-to-have
+  for a later polish pass, not required to read as "modern" next to the
+  fully re-templated `TextBox`/`Button`/`Card`.
+
+### Design system (`$script:WpfDesignSystemXaml` + `New-DesignedWindow`)
+
+One shared XAML fragment — colors (`Brush.*`), typography (`Text.*`
+TextBlock styles), `Input.TextBox`/`Input.PasswordBox` (rounded,
+focus-highlighted via a custom `ControlTemplate`), `Btn.Primary`/
+`Btn.Secondary`/`Btn.Danger`/`Btn.Link` (rounded, hover/pressed/disabled
+via opacity triggers on one shared `Btn.Base` template), and `Card` (a
+`Border` style with `CornerRadius`, subtle `DropShadowEffect` — the one
+visual container every dialog's content sits inside). Palette: flat
+blue-on-white business look, requested by the user over "modern
+glassmorphism" or a dark-mode-first design.
+
+- **Every WPF window in this file must be built through
+  `New-DesignedWindow -WindowXaml $xaml`, never a raw
+  `[Windows.Markup.XamlReader]::Parse(...)` call** — the function textually
+  splices `$script:WpfDesignSystemXaml` into a literal
+  `<!--DESIGN_SYSTEM-->` placeholder comment that must sit inside the
+  window's own `<Window.Resources>` block, then parses the result. This
+  has to happen **before** parsing, not after — `StaticResource` lookups
+  resolve during `XamlReader.Parse()` itself, so attaching a shared
+  `ResourceDictionary` via `Window.Resources.MergedDictionaries.Add(...)`
+  *after* parsing would be too late for any `StaticResource` reference in
+  that window's own markup (would need `DynamicResource` everywhere
+  instead, deferring resolution to first render — the splice approach
+  avoids that tradeoff entirely and keeps every style reference a plain,
+  fast `StaticResource`).
+- A style/palette change in one place (`$script:WpfDesignSystemXaml`)
+  reaches every window built after it without touching each window's own
+  XAML — that's the actual point of factoring it out at all.
+- **`TextBox` and `PasswordBox` get separate, near-identical `Style`
+  entries** (`Input.TextBox` / `Input.PasswordBox`) rather than one shared
+  style via `BasedOn` + `TargetType="Control"` — kept deliberately
+  explicit/duplicated for clarity over cleverness on the first pass; both
+  templates need a `PART_ContentHost`-named element (the real template
+  part name both controls expect for their text-editing surface).
+
+### The `.GetNewClosure()`-inside-a-delegate bug applies here too
+
+See "2-tab redesign reintroduced this bug" above — this is a PowerShell
+scoping bug, not a WinForms one, so it applies identically to a WPF
+`Button.Add_Click({...})`. None of the WPF dialogs built so far use
+`.GetNewClosure()` at all — every handler is a plain scriptblock reading
+outer variables (`$window`, `$tbUrl`, `$lblStatus`, etc.) directly, which
+is the safe pattern (confirmed working throughout this whole file already,
+for hundreds of other handlers). **The moment any future WPF dialog needs
+a completion callback invoked from outside its own `ShowDialog()` call
+stack** (e.g. a background job's `-OnComplete`, matching the
+`Start-DOModeJob`/`Start-LanguagePackJob`/`Start-WingetJob` pattern used by
+`Show-SystemSettingsDialog`) — that callback **must** be built via the
+same factory-function pattern (explicit parameters, `.GetNewClosure()`
+called from inside a normal function call, never directly inside the
+`Add_Click` body) or it will silently read every captured variable as
+`$null`, exactly like the item 7 crash did. `Show-CountdownConfirmDialog`
+sidesteps this entirely for its own `$OnConfirm` — that's a plain
+scriptblock **parameter** of the function (not built via `GetNewClosure()`
+inside a delegate at all), so the Yes button's handler reading it directly
+is already safe, same as every other direct-read handler in this file.
+
+### `DispatcherTimer`, not `System.Windows.Forms.Timer`, for WPF countdowns
+
+`Show-CountdownConfirmDialog` (backing both `Show-RestartPrompt` and
+`Show-LogoutPrompt`) uses `System.Windows.Threading.DispatcherTimer` —
+the WPF equivalent, ticking on the same UI-thread `Dispatcher` a WPF
+window's message pump already runs on. **When `Show-SystemSettingsDialog`
+eventually migrates to WPF, its `Start-DOModeJob`/`Start-LanguagePackJob`/
+`Start-WingetJob` background-Runspace-plus-Timer-polling pattern (see
+"Windows Config dialog" above) needs the same
+`System.Windows.Forms.Timer` → `DispatcherTimer` swap** — the
+Runspace/`BeginInvoke` half of that architecture is UI-framework-agnostic
+and doesn't need to change, only the polling timer that drains it on the
+UI thread does.
+
+### `PasswordBox.Password`, not `.Text`
+
+WPF's `PasswordBox` has no `Text` property (by design, so a stray binding
+or debugger watch can't leak the value) — read it via `.Password`.
+`Show-LoginDialog`'s login handler reads `$tbPass.Password`, not
+`$tbPass.Text`; don't "fix" this back to `.Text`, it doesn't exist and
+would throw a property-not-found error identical in shape to the item 7
+crash, for an unrelated reason.
+
+### Repo source stays BOM-less UTF-8 — dev-mode testing must decode explicitly
+
+`client/ITAssetSync.ps1` has never had a UTF-8 BOM in the repo (confirmed
+via `git show HEAD` — this is not a regression). `build.ps1` already
+handles this correctly: it reads the source via
+`[System.IO.File]::ReadAllText($srcPath, [Text.Encoding]::UTF8)` (explicit
+UTF-8, bypassing the system's default codepage), injects the config, then
+writes the **temp** file ps2exe actually compiles with an explicit UTF-8
+BOM (`[System.Text.UTF8Encoding]::new($true)`) — so the shipped `.exe`
+always has correctly-decoded Thai text regardless of the machine's locale.
+Plain `. .\ITAssetSync.ps1` dot-sourcing (or any ad-hoc dev-mode test) does
+**not** get this treatment and will mojibake every Thai string into
+garbage that fails to parse — confirmed while building the WPF headless
+smoke tests for this migration. Any future test harness that dot-sources
+this file directly must read it the same explicit-UTF8 way first:
+```powershell
+$srcText = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+. ([scriptblock]::Create($srcText))
+```
+Don't add a BOM to the committed source file to "fix" this — that would
+change what every other tool (git, editors) sees as the file's encoding
+for no benefit, since `build.ps1` already handles the real compiled-output
+path correctly on its own.
 
 ## Asset edit form: `pc_name` is the one collector-reported field that's
 web-editable
@@ -2759,6 +3305,27 @@ non-local server, including your own legitimate one.
 `Test-ServerAuthentic` skips the signature check entirely for
 `127.0.0.1`/`localhost` URLs (same dev-build exception `build.ps1` already
 uses for the placeholder-token check), so day-to-day local backend
+work unaffected.
+
+**Optional: build an installer** with Inno Setup 6
+(`client/installer.iss`) — wraps the already-built
+`client/output/ITAssetSync.exe` in a per-user (no admin required)
+installer + Start Menu shortcut + uninstaller, for orgs that want a
+normal install flow instead of copying the raw `.exe` around by hand.
+Must run `build.ps1` first (this script does not embed config itself,
+it only packages whatever's already at `client/output/ITAssetSync.exe`):
+```powershell
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" client\installer.iss
+# output: client\output\ITAssetSync-Setup-v<version>.exe (gitignored, same as the raw exe)
+```
+Installs to `{localappdata}\Programs\ITAssetSync` (not Program Files) —
+deliberate, matches the app's existing no-admin-required philosophy
+(Windows Config's own actions are individually elevation-gated per item;
+the base collector never needs admin just to run). `AppVersion` in
+`installer.iss` is a separate literal from `$script:APP_VERSION` in
+`ITAssetSync.ps1` — there is no automatic link, bump both together.
+Verified end-to-end: silent install (`/VERYSILENT`) places the exe +
+generates a working uninstaller; silent uninstall removes it cleanly.
 development is unaffected either way.
 
 ## Things to NOT do
@@ -3214,6 +3781,69 @@ development is unaffected either way.
   safety net around the finalization `.Tag`/`.Close()` calls either — a
   failure there must show an error and unlock the dialog, not freeze the
   whole app into an unhandled-exception dialog.
+- Don't build `$continueAfterDO`/`$continueAfterItem4`/`$onDODone`/
+  `$onLangDone` (or any future Tab 1/Tab 2 Apply continuation) inline
+  directly inside `$t1.BtnApply.Add_Click`/`$t2.BtnApply.Add_Click`,
+  reading outer controls (`$t1`/`$t2`, any `$cbN`/`$tbN`/`$rbN`, etc.) as
+  ambient closure variables — see "2-tab redesign reintroduced this bug"
+  under "Apply flow hardening". Confirmed by testing: `.GetNewClosure()`
+  called *directly* inside an Add_Click delegate body captures **nothing**
+  from the enclosing scope, not just `$script:`-qualified variables as the
+  original finding above showed — every plain local reads back as `$null`
+  too. Route new controls through `$tab1Ctx`/`$tab2Ctx` and build any new
+  continuation via a factory function (`New-Tab2Continuation`-style: a
+  normal function that takes the context object as a parameter and
+  returns the `.GetNewClosure()`'d scriptblock from its own call frame) —
+  that's the only construction proven safe.
+- Don't pass `$tbPw1.Text` (or any plain string) directly to
+  `Set-LocalAccountPassword -Password` — it's typed `[securestring]` and
+  a plain string always throws a parameter-binding conversion error
+  (silently caught and reported as a confusing "Cannot convert..." line
+  in the Apply summary, meaning item 7 never actually changed anything).
+  Convert with `ConvertTo-SecureString -String ... -AsPlainText -Force`
+  first.
+- Don't build a new WPF window via a raw `[Windows.Markup.XamlReader]::Parse(...)`
+  call — see "UI redesign (collector .exe)". Always go through
+  `New-DesignedWindow -WindowXaml $xaml` (with a literal
+  `<!--DESIGN_SYSTEM-->` placeholder inside that window's own
+  `<Window.Resources>`) so it picks up the shared palette/styles, and so
+  `StaticResource` lookups resolve correctly at parse time.
+- Don't build a WPF completion callback (a background job's `-OnComplete`,
+  matching `Start-DOModeJob`/`Start-LanguagePackJob`/`Start-WingetJob`)
+  by calling `.GetNewClosure()` directly inside a WPF `Add_Click` body —
+  see "The `.GetNewClosure()`-inside-a-delegate bug applies here too"
+  under "UI redesign". This is a PowerShell scoping bug, not a WinForms
+  one; it will silently null out every captured variable in a WPF button
+  handler exactly like it did for `$t1`/`$t2` in `Show-SystemSettingsDialog`.
+  Use the same factory-function pattern.
+- Don't read a WPF `PasswordBox`'s value via `.Text` — it doesn't have
+  that property. Use `.Password`.
+- Don't add a UTF-8 BOM to the committed `client/ITAssetSync.ps1` to "fix"
+  dev-mode dot-sourcing mojibake — see "Repo source stays BOM-less UTF-8"
+  under "UI redesign". `build.ps1` already reads the BOM-less source
+  correctly and writes the ps2exe-fed temp file with a BOM itself; any
+  test harness that dot-sources the raw source directly must decode it
+  explicitly as UTF-8 first instead.
+- Don't write `--` (two hyphens) anywhere inside an XML `<!-- -->` comment
+  in `$script:WpfDesignSystemXaml` or any window's own XAML string — the
+  XML spec forbids `--` inside a comment's body (not just at the
+  boundaries), and `[Windows.Markup.XamlReader]::Parse()` throws "An XML
+  comment cannot contain '--'" for it. Confirmed hit while writing the
+  Show-MainWindow design-system additions: several explanatory comments
+  used `--` the same way the surrounding PowerShell `#` comments do (e.g.
+  "rewrite -- WPF's native chrome..."), which is fine in a `#` comment but
+  not inside `<!-- -->`. Use a period, semicolon, or em dash instead of
+  `--` inside any XAML comment.
+- Don't read a WPF `DatePicker.SelectedDate` (or any `Nullable<T>`
+  property) via `.Value` in PowerShell. .NET boxes a `Nullable<T>` with
+  `HasValue=true` as a plain boxed `T`, not a boxed `Nullable<T>` wrapper —
+  so PowerShell sees a bare `[DateTime]` with no `.Value` member.
+  `$dpExpire.SelectedDate.Value` silently reads back `$null` (a missing
+  member GET returns null rather than throwing), and calling `.ToString(...)`
+  on that `$null` throws "You cannot call a method on a null-valued
+  expression" — confirmed by testing, this hit both `Update-Preview` and
+  the submit payload builder in `Show-MainWindow`. Use
+  `$dpExpire.SelectedDate.ToString(...)` directly, no `.Value`.
 - Don't skip the verification step in `Set-WindowsUpdateEnabled` (item 9,
   "Windows Update") — see "Windows Config dialog". Each of its three layers
   (AU policy registry, `wuauserv` service, scheduled tasks) is individually
@@ -3417,6 +4047,9 @@ development is unaffected either way.
 ```powershell
 # Build collector .exe (Windows build machine)
 powershell -ExecutionPolicy Bypass -File client\build.ps1
+
+# Optional: package that exe into an installer (Inno Setup 6)
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" client\installer.iss
 
 # Run backend locally for development
 cd platform\backend

@@ -85,5 +85,21 @@ try {
     Write-Host "Build complete: $outExe" -ForegroundColor Green
 }
 finally {
-    if (Test-Path $tempPs1) { Remove-Item $tempPs1 -Force }
+    # ps2exe (confirmed on v1.0.18, not just the old v0.5.0.34 this repo has
+    # otherwise moved past -- its banner text is just stale) can still hold a
+    # handle on the input file for a moment after Invoke-PS2EXE returns,
+    # racing this cleanup and throwing "Cannot remove item ... being used by
+    # another process." Retry briefly instead of failing the whole build over
+    # a file lock that clears within a second -- $tempPs1 has the real API
+    # token embedded in cleartext, so it should never linger on disk.
+    if (Test-Path $tempPs1) {
+        $removed = $false
+        for ($i = 0; $i -lt 5 -and -not $removed; $i++) {
+            try { Remove-Item $tempPs1 -Force -ErrorAction Stop; $removed = $true }
+            catch { Start-Sleep -Milliseconds 500 }
+        }
+        if (-not $removed) {
+            Write-Host "Warning: could not remove $tempPs1 (still locked) -- delete it manually, it contains the real token in cleartext." -ForegroundColor Yellow
+        }
+    }
 }
