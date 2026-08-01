@@ -141,6 +141,7 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
         "PRIORITIES": Priority.ALL,
         "PRIORITY_LABELS": Priority.LABELS,
         "ROLES": Role.ALL,
+        "ROLE_LABELS": UserRole.LABELS,
         # Thai labels for the 3 ticket statuses
         "STATUS_LABELS": {
             "stalled": "งานค้าง",
@@ -1399,6 +1400,11 @@ def users_delete_signature(user_id: int, db: Session = Depends(get_db)):
     if user:
         user.signature = None
         user.signature_mime = None
+        # Deleting the active verifier's own signature must clear the
+        # setting too -- otherwise the toggle would show ON and disabled
+        # at once (a contradictory state) until someone else is picked.
+        if runtime_config.verifier_signature_user_id(db) == user_id:
+            runtime_config.set_value(db, runtime_config.KEY_VERIFIER_SIGNATURE_USER_ID, "")
         db.commit()
     return flash(_USERS_FLASH_URL, "ลบลายเซ็นแล้ว")
 
@@ -1423,6 +1429,8 @@ def settings_verifier_signature(request: Request, db: Session = Depends(get_db),
         target = db.get(User, int(uid))
         if not target or target.role != UserRole.SUPERVISOR:
             return flash(_USERS_FLASH_URL, "เลือกได้เฉพาะผู้ใช้ที่เป็นหัวหน้า", "danger")
+        if not target.signature:
+            return flash(_USERS_FLASH_URL, "ผู้ใช้นี้ยังไม่ได้อัปโหลดลายเซ็น", "danger")
     runtime_config.set_value(db, runtime_config.KEY_VERIFIER_SIGNATURE_USER_ID, uid)
     db.commit()
     return flash(_USERS_FLASH_URL, "บันทึกลายเซ็นผู้ตรวจสอบแล้ว")

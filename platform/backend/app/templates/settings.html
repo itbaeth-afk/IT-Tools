@@ -82,47 +82,20 @@
   {# ===== 2. เจ้าหน้าที่ดูแลระบบ (Users) ===== #}
   <div class="tab-pane fade {% if active_tab=='staff' %}show active{% endif %}" id="tab-staff" role="tabpanel">
 
-    {% if is_supervisor %}
-    <div class="card mb-3">
+    <div class="card">
       <div class="card-body">
-        <h2 class="card-title h5"><i class="bi bi-vector-pen"></i> ลายเซ็นผู้ตรวจสอบสำหรับใบพิมพ์</h2>
-        <p class="text-muted small mb-3">
-          เลือกว่าลายเซ็นของหัวหน้าคนไหนจะแสดงเป็น "ผู้ตรวจสอบ" บนใบพิมพ์ F-IT-01 ทุกใบ
-        </p>
-        <form method="post" action="/settings/verifier-signature" class="d-flex flex-wrap align-items-center gap-3">
-          <select class="form-select" name="user_id" style="max-width:280px" onchange="this.form.submit()">
-            <option value="">-- ไม่ใช้ลายเซ็น --</option>
-            {% for u in users %}
-            {% if u.role == 'supervisor' %}
-            <option value="{{ u.id }}" {% if verifier_signature_user_id == u.id %}selected{% endif %}>
-              {{ u.full_name or u.username }}
-            </option>
-            {% endif %}
-            {% endfor %}
-          </select>
-          {% for u in users %}
-          {% if u.id == verifier_signature_user_id %}
-            {% if u.signature %}
-              <img src="/users/{{ u.id }}/signature-image" alt="ลายเซ็นผู้ตรวจสอบที่เลือกไว้" style="max-height:40px;">
-            {% else %}
-              <small class="text-warning"><i class="bi bi-exclamation-triangle"></i> คนนี้ยังไม่ได้อัปโหลดลายเซ็น (แก้ไขที่รายชื่อด้านล่าง)</small>
-            {% endif %}
-          {% endif %}
-          {% endfor %}
-        </form>
-      </div>
-    </div>
-    {% endif %}
-
-    <div class="d-flex justify-content-end mb-3 flex-wrap gap-2">
-      <a href="/settings/audit" class="btn btn-outline-secondary">
-        <i class="bi bi-shield-shaded" aria-hidden="true"></i> ประวัติเข้าสู่ระบบ
-      </a>
-      <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newUserModal">
-        <i class="bi bi-person-plus" aria-hidden="true"></i> เพิ่มเจ้าหน้าที่
-      </button>
-    </div>
-    <div class="table-wrap">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+          <h2 class="card-title h5 mb-0"><i class="bi bi-people"></i> รายชื่อเจ้าหน้าที่ดูแลระบบ</h2>
+          <div class="d-flex flex-wrap gap-2">
+            <a href="/settings/audit" class="btn btn-outline-secondary">
+              <i class="bi bi-shield-shaded" aria-hidden="true"></i> ประวัติเข้าสู่ระบบ
+            </a>
+            <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newUserModal">
+              <i class="bi bi-person-plus" aria-hidden="true"></i> เพิ่มเจ้าหน้าที่
+            </button>
+          </div>
+        </div>
+        <div class="table-wrap">
       <div class="table-responsive">
         <table class="table align-middle mb-0">
           <thead>
@@ -141,7 +114,7 @@
                 {% if u.full_name %}<small class="text-muted">{{ u.full_name }}</small>{% endif %}
               </td>
               <td class="d-none d-md-table-cell">
-                <span class="badge bg-secondary">{% if u.role=='supervisor' %}หัวหน้า{% else %}แอดมิน{% endif %}</span>
+                <span class="badge bg-secondary">{{ ROLE_LABELS.get(u.role, u.role) }}</span>
               </td>
               <td class="text-center">
                 {% if u.is_locked %}
@@ -203,7 +176,7 @@
                             <select class="form-select" id="role-{{ u.id }}" name="role">
                               {% for r in ROLES %}
                               <option value="{{ r }}" {% if u.role==r %}selected{% endif %}>
-                                {% if r=='supervisor' %}หัวหน้า{% else %}แอดมิน{% endif %}
+                                {{ ROLE_LABELS.get(r, r) }}
                               </option>
                               {% endfor %}
                             </select>
@@ -229,8 +202,10 @@
                         <div class="d-flex gap-2">
                           <input class="form-control {% if edit_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"
                                  id="tg-{{ u.id }}" name="telegram_chat_id"
+                                 inputmode="numeric" pattern="[0-9]*"
+                                 oninput="this.value = this.value.replace(/[^0-9]/g, '')"
                                  value="{{ form_values.telegram_chat_id if (edit_open and form_values) else (u.telegram_chat_id or '') }}"
-                                 placeholder="ตัวเลข Telegram ID">
+                                 placeholder="Telegram ID">
                           <button class="btn btn-outline-secondary text-nowrap"><i class="bi bi-check2"></i> บันทึก</button>
                         </div>
                         {% if edit_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.telegram_chat_id }}</div>{% endif %}
@@ -239,36 +214,91 @@
 
                     <div class="border rounded p-3 mb-3">
                       <h3 class="h6 mb-3">สถานะการใช้งาน</h3>
-                      <div class="d-flex flex-wrap gap-4">
-                        <form method="post" action="/users/{{ u.id }}/toggle-active" class="d-flex align-items-center gap-2">
-                          <button class="btn btn-sm {% if u.is_active %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
-                                  {% if u.id == current_user_id %}disabled{% endif %}>
-                            <i class="bi {{ 'bi-toggle-on' if u.is_active else 'bi-toggle-off' }}"></i>
-                          </button>
+                      <div class="d-flex flex-column">
+
+                        <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
                           <span class="small">ใช้งานบัญชี</span>
-                        </form>
-                        <form method="post" action="/users/{{ u.id }}/toggle-available" class="d-flex align-items-center gap-2">
-                          <button class="btn btn-sm {% if u.is_available %}btn-outline-success{% else %}btn-outline-secondary{% endif %}">
-                            <i class="bi {{ 'bi-toggle-on' if u.is_available else 'bi-toggle-off' }}"></i>
-                          </button>
+                          <form method="post" action="/users/{{ u.id }}/toggle-active" class="m-0">
+                            <button class="btn btn-sm {% if u.is_active %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
+                                    {% if u.id == current_user_id %}disabled{% endif %}>
+                              <i class="bi {{ 'bi-toggle-on' if u.is_active else 'bi-toggle-off' }}"></i>
+                            </button>
+                          </form>
+                        </div>
+
+                        <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
                           <span class="small">ว่างรับงาน (โหมดตามลำดับ)</span>
-                        </form>
-                        <form method="post" action="/users/{{ u.id }}/toggle-notify-telegram" class="d-flex align-items-center gap-2">
-                          <button class="btn btn-sm {% if u.notify_telegram %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
-                                  {% if not u.telegram_chat_id %}disabled{% endif %}
-                                  title="{% if not u.telegram_chat_id %}ผูก Telegram ID ก่อนจึงจะรับแจ้งเตือนได้{% endif %}">
-                            <i class="bi {{ 'bi-toggle-on' if u.notify_telegram else 'bi-toggle-off' }}"></i>
-                          </button>
+                          <form method="post" action="/users/{{ u.id }}/toggle-available" class="m-0">
+                            <button class="btn btn-sm {% if u.is_available %}btn-outline-success{% else %}btn-outline-secondary{% endif %}">
+                              <i class="bi {{ 'bi-toggle-on' if u.is_available else 'bi-toggle-off' }}"></i>
+                            </button>
+                          </form>
+                        </div>
+
+                        <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
                           <span class="small">รับแจ้งเตือน Telegram</span>
-                        </form>
-                        <form method="post" action="/users/{{ u.id }}/toggle-notify-email" class="d-flex align-items-center gap-2">
-                          <button class="btn btn-sm {% if u.notify_email %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
-                                  {% if not u.email %}disabled{% endif %}
-                                  title="{% if not u.email %}กรอกอีเมลก่อนจึงจะรับแจ้งเตือนทางอีเมลได้{% endif %}">
-                            <i class="bi {{ 'bi-toggle-on' if u.notify_email else 'bi-toggle-off' }}"></i>
-                          </button>
+                          <form method="post" action="/users/{{ u.id }}/toggle-notify-telegram" class="m-0">
+                            {% if not u.telegram_chat_id %}
+                            <span class="d-inline-block" tabindex="0"
+                                  data-bs-toggle="tooltip" data-bs-placement="top"
+                                  title="ผูก Telegram ID ก่อนจึงจะรับแจ้งเตือนได้">
+                              <button class="btn btn-sm btn-outline-secondary" disabled style="pointer-events: none;">
+                                <i class="bi bi-toggle-off"></i>
+                              </button>
+                            </span>
+                            {% else %}
+                            <button class="btn btn-sm {% if u.notify_telegram %}btn-outline-success{% else %}btn-outline-secondary{% endif %}">
+                              <i class="bi {{ 'bi-toggle-on' if u.notify_telegram else 'bi-toggle-off' }}"></i>
+                            </button>
+                            {% endif %}
+                          </form>
+                        </div>
+
+                        <div class="d-flex justify-content-between align-items-center py-2 {% if u.role == 'supervisor' %}border-bottom{% endif %}">
                           <span class="small">รับแจ้งเตือนทาง Email</span>
-                        </form>
+                          <form method="post" action="/users/{{ u.id }}/toggle-notify-email" class="m-0">
+                            {% if not u.email %}
+                            <span class="d-inline-block" tabindex="0"
+                                  data-bs-toggle="tooltip" data-bs-placement="top"
+                                  title="โปรดระบุ Email ก่อนใช้งาน">
+                              <button class="btn btn-sm btn-outline-secondary" disabled style="pointer-events: none;">
+                                <i class="bi bi-toggle-off"></i>
+                              </button>
+                            </span>
+                            {% else %}
+                            <button class="btn btn-sm {% if u.notify_email %}btn-outline-success{% else %}btn-outline-secondary{% endif %}">
+                              <i class="bi {{ 'bi-toggle-on' if u.notify_email else 'bi-toggle-off' }}"></i>
+                            </button>
+                            {% endif %}
+                          </form>
+                        </div>
+
+                        {% if u.role == 'supervisor' %}
+                        {% set is_verifier = (u.id == verifier_signature_user_id) %}
+                        {% set current_verifier = (users | selectattr('id', 'equalto', verifier_signature_user_id) | list | first) if (verifier_signature_user_id and not is_verifier) else None %}
+                        {% set verifier_signature_user_name = (current_verifier.full_name or current_verifier.username) if current_verifier else '' %}
+                        <div class="d-flex justify-content-between align-items-center py-2">
+                          <span class="small">ใช้ลายเซ็น</span>
+                          <form method="post" action="/settings/verifier-signature" class="m-0"
+                                {% if not is_verifier and verifier_signature_user_id %}onsubmit="return confirm('มีการใช้งานลายเซ็นของ {{ verifier_signature_user_name }} อยู่ ต้องการปิดใช้งานและแทนที่ด้วยลายเซ็นนี้หรือไม่?')"{% endif %}>
+                            <input type="hidden" name="user_id" value="{{ '' if is_verifier else u.id }}">
+                            {% if not u.signature %}
+                            <span class="d-inline-block" tabindex="0"
+                                  data-bs-toggle="tooltip" data-bs-placement="top"
+                                  title="จำเป็นต้อง upload รูปภาพลายเซ็นก่อน">
+                              <button class="btn btn-sm btn-outline-secondary" disabled style="pointer-events: none;">
+                                <i class="bi bi-toggle-off"></i>
+                              </button>
+                            </span>
+                            {% else %}
+                            <button class="btn btn-sm {% if is_verifier %}btn-outline-success{% else %}btn-outline-secondary{% endif %}">
+                              <i class="bi {{ 'bi-toggle-on' if is_verifier else 'bi-toggle-off' }}"></i>
+                            </button>
+                            {% endif %}
+                          </form>
+                        </div>
+                        {% endif %}
+
                       </div>
                     </div>
 
@@ -337,6 +367,8 @@
             {% endfor %}
           </tbody>
         </table>
+      </div>
+    </div>
       </div>
     </div>
   </div>
@@ -1734,8 +1766,8 @@
         <div class="mb-3"><label class="form-label">ตำแหน่ง</label>
           {% set cur_role = form_values.role if (new_user_open and form_values) else 'admin' %}
           <select class="form-select" name="role">
-            <option value="admin" {% if cur_role=='admin' %}selected{% endif %}>แอดมิน</option>
-            <option value="supervisor" {% if cur_role=='supervisor' %}selected{% endif %}>หัวหน้า</option>
+            <option value="admin" {% if cur_role=='admin' %}selected{% endif %}>{{ ROLE_LABELS.get('admin') }}</option>
+            <option value="supervisor" {% if cur_role=='supervisor' %}selected{% endif %}>{{ ROLE_LABELS.get('supervisor') }}</option>
           </select></div>
         <div class="mb-3"><label class="form-label">Telegram ID</label>
           <input class="form-control {% if new_user_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"

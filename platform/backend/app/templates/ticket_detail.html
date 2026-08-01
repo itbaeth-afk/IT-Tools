@@ -77,7 +77,7 @@
             </div>
             {% if e.note %}<div>{{ e.note }}</div>{% endif %}
             <small>{{ e.actor or 'system' }}
-              {% if e.type == 'comment' and e.actor in supervisor_usernames %}<span class="badge bg-secondary">หัวหน้า</span>{% endif %}
+              {% if e.type == 'comment' and e.actor in supervisor_usernames %}<span class="badge bg-secondary">{{ ROLE_LABELS.get('supervisor') }}</span>{% endif %}
               · {{ e.created_at.strftime('%Y-%m-%d %H:%M') if e.created_at else '' }}</small>
           </li>
           {% else %}
@@ -101,7 +101,7 @@
             <option value="">-- เลือกแอดมิน --</option>
             {% for s in staff %}
             <option value="{{ s.id }}" {% if ticket.assigned_user_id == s.id %}selected{% endif %}>
-              {{ s.full_name or s.username }} ({% if s.role == 'supervisor' %}หัวหน้า{% else %}แอดมิน{% endif %}){% if not s.is_available %} · ไม่ว่าง{% endif %}
+              {{ s.full_name or s.username }} ({{ ROLE_LABELS.get(s.role, s.role) }}){% if not s.is_available %} · ไม่ว่าง{% endif %}
             </option>
             {% endfor %}
           </select>

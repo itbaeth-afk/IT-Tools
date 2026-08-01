@@ -719,6 +719,7 @@ class UserRole:
     SUPERVISOR = "supervisor"   # หัวหน้า — can reassign work to anyone
     ADMIN = "admin"             # แอดมิน — handles tickets
     ALL = (SUPERVISOR, ADMIN)
+    LABELS = {SUPERVISOR: "Manager", ADMIN: "Admin"}
 
 
 # Tunables for the failed-login lockout policy.

@@ -78,7 +78,7 @@
       <div class="app-user-head">
         <div class="app-user-fullname">{{ topbar.me.full_name or topbar.me.username }}</div>
         <div class="app-user-role">
-          {% if topbar.me.role == 'supervisor' %}หัวหน้า{% else %}แอดมิน{% endif %}
+          {{ ROLE_LABELS.get(topbar.me.role, topbar.me.role) }}
         </div>
       </div>
 

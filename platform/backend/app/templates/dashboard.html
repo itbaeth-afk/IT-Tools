@@ -393,7 +393,7 @@
           <div class="bar-row {% if n >= workload_max and workload_max > 0 %}warn{% endif %}">
             <div class="text-truncate" title="{{ display }}">
               {{ display }}
-              {% if u.role == 'supervisor' %}<small class="text-primary">หัวหน้า</small>{% endif %}
+              {% if u.role == 'supervisor' %}<small class="text-primary">{{ ROLE_LABELS.get('supervisor') }}</small>{% endif %}
               {% if not u.is_available %}<i class="bi bi-moon-stars text-warning" title="ไม่ว่าง"></i>{% endif %}
             </div>
             <div class="bar-track"><div class="bar-fill" style="width: {{ (n * 100 // workload_max) if workload_max else 0 }}%"></div></div>

@@ -3052,13 +3052,29 @@ by the existing `mysqldump` backup with zero extra work.
   free-typed name, not a FK — see "Ticket result types" above. Converting
   it into a staff picker was considered and rejected; instead there's a
   single **org-wide default** — `runtime_config.KEY_VERIFIER_SIGNATURE_USER_ID`
-  — configured on `/settings?tab=staff` (`POST /settings/verifier-signature`,
-  **supervisor-only**), restricted to supervisor-role users only. Every
-  printed ticket shows that one configured supervisor's signature next to
-  whatever name is typed in `verified_by` — it is not a per-ticket choice.
-  If the org needs a different verifier on a specific ticket, the printed
-  name still reflects who actually verified it; only the signature image
-  is the fixed default.
+  — set via `POST /settings/verifier-signature` (**supervisor-only**,
+  `require_supervisor()`), restricted to supervisor-role (Manager) users
+  only. Every printed ticket shows that one configured Manager's signature
+  next to whatever name is typed in `verified_by` — it is not a per-ticket
+  choice. If the org needs a different verifier on a specific ticket, the
+  printed name still reflects who actually verified it; only the signature
+  image is the fixed default.
+  - **UI**: not a standalone dropdown card — a per-user "ใช้ลายเซ็น" toggle
+    row inside each Manager-role user's edit modal on `/settings?tab=staff`
+    (in the same สถานะการใช้งาน list as the other account toggles; the row
+    doesn't render at all for Admin-role users). Turning a row on posts
+    the row's own `user_id` to the same `/settings/verifier-signature`
+    route; turning off the currently-active row posts `""`. Since the
+    setting only ever holds one id, turning a different user's row on
+    naturally replaces whoever was active — no separate "off" step needed,
+    but the toggle still confirms first (`onsubmit="return confirm(...)"`,
+    naming the currently-active person) since the previous person's row
+    will silently flip back to grey. The route itself also rejects a
+    target with no `signature` uploaded (mirrors the toggle's disabled+
+    tooltip state client-side — never trust the disabled attribute alone
+    as the real boundary). Deleting the active verifier's own signature
+    (`/users/{id}/signature/delete`) auto-clears the setting in the same
+    request, so the toggle can never show green-and-disabled at once.
 
 DB migration (run once on each environment):
 ```bash
@@ -3387,24 +3403,26 @@ and fill in the real `webAppUrl` and `token`, then run from the repo root:
 ```powershell
 powershell -ExecutionPolicy Bypass -File client\build.ps1
 # output: client\output\ITAssetSync.exe
-# also produces: client\output\ITAssetSync-Portable-v<version>.zip
 ```
 `settings.ico` in the repo root is picked up automatically as the exe
 icon. The `API_TOKEN` in `.env` must match `config.json → token` or
 `getOptions` will return `{"ok": false, "error": "Unauthorized"}` and
 all dropdowns will be empty.
 
-**The portable zip is not a separate distribution mechanism** —
-`ITAssetSync.exe` was already fully self-contained and portable before
-this (no separate config file, no DLLs; everything `ps2exe` needs is
-baked in), so "portable" here just means `build.ps1` also drops that
-same exe alone into a zip via `Compress-Archive`, named from
-`$script:APP_VERSION` (read out of the source text, not the `-Version`
-build param, which only sets the exe's Win32 file-version resource and
-defaults to a meaningless `1.0.0.0`) so the zip name matches what the
-running app's own title bar displays. Unzip anywhere and double-click —
-no installation, no admin rights, same as just copying the raw `.exe`
-around, just packaged as a single file for easier distribution/download.
+**`ITAssetSync.exe` itself is the only distributed artifact — explicit
+user decision (2026-07-30).** `build.ps1` briefly also produced a
+`ITAssetSync-Portable-v<version>.zip` (the same exe alone in a zip) and
+this repo has an optional Inno Setup installer
+(`client/installer.iss` → `ITAssetSync-Setup-v<version>.exe`), but the
+org's actual workflow is copying the raw `.exe` straight onto a USB
+stick and running it from there — the exe is already fully
+self-contained (no separate config file, no DLLs; everything `ps2exe`
+needs is baked in) and portable on its own, so neither the zip nor the
+installer added anything for that workflow. The zip-generation step was
+removed from `build.ps1` accordingly. `installer.iss` is left in the
+repo as an optional, manually-invoked path (see below) for anyone who
+specifically wants a wizard-driven install with a Start Menu
+shortcut/uninstaller instead — it is not part of the normal build.
 
 **Also fill in `serverPublicKeyModulus`/`serverPublicKeyExponent`** (see
 "Server-authenticity signing") **before building for real use** — left
@@ -3436,6 +3454,24 @@ the base collector never needs admin just to run). `AppVersion` in
 Verified end-to-end: silent install (`/VERYSILENT`) places the exe +
 generates a working uninstaller; silent uninstall removes it cleanly.
 development is unaffected either way.
+
+**Install path is always user-editable, including onto a USB drive.**
+`DefaultDirName={localappdata}\Programs\ITAssetSync` is only the
+pre-filled value — `DisableDirPage` is left at its default (`no`), so
+Inno's "Select Destination Location" wizard page always shows and its
+path can be typed or browsed to anything, e.g. a USB drive letter, to
+install portably there instead of `%LOCALAPPDATA%`.
+`AllowRootDirectory=yes` is also set — without it, Inno refuses to
+install directly into a drive's root ("You cannot install to the root
+of a drive"), which is exactly what someone pointing the installer
+straight at a USB stick's top level (e.g. `F:\`) would hit.
+
+**No desktop-shortcut task** — the `[Tasks]` "Create a desktop shortcut"
+checkbox and its `{autodesktop}` icon were removed at the user's
+request: this installer is mainly aimed at portable/USB installs, where
+a desktop shortcut on the *host* machine makes no sense (the shortcut
+would point at a drive that isn't always plugged in). The Start Menu
+group shortcut + uninstaller entry are unaffected.
 
 ## Things to NOT do
 
@@ -4070,6 +4106,23 @@ development is unaffected either way.
   signatures work — see "Staff accounts: signatures". It stays a free-typed
   name; the signature shown next to it comes from the separate org-wide
   `KEY_VERIFIER_SIGNATURE_USER_ID` default, not a per-ticket choice.
+- Don't bring back the standalone "ลายเซ็นผู้ตรวจสอบสำหรับใบพิมพ์" dropdown
+  card on `/settings?tab=staff` — replaced by a per-user "ใช้ลายเซ็น" toggle
+  inside each Manager-role user's own edit modal (explicit user decision).
+  Don't show that toggle row for Admin-role users either — the feature
+  stays restricted to Manager/supervisor-role targets, same as the route's
+  existing server-side guard.
+- Don't rename `UserRole`'s two role values (`supervisor`/`admin`) back to
+  Thai labels ("หัวหน้า"/"แอดมิน") in any dropdown/badge/menu — the display
+  labels are English ("Manager"/"Admin") now, sourced from the single
+  `UserRole.LABELS` dict (injected as `ROLE_LABELS` in `ctx()`). This is
+  scoped to labels/badges only, not prose — error messages, bot text, and
+  flash messages that happen to contain the Thai words "แอดมิน"/"หัวหน้า"
+  (e.g. "นี่คือแอดมินคนสุดท้าย") are unaffected and correctly stay Thai.
+  Don't reintroduce a new inline `{% if role == 'supervisor' %}...{% endif %}`
+  label at a render site — route it through `ROLE_LABELS.get(role, role)`
+  instead, so the two labels can't drift out of sync across call sites
+  again (this rename touched 7 previously-independent duplicates).
 - Don't let a non-supervisor use `/tickets/{id}/assign` (the "มอบหมาย"
   picker) — it's supervisor-only now, unlike `/claim` which stays open to
   any admin. See "Manual ticket assignment (หัวหน้า only)".
@@ -4168,6 +4221,20 @@ development is unaffected either way.
   collector-reported field that's web-editable". Those stay read-only by
   design; letting admins free-type over auto-detected hardware data would
   let the on-screen inventory silently drift from the physical machine.
+- Don't set `DisableDirPage=yes`/`auto` in `client/installer.iss`, and
+  don't remove `AllowRootDirectory=yes` — the wizard's destination page
+  must stay editable so the installer can be pointed at a USB drive
+  (including that drive's root), not locked to `%LOCALAPPDATA%`.
+- Don't re-add the `[Tasks]` "Create a desktop shortcut" checkbox to
+  `client/installer.iss` — removed at the user's explicit request since
+  this installer targets portable/USB installs, where a shortcut on the
+  host machine's desktop points at a drive that isn't always plugged in.
+- Don't re-add a portable-zip build step to `client/build.ps1` — explicit
+  user decision (2026-07-30): the org only distributes the raw
+  `ITAssetSync.exe` (copied straight onto a USB stick), since it's
+  already fully self-contained on its own. The zip and the
+  `installer.iss` wizard both remain available as optional, manually-run
+  paths, but `build.ps1`'s own output must stay just the one `.exe`.
 
 ## Useful one-liners
 
