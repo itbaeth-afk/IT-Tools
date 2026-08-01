@@ -63,14 +63,14 @@
             <input class="form-check-input" type="radio" name="assignment_mode" id="m1"
                    value="round_robin" {% if assignment_mode=='round_robin' %}checked{% endif %}>
             <label class="form-check-label" for="m1">
-              ตามลำดับ (มอบหมายเวียนคน)
+              Auto Queue
             </label>
           </div>
           <div class="form-check mb-3">
             <input class="form-check-input" type="radio" name="assignment_mode" id="m2"
                    value="self_pull" {% if assignment_mode=='self_pull' %}checked{% endif %}>
             <label class="form-check-label" for="m2">
-              ดึงเอง (แอดมินรับงานเอง)
+              Manual Queue
             </label>
           </div>
           <button class="btn btn-primary"><i class="bi bi-check2"></i> บันทึก</button>
@@ -116,21 +116,62 @@
               <td class="d-none d-md-table-cell">
                 <span class="badge bg-secondary">{{ ROLE_LABELS.get(u.role, u.role) }}</span>
               </td>
-              <td class="text-center">
-                {% if u.is_locked %}
-                  <span class="badge bg-danger"><i class="bi bi-lock-fill"></i> ล็อก (admin)</span>
-                {% elif u.locked_until and u.locked_until > utc_now %}
-                  <span class="badge bg-warning text-dark"><i class="bi bi-clock"></i> ล็อกชั่วคราว</span>
-                {% elif u.must_change_password %}
-                  <span class="badge bg-warning text-dark"><i class="bi bi-key"></i> ต้องเปลี่ยนรหัส</span>
-                {% elif not u.is_active %}
-                  <span class="badge bg-secondary">ปิดใช้งาน</span>
-                {% else %}<span class="badge bg-success">ปกติ</span>{% endif %}
-                {% if u.totp_enabled %}
-                  <span class="badge bg-info text-dark" title="2FA เปิดอยู่">
-                    <i class="bi bi-shield-check"></i> 2FA
-                  </span>
-                {% endif %}
+              <td>
+                <div class="d-flex flex-column gap-2">
+                  <div>
+                    {% if u.is_locked %}
+                      <span class="badge bg-danger"><i class="bi bi-lock-fill"></i> ล็อก (admin)</span>
+                    {% elif u.locked_until and u.locked_until > utc_now %}
+                      <span class="badge bg-warning text-dark"><i class="bi bi-clock"></i> ล็อกชั่วคราว</span>
+                    {% elif u.must_change_password %}
+                      <span class="badge bg-warning text-dark"><i class="bi bi-key"></i> ต้องเปลี่ยนรหัส</span>
+                    {% elif not u.is_active %}
+                      <span class="badge bg-secondary">ปิดใช้งาน</span>
+                    {% else %}<span class="badge bg-success">ปกติ</span>{% endif %}
+                    {% if u.totp_enabled %}
+                      <span class="badge bg-info text-dark" title="2FA เปิดอยู่">
+                        <i class="bi bi-shield-check"></i> 2FA
+                      </span>
+                    {% endif %}
+                  </div>
+
+                  <form method="post" action="/users/{{ u.id }}/toggle-active" class="m-0">
+                    <div class="form-check form-switch mb-0">
+                      <input class="form-check-input switch-status" type="checkbox" role="switch"
+                             id="active-{{ u.id }}"
+                             {% if u.is_active %}checked{% endif %}
+                             {% if u.id == current_user_id %}disabled{% endif %}
+                             onchange="this.form.submit()">
+                      <label class="form-check-label small text-muted" for="active-{{ u.id }}">ใช้งานบัญชี</label>
+                    </div>
+                  </form>
+
+                  {% if u.role == 'supervisor' %}
+                  {% set is_verifier = (u.id == verifier_signature_user_id) %}
+                  {% set current_verifier = (users | selectattr('id', 'equalto', verifier_signature_user_id) | list | first) if (verifier_signature_user_id and not is_verifier) else None %}
+                  {% set verifier_signature_user_name = (current_verifier.full_name or current_verifier.username) if current_verifier else '' %}
+                  <form method="post" action="/settings/verifier-signature" class="m-0"
+                        {% if not is_verifier and verifier_signature_user_id %}onsubmit="return confirm('มีการใช้งานลายเซ็นของ {{ verifier_signature_user_name }} อยู่ ต้องการปิดใช้งานและแทนที่ด้วยลายเซ็นนี้หรือไม่?')"{% endif %}>
+                    <input type="hidden" name="user_id" value="{{ '' if is_verifier else u.id }}">
+                    <div class="form-check form-switch mb-0">
+                      {% if not u.signature %}
+                      <span class="d-inline-block" tabindex="0"
+                            data-bs-toggle="tooltip" data-bs-placement="top"
+                            title="จำเป็นต้อง upload รูปภาพลายเซ็นก่อน">
+                        <input class="form-check-input switch-status" type="checkbox" role="switch"
+                               disabled style="pointer-events: none;">
+                      </span>
+                      <label class="form-check-label small text-muted">ใช้ลายเซ็น</label>
+                      {% else %}
+                      <input class="form-check-input switch-status" type="checkbox" role="switch"
+                             id="verifier-{{ u.id }}" {% if is_verifier %}checked{% endif %}
+                             onchange="this.form.submit()">
+                      <label class="form-check-label small text-muted" for="verifier-{{ u.id }}">ใช้ลายเซ็น</label>
+                      {% endif %}
+                    </div>
+                  </form>
+                  {% endif %}
+                </div>
               </td>
               <td class="text-end">
                 <div class="btn-group btn-group-sm">
@@ -217,21 +258,13 @@
                       <div class="d-flex flex-column">
 
                         <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
-                          <span class="small">ใช้งานบัญชี</span>
-                          <form method="post" action="/users/{{ u.id }}/toggle-active" class="m-0">
-                            <button class="btn btn-sm {% if u.is_active %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
-                                    {% if u.id == current_user_id %}disabled{% endif %}>
-                              <i class="bi {{ 'bi-toggle-on' if u.is_active else 'bi-toggle-off' }}"></i>
-                            </button>
-                          </form>
-                        </div>
-
-                        <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
-                          <span class="small">ว่างรับงาน (โหมดตามลำดับ)</span>
+                          <span class="small">Auto Queue</span>
                           <form method="post" action="/users/{{ u.id }}/toggle-available" class="m-0">
-                            <button class="btn btn-sm {% if u.is_available %}btn-outline-success{% else %}btn-outline-secondary{% endif %}">
-                              <i class="bi {{ 'bi-toggle-on' if u.is_available else 'bi-toggle-off' }}"></i>
-                            </button>
+                            <div class="form-check form-switch mb-0">
+                              <input class="form-check-input switch-status" type="checkbox" role="switch"
+                                     {% if u.is_available %}checked{% endif %}
+                                     onchange="this.form.submit()" aria-label="Auto Queue">
+                            </div>
                           </form>
                         </div>
 
@@ -254,7 +287,7 @@
                           </form>
                         </div>
 
-                        <div class="d-flex justify-content-between align-items-center py-2 {% if u.role == 'supervisor' %}border-bottom{% endif %}">
+                        <div class="d-flex justify-content-between align-items-center py-2">
                           <span class="small">รับแจ้งเตือนทาง Email</span>
                           <form method="post" action="/users/{{ u.id }}/toggle-notify-email" class="m-0">
                             {% if not u.email %}
@@ -272,32 +305,6 @@
                             {% endif %}
                           </form>
                         </div>
-
-                        {% if u.role == 'supervisor' %}
-                        {% set is_verifier = (u.id == verifier_signature_user_id) %}
-                        {% set current_verifier = (users | selectattr('id', 'equalto', verifier_signature_user_id) | list | first) if (verifier_signature_user_id and not is_verifier) else None %}
-                        {% set verifier_signature_user_name = (current_verifier.full_name or current_verifier.username) if current_verifier else '' %}
-                        <div class="d-flex justify-content-between align-items-center py-2">
-                          <span class="small">ใช้ลายเซ็น</span>
-                          <form method="post" action="/settings/verifier-signature" class="m-0"
-                                {% if not is_verifier and verifier_signature_user_id %}onsubmit="return confirm('มีการใช้งานลายเซ็นของ {{ verifier_signature_user_name }} อยู่ ต้องการปิดใช้งานและแทนที่ด้วยลายเซ็นนี้หรือไม่?')"{% endif %}>
-                            <input type="hidden" name="user_id" value="{{ '' if is_verifier else u.id }}">
-                            {% if not u.signature %}
-                            <span class="d-inline-block" tabindex="0"
-                                  data-bs-toggle="tooltip" data-bs-placement="top"
-                                  title="จำเป็นต้อง upload รูปภาพลายเซ็นก่อน">
-                              <button class="btn btn-sm btn-outline-secondary" disabled style="pointer-events: none;">
-                                <i class="bi bi-toggle-off"></i>
-                              </button>
-                            </span>
-                            {% else %}
-                            <button class="btn btn-sm {% if is_verifier %}btn-outline-success{% else %}btn-outline-secondary{% endif %}">
-                              <i class="bi {{ 'bi-toggle-on' if is_verifier else 'bi-toggle-off' }}"></i>
-                            </button>
-                            {% endif %}
-                          </form>
-                        </div>
-                        {% endif %}
 
                       </div>
                     </div>

@@ -3059,22 +3059,25 @@ by the existing `mysqldump` backup with zero extra work.
   choice. If the org needs a different verifier on a specific ticket, the
   printed name still reflects who actually verified it; only the signature
   image is the fixed default.
-  - **UI**: not a standalone dropdown card — a per-user "ใช้ลายเซ็น" toggle
-    row inside each Manager-role user's edit modal on `/settings?tab=staff`
-    (in the same สถานะการใช้งาน list as the other account toggles; the row
-    doesn't render at all for Admin-role users). Turning a row on posts
-    the row's own `user_id` to the same `/settings/verifier-signature`
-    route; turning off the currently-active row posts `""`. Since the
-    setting only ever holds one id, turning a different user's row on
-    naturally replaces whoever was active — no separate "off" step needed,
-    but the toggle still confirms first (`onsubmit="return confirm(...)"`,
-    naming the currently-active person) since the previous person's row
-    will silently flip back to grey. The route itself also rejects a
-    target with no `signature` uploaded (mirrors the toggle's disabled+
-    tooltip state client-side — never trust the disabled attribute alone
-    as the real boundary). Deleting the active verifier's own signature
+  - **UI**: not a standalone dropdown card, and not inside the per-user
+    edit modal either — a per-user "ใช้ลายเซ็น" switch inline in the
+    **staff table's สถานะ column** on `/settings?tab=staff` (right under
+    the account-status badge, alongside the "ใช้งานบัญชี" switch — see
+    "Staff table สถานะ column" below), rendered only for Manager-role
+    rows (`u.role == 'supervisor'`; the row doesn't exist at all for
+    Admin-role users). Turning a switch on posts that row's own `user_id`
+    to `/settings/verifier-signature`; turning off the currently-active
+    one posts `""`. Since the setting only ever holds one id, turning a
+    different user's switch on naturally replaces whoever was active — no
+    separate "off" step needed, but the switch's `<form>` still confirms
+    first (`onsubmit="return confirm(...)"`, naming the currently-active
+    person) since the previous person's switch will silently flip back to
+    off. The route itself also rejects a target with no `signature`
+    uploaded (mirrors the switch's disabled+tooltip state client-side —
+    never trust the disabled attribute alone as the real boundary).
+    Deleting the active verifier's own signature
     (`/users/{id}/signature/delete`) auto-clears the setting in the same
-    request, so the toggle can never show green-and-disabled at once.
+    request, so the switch can never show on-and-disabled at once.
 
 DB migration (run once on each environment):
 ```bash
@@ -3083,6 +3086,69 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS signature BYTEA;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS signature_mime VARCHAR(30);
 "
 ```
+
+### Staff table สถานะ column (`/settings?tab=staff`)
+
+The "ใช้งานบัญชี" (account active) and "ใช้ลายเซ็น" (verifier signature,
+Manager rows only) toggles live **inline in the staff table's สถานะ
+column**, stacked under the existing status badge (`ปกติ`/`ปิดใช้งาน`/
+`ล็อก`/etc. + optional 2FA badge) — not inside the per-user edit modal.
+Explicit user decision: the edit modal was getting tall enough to need
+scrolling on a normal laptop screen, and the สถานะ column read as mostly
+empty whitespace next to one lone badge — moving these two here fixes
+both at once (shorter modal, a column that actually uses its space) and
+means every row's account-active/verifier state is visible without
+opening a modal at all.
+
+- Each is a real Bootstrap `.form-check.form-switch` (`role="switch"`) —
+  not the small icon-button toggles (`bi-toggle-on`/`bi-toggle-off`)
+  still used everywhere else in this app (the modal's own สถานะการใช้งาน
+  list, notify-Telegram/Email, etc.). This was an explicit, scoped
+  request for these two specifically — don't convert other toggles to
+  match, and don't convert these two back to icon buttons.
+- **`.switch-status` (app.css, next to the pre-existing `.switch-provider`
+  AI Mode toggle)** styles the `:checked` state green
+  (`var(--state-done-500)`), leaving the unchecked state on Bootstrap's
+  default grey track — deliberately **not** the red-when-off treatment
+  `.switch-provider` uses, since "account inactive" / "not the verifier"
+  isn't a danger state, just the normal off state (matches this same
+  page's own `badge.bg-success`/`badge.bg-secondary` convention for
+  ปกติ/ปิดใช้งาน). Don't reuse `.switch-provider` for these two switches.
+- Structure mirrors the AI Mode provider switch exactly (`<form>` wraps a
+  plain `<div class="form-check form-switch mb-0">` containing the input
+  then the label) rather than adding any `d-flex` utility to that div —
+  Bootstrap's switch positioning is a float + negative-margin trick that
+  only works under normal block layout; forcing the wrapper to `d-flex`
+  breaks it. Only the outermost cell wrapper (`.d-flex.flex-column.gap-2`)
+  uses flex, to stack the badge row and the two switch rows vertically.
+- "ใช้งานบัญชี" posts to the existing `/users/{id}/toggle-active` (a bare
+  flip with no body param — see "Common tasks"'s toggle routes — so the
+  form needs no hidden input, just `onchange="this.form.submit()"` on the
+  checkbox itself); disabled for the row matching `current_user_id`
+  (can't deactivate your own account, same guard the route already
+  enforces server-side).
+- "ใช้ลายเซ็น" keeps the exact same disabled+tooltip-wrapper and
+  confirm-before-replacing behavior described above — only its position
+  moved, not its logic.
+- The edit modal's สถานะการใช้งาน list is now 3 rows (ว่างรับงาน,
+  รับแจ้งเตือน Telegram, รับแจ้งเตือนทาง Email) — ใช้งานบัญชี and
+  ใช้ลายเซ็น were removed from it entirely, not duplicated.
+- **The remaining "ว่างรับงาน" row itself stayed in the modal** (unlike
+  ใช้งานบัญชี/ใช้ลายเซ็น above, this one was never moved to the table) but
+  was separately relabeled **"Auto Queue"** and restyled from the icon
+  toggle to the same `.switch-status` switch (explicit user decision,
+  same session as the Auto Queue/Manual Queue rename below) — its
+  `/users/{id}/toggle-available` route and `User.is_available` semantics
+  are completely unchanged, only the label text and control shape. Don't
+  read "Auto Queue" here as the same thing as the org-wide "Auto Queue"
+  radio on `/settings?tab=mode` below — this one is per-person
+  (`is_available`, whether *this admin* participates in
+  auto-assignment/pool notifications right now), that one is org-wide
+  (`assignment_mode`, *how* the org distributes tickets at all). The
+  shared English name is intentional (this toggle literally controls
+  whether the person is queued automatically) but they are two different
+  settings on two different tables — don't merge them or assume setting
+  one implies the other.
 
 ### Manual ticket assignment (หัวหน้า only)
 
@@ -3097,6 +3163,15 @@ open to any admin — claiming an unassigned ticket for yourself and
 reassigning someone else's ticket are different levels of authority.
 
 ### โหมดรับงาน — how the two existing modes actually behave
+
+**UI labels are English now** — the `/settings?tab=mode` radio options
+read "Auto Queue" (`round_robin`) / "Manual Queue" (`self_pull`), not
+"ตามลำดับ (มอบหมายเวียนคน)" / "ดึงเอง (แอดมินรับงานเอง)" (explicit user
+decision). Only the display text changed — `AssignmentMode.ROUND_ROBIN`/
+`SELF_PULL` and every internal reference below are untouched, and this
+doc keeps using the Thai/internal names since they're what the code
+actually says; just know the admin sees "Auto Queue"/"Manual Queue" on
+screen for these same two modes.
 
 - **ตามลำดับ (`AssignmentMode.ROUND_ROBIN`)**: `assign_new_ticket()` in
   `assignment.py` auto-assigns every new ticket to the next eligible
@@ -4105,11 +4180,44 @@ group shortcut + uninstaller entry are unaffected.
   name; the signature shown next to it comes from the separate org-wide
   `KEY_VERIFIER_SIGNATURE_USER_ID` default, not a per-ticket choice.
 - Don't bring back the standalone "ลายเซ็นผู้ตรวจสอบสำหรับใบพิมพ์" dropdown
-  card on `/settings?tab=staff` — replaced by a per-user "ใช้ลายเซ็น" toggle
-  inside each Manager-role user's own edit modal (explicit user decision).
-  Don't show that toggle row for Admin-role users either — the feature
-  stays restricted to Manager/supervisor-role targets, same as the route's
-  existing server-side guard.
+  card on `/settings?tab=staff` — replaced by a per-user "ใช้ลายเซ็น" switch
+  (explicit user decision). Don't show it for Admin-role users either —
+  the feature stays restricted to Manager/supervisor-role targets, same as
+  the route's existing server-side guard.
+- Don't move "ใช้งานบัญชี"/"ใช้ลายเซ็น" back into the per-user edit modal's
+  สถานะการใช้งาน list, and don't move them into the modal a second time
+  thinking the table placement was a mistake — see "Staff table สถานะ
+  column" above. They live inline in the staff table's สถานะ column now,
+  explicitly to shorten the modal and give that column real content
+  instead of one lone badge on empty space.
+- Don't convert "ใช้งานบัญชี"/"ใช้ลายเซ็น" back to the small icon-button
+  toggle style (`bi-toggle-on`/`bi-toggle-off`) used elsewhere in this
+  app, and don't convert any *other* toggle in this app to match these
+  two's `.form-check.form-switch` style either — see "Staff table สถานะ
+  column" above. This was a scoped, explicit request for these two
+  specific controls, not a system-wide toggle-component redesign.
+- Don't add `d-flex` (or any other `display` override) to the
+  `.form-check.form-switch` wrapper `<div>` around a `switch-status` or
+  `switch-provider` input — see "Staff table สถานะ column" above.
+  Bootstrap's switch positions itself via `float` + a negative
+  `margin-left` that only computes correctly under normal block layout;
+  forcing that specific element to flex breaks the switch's position.
+  Flex is fine on an *outer* wrapper around the whole `.form-check`, just
+  not on the classed element itself.
+- Don't give `.switch-status` (ใช้งานบัญชี/ใช้ลายเซ็น/ว่างรับงาน) the same
+  red-when-off treatment as `.switch-provider` (AI Mode) — see "Staff
+  table สถานะ column" above. "Off" for these isn't a danger state, just
+  the normal inactive state; use Bootstrap's default grey track, matching
+  this page's own `badge.bg-secondary` convention for "ปิดใช้งาน".
+- Don't move the "ว่างรับงาน"/"Auto Queue" toggle out of the per-user edit
+  modal into the staff table — see "โหมดรับงาน" above. Unlike ใช้งานบัญชี/
+  ใช้ลายเซ็น, this one was explicitly kept in the modal; only its label
+  and control shape changed.
+- Don't revert `/settings?tab=mode`'s radio labels back to "ตามลำดับ
+  (มอบหมายเวียนคน)"/"ดึงเอง (แอดมินรับงานเอง)" — see "โหมดรับงาน" above.
+  They read "Auto Queue"/"Manual Queue" now (explicit user decision); the
+  underlying `AssignmentMode.ROUND_ROBIN`/`SELF_PULL` values and all
+  assignment logic are unchanged, only the on-screen text.
 - Don't rename `UserRole`'s two role values (`supervisor`/`admin`) back to
   Thai labels ("หัวหน้า"/"แอดมิน") in any dropdown/badge/menu — the display
   labels are English ("Manager"/"Admin") now, sourced from the single
