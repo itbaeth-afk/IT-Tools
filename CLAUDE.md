@@ -3317,33 +3317,28 @@ including the pre-auth guest pages (login, QR "Smart Login").
   (dev) it stays a normal BLOB (no small limit). Existing prod DBs need the
   one-time migration below; a fresh DB gets LONGBLOB automatically via
   `create_all()`.
-- **"จดจำ ID" on login** is pure client-side `localStorage`
-  (`remembered_usernames`), never sent to the server. Ticking the box on
-  submit adds the typed username; the chips let the user pick one, forget
-  one (×), or "ลบทั้งหมด". Don't move this server-side. Don't try to
-  make this feature also remember/autofill the *password* — storing a
-  password anywhere JS can read it (localStorage or otherwise) can't be
-  meaningfully encrypted client-side and is a real security downgrade
-  from the browser's own OS-backed password manager, which already does
-  this job securely (see `login.html`'s `autocomplete` fields below).
+- **"จดจำ ID" — the custom client-side username-remember dropdown
+  (`localStorage` key `remembered_usernames`, checkbox + `#id-dropdown`
+  + per-entry "×" + "ลบทั้งหมด") was removed entirely (explicit user
+  decision, 2026-08-01).** `login.html` now relies solely on the
+  browser's own native autofill/password manager for remembering a
+  username — no custom JS, no localStorage, nothing app-specific. This
+  reverses the earlier "both systems coexist" design (see prior versions
+  of this file / git history if that context is ever needed) — the org
+  decided one system was simpler and less confusing than two competing
+  dropdowns on the same field.
 - **`login.html`'s username/password fields use standard `autocomplete`
   values** (`"username"` / `"current-password"`), not `"off"`/
   `"new-password"`. An earlier version deliberately used the latter to
   suppress the browser's own save-password prompt and credential
-  dropdown, reasoning that users would misread "จดจำชื่อผู้ใช้" as also
-  remembering the password. That stopped working once Chrome started
-  ignoring `autocomplete="off"` on login forms (a deliberate, well-known
-  Chrome policy change) — the result was the worst of both: the
-  browser's own dropdown still popped up and competed with the
-  `#id-dropdown` above, but username/password no longer autofilled
-  together the way a normal login form does. Reverted to the standard
-  values (explicit user decision) so the browser's own password manager
-  works the way every user already expects — save prompt after a
-  successful login, one dropdown, both fields filled together — instead
-  of fighting a browser behavior that can't actually be suppressed
-  anymore anyway. The `#id-dropdown` username-only list still works
-  fine alongside it (e.g. a fresh browser profile, or the browser's save
-  prompt was declined).
+  dropdown (back when a custom "จดจำ ID" dropdown, since removed, existed
+  alongside it) — that stopped working once Chrome started ignoring
+  `autocomplete="off"` on login forms (a deliberate, well-known Chrome
+  policy change), so it was reverted to the standard values. Now that the
+  custom dropdown is gone too, standard `autocomplete` is simply correct:
+  it lets the browser's own OS-backed password manager (something no
+  amount of app-side JS can safely replicate) save and autofill both
+  fields together, the way every user already expects.
 
 Migration (run once on an existing MySQL env; fresh installs are automatic):
 ```bash
@@ -4031,16 +4026,19 @@ group shortcut + uninstaller entry are unaffected.
   password itself — see "จดจำ ID" under "Branding" above. The browser's
   own password manager already does this securely (OS-backed encryption);
   anything we store ourselves that JS can read is plaintext-equivalent to
-  an attacker with dev tools or an XSS bug. The "จดจำ ID" feature only
-  ever remembers the *username*, on purpose.
+  an attacker with dev tools or an XSS bug.
+- Don't reintroduce a custom `localStorage`-backed username-remember
+  dropdown (`remembered_usernames`, `#id-dropdown`, "จดจำชื่อผู้ใช้"
+  checkbox) on `login.html` — see "จดจำ ID" under "Branding" above. It was
+  deliberately removed (2026-08-01) in favor of relying solely on the
+  browser's own native autofill; bringing it back reintroduces the exact
+  "two competing dropdowns on one field" confusion the removal fixed.
 - Don't reintroduce `autocomplete="off"`/`"new-password"` on
-  `login.html`'s username/password fields to suppress the browser's save-
-  password prompt — see "จดจำ ID" under "Branding" above. That trick
-  stopped working once Chrome began ignoring `autocomplete="off"` on
-  login forms, and brought back the exact "browser dropdown competes with
-  our own #id-dropdown" problem it was meant to prevent, without even
-  getting normal autofill in return. Use the standard `"username"`/
-  `"current-password"` values.
+  `login.html`'s username/password fields — see "จดจำ ID" under "Branding"
+  above. That trick stopped working once Chrome began ignoring
+  `autocomplete="off"` on login forms, and now that the custom dropdown is
+  gone too there's no reason to suppress the browser's own manager at
+  all. Use the standard `"username"`/`"current-password"` values.
 - Don't move the Bearer session cache back to `%LOCALAPPDATA%` as the
   primary location — see "Authentication model". It's deliberately next to
   the exe now so login follows the USB stick across machines;

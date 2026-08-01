@@ -19,43 +19,24 @@
     {% endif %}
 
     {# Standard autocomplete hints (username / current-password) -- a
-       previous version deliberately used autocomplete="off"/"new-password"
-       here to suppress the browser's own save-password prompt and
-       credential dropdown, on the theory that users would misread
-       "จดจำชื่อผู้ใช้" as also remembering the password even though this app
-       never stores one server- or client-side. That trick stopped working
-       once Chrome started ignoring autocomplete="off" on login forms
-       (a well-known, deliberate Chrome policy change) -- the result was
-       the worst of both: the browser's own dropdown still popped up and
-       competed with our custom #id-dropdown, but username/password no
-       longer autofilled together cleanly the way a normal login form does.
-       Reverted to the standard values so the browser's own password
-       manager -- securely OS-backed, something we could never safely
-       replicate in JS -- works the way every user already expects: save
-       prompt after a successful login, single dropdown, both fields filled
-       together. Our own #id-dropdown below still works fine alongside it
-       (e.g. first login on a fresh browser profile, or if the user
-       declined the browser's save prompt). #}
+       previous version used autocomplete="off"/"new-password" to suppress
+       the browser's own save-password prompt and credential dropdown, plus
+       a custom localStorage-backed username dropdown alongside it. Both the
+       suppression and the custom dropdown were dropped in favor of relying
+       entirely on the browser's own password manager -- securely OS-backed,
+       something we could never safely replicate in JS -- which now works
+       the way every user already expects: save prompt after a successful
+       login, one dropdown, both fields filled together. #}
     <form method="post" action="/login" id="login-form">
-      <div class="mb-3 position-relative">
+      <div class="mb-3">
         <label class="form-label" for="login-username">ชื่อผู้ใช้</label>
         <input class="form-control" id="login-username" name="username"
                autocomplete="username" autofocus required>
-        {# Remembered-usernames dropdown: opens on focus/click of the field,
-           each row fills the name on click and has its own "×" to forget it,
-           plus a "ลบทั้งหมด" footer. Stored in localStorage on this device
-           only, never sent to the server. #}
-        <div id="id-dropdown" class="list-group position-absolute w-100 shadow-sm d-none"
-             style="z-index:1050; max-height:230px; overflow-y:auto;"></div>
       </div>
-      <div class="mb-2">
+      <div class="mb-3">
         <label class="form-label" for="login-password">รหัสผ่าน</label>
         <input class="form-control" id="login-password" name="password" type="password"
                autocomplete="current-password" required>
-      </div>
-      <div class="form-check mb-3">
-        <input class="form-check-input" type="checkbox" id="remember-id" checked>
-        <label class="form-check-label small" for="remember-id">จดจำชื่อผู้ใช้นี้ไว้ในเครื่องนี้</label>
       </div>
       <button class="btn btn-primary w-100" type="submit">
         <i class="bi bi-box-arrow-in-right" aria-hidden="true"></i> เข้าสู่ระบบ
@@ -80,79 +61,5 @@
   // carries into the next login, even when the browser tab itself isn't
   // closed between logout and the next login.
   sessionStorage.removeItem('dashboardCarouselPaused');
-
-  // "จดจำชื่อผู้ใช้" -- a per-device list of usernames in localStorage, never
-  // sent to the server. The field shows a custom dropdown (not a native
-  // datalist, since we need a delete button per entry); ticking the box on
-  // submit adds the typed name, unticking removes it.
-  (function () {
-    var KEY = 'remembered_usernames';
-    var input = document.getElementById('login-username');
-    var dd = document.getElementById('id-dropdown');
-    var remember = document.getElementById('remember-id');
-    var form = document.getElementById('login-form');
-
-    function load() {
-      try { return JSON.parse(localStorage.getItem(KEY)) || []; }
-      catch (_) { return []; }
-    }
-    function save(list) { localStorage.setItem(KEY, JSON.stringify(list)); }
-    function hide() { dd.classList.add('d-none'); }
-
-    function render() {
-      var q = (input.value || '').trim().toLowerCase();
-      var list = load().filter(function (n) { return !q || n.toLowerCase().indexOf(q) !== -1; });
-      dd.innerHTML = '';
-      if (!list.length) { hide(); return; }
-      list.forEach(function (name) {
-        var row = document.createElement('div');
-        row.className = 'list-group-item d-flex justify-content-between align-items-center gap-2 py-2';
-        var pick = document.createElement('span');
-        pick.className = 'flex-grow-1 text-truncate';
-        pick.style.cursor = 'pointer';
-        pick.textContent = name;
-        pick.addEventListener('click', function () {
-          input.value = name; hide(); document.getElementById('login-password').focus();
-        });
-        var del = document.createElement('button');
-        del.type = 'button';
-        del.className = 'btn-close';
-        del.style.fontSize = '.65rem';
-        del.setAttribute('aria-label', 'ลบ ' + name);
-        del.addEventListener('click', function (ev) {
-          ev.stopPropagation();
-          save(load().filter(function (n) { return n !== name; }));
-          render();  // keep the dropdown open so several can be removed
-        });
-        row.appendChild(pick);
-        row.appendChild(del);
-        dd.appendChild(row);
-      });
-      var foot = document.createElement('button');
-      foot.type = 'button';
-      foot.className = 'list-group-item list-group-item-action text-danger text-center small py-1';
-      foot.textContent = 'ลบทั้งหมด';
-      foot.addEventListener('click', function () { localStorage.removeItem(KEY); render(); });
-      dd.appendChild(foot);
-      dd.classList.remove('d-none');
-    }
-
-    input.addEventListener('focus', render);
-    input.addEventListener('click', render);
-    input.addEventListener('input', render);
-    // Hide when a mousedown lands outside the field + dropdown. mousedown
-    // (not click) so it fires before an item's click handler; targets inside
-    // the dropdown are skipped so picking/deleting still works.
-    document.addEventListener('mousedown', function (e) {
-      if (e.target !== input && !dd.contains(e.target)) hide();
-    });
-
-    form.addEventListener('submit', function () {
-      var name = (input.value || '').trim();
-      var list = load().filter(function (n) { return n !== name; });
-      if (remember.checked && name) { list.push(name); }
-      save(list);
-    });
-  })();
 </script>
 {% endblock %}
