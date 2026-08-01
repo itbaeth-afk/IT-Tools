@@ -3294,6 +3294,54 @@ close the modal and lose whatever the admin had typed:
   + the click listener in `base.html` sets a hidden `<input name="x">`
   instead, which the guard never touches.
 
+### Reopen-on-success too (the per-user edit modal)
+
+The convention above only ever reopened a modal on a **validation error**
+(`form_error()`, a direct re-render, no redirect). The per-user edit
+modal on `/settings?tab=staff` needed the same "stay open" behavior for
+**every** action fired from inside it — save ข้อมูลพื้นฐาน, save
+Telegram ID, every Auto Queue/notify-Telegram/notify-Email toggle,
+signature upload/delete, password reset, unlock, disable-2FA — including
+on plain success and on non-validation errors ("ไม่พบผู้ใช้", "นี่คือ
+แอดมินคนสุดท้าย", etc.), not just field-validation failures. Those all go
+through `flash()` (a redirect), not `form_error()`, so `form_error()`'s
+mechanism alone didn't cover them.
+
+- **`flash(url, msg, kind, open_modal=None)`** (`web.py`) grew a fourth,
+  optional param — when given, it's appended to the redirect URL as
+  `&open_modal=<id>`.
+- **`GET /settings` (`settings_page`)** grew a matching `open_modal: str
+  = ""` query param, folded into the context passed to the template only
+  when non-empty. This is what lets the value survive the redirect round
+  trip and reach the same `{% if open_modal == 'editModal-' ~ u.id %}` /
+  `data-reopen` mechanism `form_error()` already drives — no template
+  changes were needed, it's the exact same mechanism, just fed from a
+  redirect's query string instead of a direct re-render.
+- Every `flash()` call inside `users_set_basic`, `users_set_telegram`,
+  `users_set_signature`, `users_delete_signature`,
+  `users_reset_password`, `users_unlock`, `users_disable_totp`,
+  `users_toggle_available`, `users_toggle_notify_telegram`, and
+  `users_toggle_notify_email` passes `open_modal=f"editModal-{user_id}"`
+  — success and error paths alike (an error case flashing without it
+  would still close the modal, just as disruptively as a plain success
+  did before this).
+- **`users_toggle_active` (ใช้งานบัญชี) and `settings_verifier_signature`
+  (ใช้ลายเซ็น) deliberately do NOT get `open_modal`** — both moved out of
+  this modal into their own staff-table columns (see "Staff table
+  columns" above), so there's no modal open to reopen when either fires;
+  they're plain table-row buttons.
+- `users_delete`/`users_new` (delete-user confirm, add-new-user modal)
+  are intentionally unchanged — deleting a row has nothing to reopen,
+  and closing "เพิ่มเจ้าหน้าที่" after a successful create (so the new row
+  is visible in the now-updated list) is the expected behavior for a
+  *create* modal, unlike an *edit* modal where the admin is often making
+  several small changes in one sitting and wants to stay in context.
+
+**Don't add a new action inside the per-user edit modal without wiring
+`open_modal=f"editModal-{user_id}"` into every `flash()` call it can
+reach** — the whole point of this section is that *nothing* inside that
+modal should close it except an explicit ปิด/X click.
+
 The double-submit guard mentioned above (`base.html`, the inline script
 right after the bootstrap bundle `<script>` tag) disables all submit
 buttons in a form on `submit` to stop double-clicks from creating
@@ -4282,6 +4330,13 @@ group shortcut + uninstaller entry are unaffected.
   — no conditional needed at that one site). Don't revert either back to
   a flat `bg-secondary`, and don't invent a third color for either role
   without being asked.
+- Don't add a new `flash()` call inside a per-user edit-modal route
+  (`/users/{id}/...`) without `open_modal=f"editModal-{user_id}"` — see
+  "Reopen-on-success too" under "Modal validation UX" above. Every action
+  reachable from inside that modal must keep it open on both success and
+  error; only an explicit ปิด/X click should close it. Exception:
+  `users_toggle_active`/`settings_verifier_signature`, which live in the
+  staff table now, not the modal — those correctly have no `open_modal`.
 - Don't let a non-supervisor use `/tickets/{id}/assign` (the "มอบหมาย"
   picker) — it's supervisor-only now, unlike `/claim` which stays open to
   any admin. See "Manual ticket assignment (หัวหน้า only)".

@@ -216,9 +216,18 @@ def require_supervisor(request: Request, db: Session) -> User:
     return me
 
 
-def flash(url: str, msg: str, kind: str = "success") -> RedirectResponse:
+def flash(url: str, msg: str, kind: str = "success", open_modal: str | None = None) -> RedirectResponse:
+    """`open_modal` re-opens a specific modal on the page this redirects to
+    (matched against that modal's `id` -- see `form_error()` below for the
+    validation-error version of this same mechanism). Pass it whenever the
+    action that triggered this flash was itself submitted from inside a
+    modal, so a save/toggle click never silently closes it -- only an
+    explicit close (X / ปิด) should."""
     sep = "&" if "?" in url else "?"
-    return RedirectResponse(f"{url}{sep}msg={msg}&kind={kind}", status_code=303)
+    qs = f"msg={msg}&kind={kind}"
+    if open_modal:
+        qs += f"&open_modal={open_modal}"
+    return RedirectResponse(f"{url}{sep}{qs}", status_code=303)
 
 
 def form_error(
@@ -1231,7 +1240,7 @@ def users_reset_password(
 ):
     user = db.get(User, user_id)
     if not user:
-        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
+        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger", open_modal=f"editModal-{user_id}")
     err = validate_password_strength(new_password, user.username)
     if err:
         return _settings_error(request, db, "staff", open_modal=f"editModal-{user_id}",
@@ -1243,7 +1252,8 @@ def users_reset_password(
     user.failed_attempts = 0
     db.commit()
     return flash(_USERS_FLASH_URL,
-                 f"รีเซ็ตรหัสผ่านของ '{user.username}' แล้ว — บังคับเปลี่ยนตอน login ครั้งต่อไป")
+                 f"รีเซ็ตรหัสผ่านของ '{user.username}' แล้ว — บังคับเปลี่ยนตอน login ครั้งต่อไป",
+                 open_modal=f"editModal-{user_id}")
 
 
 @router.post("/users/{user_id}/unlock")
@@ -1254,7 +1264,7 @@ def users_unlock(user_id: int, db: Session = Depends(get_db)):
         user.locked_until = None    # also clear the time-based lockout
         user.failed_attempts = 0
         db.commit()
-    return flash(_USERS_FLASH_URL, "ปลดล็อกบัญชีแล้ว")
+    return flash(_USERS_FLASH_URL, "ปลดล็อกบัญชีแล้ว", open_modal=f"editModal-{user_id}")
 
 
 @router.post("/users/{user_id}/disable-totp")
@@ -1267,7 +1277,7 @@ def users_disable_totp(user_id: int, db: Session = Depends(get_db)):
         user.totp_enabled = False
         user.totp_secret = None
         db.commit()
-    return flash(_USERS_FLASH_URL, "ปิด 2FA ของบัญชีนี้แล้ว", "warning")
+    return flash(_USERS_FLASH_URL, "ปิด 2FA ของบัญชีนี้แล้ว", "warning", open_modal=f"editModal-{user_id}")
 
 
 @router.post("/users/{user_id}/toggle-active")
@@ -1290,7 +1300,7 @@ def users_toggle_available(user_id: int, db: Session = Depends(get_db)):
     if user:
         user.is_available = not user.is_available
         db.commit()
-    return flash(_USERS_FLASH_URL, "อัปเดตสถานะ ว่าง/ไม่ว่าง แล้ว")
+    return flash(_USERS_FLASH_URL, "อัปเดตสถานะ Auto Queue เรียบร้อยแล้ว", open_modal=f"editModal-{user_id}")
 
 
 @router.post("/users/{user_id}/toggle-notify-telegram")
@@ -1299,7 +1309,7 @@ def users_toggle_notify_telegram(user_id: int, db: Session = Depends(get_db)):
     if user:
         user.notify_telegram = not user.notify_telegram
         db.commit()
-    return flash(_USERS_FLASH_URL, "อัปเดตการรับแจ้งเตือน Telegram แล้ว")
+    return flash(_USERS_FLASH_URL, "อัปเดตการรับแจ้งเตือน Telegram แล้ว", open_modal=f"editModal-{user_id}")
 
 
 @router.post("/users/{user_id}/toggle-notify-email")
@@ -1309,10 +1319,11 @@ def users_toggle_notify_email(user_id: int, db: Session = Depends(get_db)):
         # No address = nowhere to send; refuse to turn the opt-in on.
         if not user.email:
             return flash(_USERS_FLASH_URL,
-                         "กรอกอีเมลของบัญชีนี้ก่อน จึงจะเปิดรับแจ้งเตือนทางอีเมลได้", "danger")
+                         "กรอกอีเมลของบัญชีนี้ก่อน จึงจะเปิดรับแจ้งเตือนทางอีเมลได้", "danger",
+                         open_modal=f"editModal-{user_id}")
         user.notify_email = not user.notify_email
         db.commit()
-    return flash(_USERS_FLASH_URL, "อัปเดตการรับแจ้งเตือนทางอีเมลแล้ว")
+    return flash(_USERS_FLASH_URL, "อัปเดตการรับแจ้งเตือนทางอีเมลแล้ว", open_modal=f"editModal-{user_id}")
 
 
 @router.post("/users/{user_id}/basic")
@@ -1323,9 +1334,9 @@ def users_set_basic(user_id: int, request: Request, db: Session = Depends(get_db
     'ข้อมูลพื้นฐาน' card in the edit-user modal."""
     user = db.get(User, user_id)
     if not user:
-        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
+        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger", open_modal=f"editModal-{user_id}")
     if role not in UserRole.ALL:
-        return flash(_USERS_FLASH_URL, "ตำแหน่งไม่ถูกต้อง", "danger")
+        return flash(_USERS_FLASH_URL, "ตำแหน่งไม่ถูกต้อง", "danger", open_modal=f"editModal-{user_id}")
     # A lone account in the whole system must stay Manager -- otherwise a
     # solo Admin could lock themselves out of every supervisor-only action
     # (manual assign, verifier signature, full reset, data purge) with no
@@ -1336,7 +1347,8 @@ def users_set_basic(user_id: int, request: Request, db: Session = Depends(get_db
     # demoting yourself away from admin while you're the last admin
     elif (user.id == request.session.get("user_id") and user.role == UserRole.ADMIN
             and role != UserRole.ADMIN and not _other_active_admin_exists(db, user.id)):
-        return flash(_USERS_FLASH_URL, "เปลี่ยนตำแหน่งไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger")
+        return flash(_USERS_FLASH_URL, "เปลี่ยนตำแหน่งไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger",
+                     open_modal=f"editModal-{user_id}")
     em = email.strip()
     if em and "@" not in em:
         return _settings_error(request, db, "staff", open_modal=f"editModal-{user_id}",
@@ -1350,7 +1362,7 @@ def users_set_basic(user_id: int, request: Request, db: Session = Depends(get_db
     if not user.email:
         user.notify_email = False
     db.commit()
-    return flash(_USERS_FLASH_URL, "บันทึกข้อมูลพื้นฐานแล้ว")
+    return flash(_USERS_FLASH_URL, "บันทึกข้อมูลพื้นฐานแล้ว", open_modal=f"editModal-{user_id}")
 
 
 @router.post("/users/{user_id}/telegram")
@@ -1358,7 +1370,7 @@ def users_set_telegram(user_id: int, request: Request, db: Session = Depends(get
                        telegram_chat_id: str = Form("")):
     user = db.get(User, user_id)
     if not user:
-        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
+        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger", open_modal=f"editModal-{user_id}")
     tg = telegram_chat_id.strip() or None
     if tg:
         clash = db.query(User).filter(User.telegram_chat_id == tg, User.id != user.id).first()
@@ -1368,7 +1380,7 @@ def users_set_telegram(user_id: int, request: Request, db: Session = Depends(get
                                    errors={"telegram_chat_id": "Telegram ID นี้มีผู้ใช้งานแล้ว"})
     user.telegram_chat_id = tg
     db.commit()
-    return flash(_USERS_FLASH_URL, "บันทึก Telegram ID แล้ว")
+    return flash(_USERS_FLASH_URL, "บันทึก Telegram ID แล้ว", open_modal=f"editModal-{user_id}")
 
 
 _SIGNATURE_MAX_BYTES = 300 * 1024  # 300KB -- a signature crop, not a photo
@@ -1384,21 +1396,23 @@ async def users_set_signature(user_id: int, request: Request, db: Session = Depe
     covered by the existing mysqldump backup."""
     user = db.get(User, user_id)
     if not user:
-        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
+        return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger", open_modal=f"editModal-{user_id}")
     form = await request.form()
     upload = form.get("file")
     if not upload or not hasattr(upload, "file"):
-        return flash(_USERS_FLASH_URL, "ไม่ได้แนบไฟล์", "danger")
+        return flash(_USERS_FLASH_URL, "ไม่ได้แนบไฟล์", "danger", open_modal=f"editModal-{user_id}")
     content_type = getattr(upload, "content_type", "") or ""
     if content_type not in _SIGNATURE_ALLOWED_MIME:
-        return flash(_USERS_FLASH_URL, "รองรับเฉพาะไฟล์ .png หรือ .jpg เท่านั้น", "danger")
+        return flash(_USERS_FLASH_URL, "รองรับเฉพาะไฟล์ .png หรือ .jpg เท่านั้น", "danger",
+                     open_modal=f"editModal-{user_id}")
     data = await upload.read()
     if len(data) > _SIGNATURE_MAX_BYTES:
-        return flash(_USERS_FLASH_URL, "ไฟล์ใหญ่เกินไป (จำกัดไม่เกิน 300KB)", "danger")
+        return flash(_USERS_FLASH_URL, "ไฟล์ใหญ่เกินไป (จำกัดไม่เกิน 300KB)", "danger",
+                     open_modal=f"editModal-{user_id}")
     user.signature = data
     user.signature_mime = content_type
     db.commit()
-    return flash(_USERS_FLASH_URL, f"บันทึกลายเซ็นของ '{user.username}' แล้ว")
+    return flash(_USERS_FLASH_URL, f"บันทึกลายเซ็นของ '{user.username}' แล้ว", open_modal=f"editModal-{user_id}")
 
 
 @router.post("/users/{user_id}/signature/delete")
@@ -1413,7 +1427,7 @@ def users_delete_signature(user_id: int, db: Session = Depends(get_db)):
         if runtime_config.verifier_signature_user_id(db) == user_id:
             runtime_config.set_value(db, runtime_config.KEY_VERIFIER_SIGNATURE_USER_ID, "")
         db.commit()
-    return flash(_USERS_FLASH_URL, "ลบลายเซ็นแล้ว")
+    return flash(_USERS_FLASH_URL, "ลบลายเซ็นแล้ว", open_modal=f"editModal-{user_id}")
 
 
 @router.get("/users/{user_id}/signature-image")
@@ -4598,9 +4612,13 @@ def settings_page(
     request: Request,
     db: Session = Depends(get_db),
     tab: str = "mode",
+    open_modal: str = "",
 ):
+    page_ctx = _settings_page_ctx(request, db, tab)
+    if open_modal:
+        page_ctx["open_modal"] = open_modal
     return templates.TemplateResponse(
-        "settings.html", ctx(request, db, **_settings_page_ctx(request, db, tab)),
+        "settings.html", ctx(request, db, **page_ctx),
     )
 
 
