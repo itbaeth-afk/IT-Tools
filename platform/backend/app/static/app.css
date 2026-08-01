@@ -1420,17 +1420,23 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   box-shadow: 0 0 0 .25rem rgba(22, 163, 74, .25);
 }
 
-/* --- Account status switches inline in the staff table (ใช้งานบัญชี /
-   ใช้ลายเซ็น) -- green when on, Bootstrap's default grey track when off
-   (unlike .switch-provider above, "off" here isn't a red/danger state,
-   just inactive -- matches the badge.bg-success/bg-secondary convention
-   used everywhere else on this page). --- */
-.switch-status.form-check-input:checked {
-  background-color: var(--state-done-500);
-  border-color: var(--state-done-500);
+/* --- Account status toggles inline in the staff table (ใช้งานบัญชี /
+   ใช้ลายเซ็น / Auto Queue) -- a compact On/Off pill button, not a switch
+   input. A real form-switch tested fine structurally but read as a tiny,
+   ambiguous colored dot in practice (especially once dimmed by the
+   disabled-state opacity Bootstrap applies to a switch the admin can't
+   toggle) -- explicit text reads unambiguously at a glance, which a
+   colored track alone didn't. Reuses plain .btn-success/.btn-secondary
+   (same green/grey as this column's own badge.bg-success/bg-secondary
+   convention for ปกติ/ปิดใช้งาน) rather than a one-off color. --- */
+.status-toggle-label {
+  font-size: .72rem;
 }
-.switch-status.form-check-input:focus {
-  box-shadow: 0 0 0 .25rem color-mix(in oklab, var(--state-done-500) 25%, transparent);
+.status-toggle-btn {
+  font-size: .68rem;
+  font-weight: 600;
+  padding: .05rem .55rem;
+  line-height: 1.6;
 }
 
 /* === Branding: logo + app-name effects ================================

@@ -3100,27 +3100,28 @@ both at once (shorter modal, a column that actually uses its space) and
 means every row's account-active/verifier state is visible without
 opening a modal at all.
 
-- Each is a real Bootstrap `.form-check.form-switch` (`role="switch"`) —
-  not the small icon-button toggles (`bi-toggle-on`/`bi-toggle-off`)
-  still used everywhere else in this app (the modal's own สถานะการใช้งาน
-  list, notify-Telegram/Email, etc.). This was an explicit, scoped
-  request for these two specifically — don't convert other toggles to
-  match, and don't convert these two back to icon buttons.
-- **`.switch-status` (app.css, next to the pre-existing `.switch-provider`
-  AI Mode toggle)** styles the `:checked` state green
-  (`var(--state-done-500)`), leaving the unchecked state on Bootstrap's
-  default grey track — deliberately **not** the red-when-off treatment
-  `.switch-provider` uses, since "account inactive" / "not the verifier"
-  isn't a danger state, just the normal off state (matches this same
-  page's own `badge.bg-success`/`badge.bg-secondary` convention for
-  ปกติ/ปิดใช้งาน). Don't reuse `.switch-provider` for these two switches.
-- Structure mirrors the AI Mode provider switch exactly (`<form>` wraps a
-  plain `<div class="form-check form-switch mb-0">` containing the input
-  then the label) rather than adding any `d-flex` utility to that div —
-  Bootstrap's switch positioning is a float + negative-margin trick that
-  only works under normal block layout; forcing the wrapper to `d-flex`
-  breaks it. Only the outermost cell wrapper (`.d-flex.flex-column.gap-2`)
-  uses flex, to stack the badge row and the two switch rows vertically.
+- **Each is a compact "On"/"Off" pill button (`.status-toggle-btn`,
+  `.btn-success`/`.btn-secondary`), not a Bootstrap switch.** A real
+  `.form-check.form-switch` was tried first (structurally correct,
+  mirroring the pre-existing `.switch-provider` AI Mode toggle) but read
+  poorly in practice once actually looked at on a real screen — a tiny
+  colored track is ambiguous at a glance, and gets worse once dimmed by
+  the opacity Bootstrap applies to a switch the current admin can't
+  toggle (their own "ใช้งานบัญชี"). Explicit literal text ("On"/"Off",
+  in English — same as the "Auto Queue" rename below, not "เปิด"/"ปิด")
+  reads unambiguously without that failure mode. `.status-toggle-btn`
+  reuses plain `.btn-success`/`.btn-secondary` — the same green/grey this
+  column's own `badge.bg-success`/`badge.bg-secondary` already uses for
+  ปกติ/ปิดใช้งาน — rather than inventing a new color. **Don't go back to
+  a switch input for these,** and don't convert the icon-button toggles
+  used elsewhere in this app (notify-Telegram/Email, etc.) to match —
+  this was a scoped, explicit request for these specific controls.
+- **ใช้งานบัญชี and ใช้ลายเซ็น sit side by side on one row** (a
+  `.d-flex.flex-wrap` row under the badge row, not each on its own line)
+  — explicit user decision after seeing the first version stack every
+  toggle on its own full-width row despite each only needing a fraction
+  of the column's width. Two lines total per row now (badges, then
+  toggles), not three.
 - "ใช้งานบัญชี" posts to the existing `/users/{id}/toggle-active` (a bare
   flip with no body param — see "Common tasks"'s toggle routes — so the
   form needs no hidden input, just `onchange="this.form.submit()"` on the
@@ -3136,8 +3137,9 @@ opening a modal at all.
 - **The remaining "ว่างรับงาน" row itself stayed in the modal** (unlike
   ใช้งานบัญชี/ใช้ลายเซ็น above, this one was never moved to the table) but
   was separately relabeled **"Auto Queue"** and restyled from the icon
-  toggle to the same `.switch-status` switch (explicit user decision,
-  same session as the Auto Queue/Manual Queue rename below) — its
+  toggle to the same `.status-toggle-btn` On/Off pill used in "Staff
+  table สถานะ column" above (explicit user decision, same session as the
+  Auto Queue/Manual Queue rename below) — its
   `/users/{id}/toggle-available` route and `User.is_available` semantics
   are completely unchanged, only the label text and control shape. Don't
   read "Auto Queue" here as the same thing as the org-wide "Auto Queue"
@@ -3149,6 +3151,28 @@ opening a modal at all.
   whether the person is queued automatically) but they are two different
   settings on two different tables — don't merge them or assume setting
   one implies the other.
+
+### A lone account in the system is always Manager
+
+If the `users` table has exactly **one row, total, regardless of role**,
+that account's ตำแหน่ง is forced to Manager and can't be changed — the
+`<select>` in the "ข้อมูลพื้นฐาน" card is rendered `disabled` (plus a
+hidden `role=supervisor` input so the form still submits the right value
+despite the disabled control not submitting anything itself), and
+`users_set_basic()` in `web.py` independently forces
+`role = UserRole.SUPERVISOR` server-side whenever
+`db.query(func.count(User.id)).scalar() == 1` — **before** the existing
+"last admin" demote guard, not after, since forcing to Manager is always
+the safe direction and should never trip that guard's error message.
+Explicit user decision: several actions are Manager-only (manual ticket
+assign, verifier signature, full system reset, data purge) — if the
+system's only account were stuck as Admin, there'd be nobody left who
+could reach any of them. This is a **different** condition from the
+pre-existing `_other_active_admin_exists()` check right below it, which
+only ever looks at `role == ADMIN` rows and protects against losing the
+last *Admin*, not the last account overall — both guards coexist,
+checked in that order (solo-account force first, then the last-admin
+guard only when not solo).
 
 ### Manual ticket assignment (หัวหน้า only)
 
@@ -4196,19 +4220,18 @@ group shortcut + uninstaller entry are unaffected.
   two's `.form-check.form-switch` style either — see "Staff table สถานะ
   column" above. This was a scoped, explicit request for these two
   specific controls, not a system-wide toggle-component redesign.
-- Don't add `d-flex` (or any other `display` override) to the
-  `.form-check.form-switch` wrapper `<div>` around a `switch-status` or
-  `switch-provider` input — see "Staff table สถานะ column" above.
-  Bootstrap's switch positions itself via `float` + a negative
-  `margin-left` that only computes correctly under normal block layout;
-  forcing that specific element to flex breaks the switch's position.
-  Flex is fine on an *outer* wrapper around the whole `.form-check`, just
-  not on the classed element itself.
-- Don't give `.switch-status` (ใช้งานบัญชี/ใช้ลายเซ็น/ว่างรับงาน) the same
-  red-when-off treatment as `.switch-provider` (AI Mode) — see "Staff
-  table สถานะ column" above. "Off" for these isn't a danger state, just
-  the normal inactive state; use Bootstrap's default grey track, matching
-  this page's own `badge.bg-secondary` convention for "ปิดใช้งาน".
+- Don't reintroduce a `.form-check.form-switch` input for ใช้งานบัญชี/
+  ใช้ลายเซ็น/Auto Queue (a real switch was tried and replaced) — see
+  "Staff table สถานะ column" above. A colored switch track read as
+  ambiguous in practice, especially once dimmed by Bootstrap's
+  disabled-state opacity; the explicit "On"/"Off" text pill
+  (`.status-toggle-btn`) is the fix, not a styling tweak to the switch.
+- Don't give `.status-toggle-btn`'s "Off" state (ใช้งานบัญชี/ใช้ลายเซ็น/
+  Auto Queue) the same red treatment as `.switch-provider` (AI Mode) —
+  see "Staff table สถานะ column" above. "Off" for these isn't a danger
+  state, just the normal inactive state; use plain `.btn-secondary`
+  (grey), matching this page's own `badge.bg-secondary` convention for
+  "ปิดใช้งาน".
 - Don't move the "ว่างรับงาน"/"Auto Queue" toggle out of the per-user edit
   modal into the staff table — see "โหมดรับงาน" above. Unlike ใช้งานบัญชี/
   ใช้ลายเซ็น, this one was explicitly kept in the modal; only its label
@@ -4218,6 +4241,13 @@ group shortcut + uninstaller entry are unaffected.
   They read "Auto Queue"/"Manual Queue" now (explicit user decision); the
   underlying `AssignmentMode.ROUND_ROBIN`/`SELF_PULL` values and all
   assignment logic are unchanged, only the on-screen text.
+- Don't let the ตำแหน่ง `<select>` be editable, and don't let
+  `users_set_basic()` accept anything but Manager, when the system has
+  exactly one account total — see "A lone account in the system is
+  always Manager" above. This check is independent of (and runs before)
+  the pre-existing "last admin" guard; don't merge the two or assume one
+  makes the other redundant, they protect against different scenarios
+  (losing the last Admin-role user vs. a solo account of any role).
 - Don't rename `UserRole`'s two role values (`supervisor`/`admin`) back to
   Thai labels ("หัวหน้า"/"แอดมิน") in any dropdown/badge/menu — the display
   labels are English ("Manager"/"Admin") now, sourced from the single

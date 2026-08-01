@@ -135,42 +135,43 @@
                     {% endif %}
                   </div>
 
-                  <form method="post" action="/users/{{ u.id }}/toggle-active" class="m-0">
-                    <div class="form-check form-switch mb-0">
-                      <input class="form-check-input switch-status" type="checkbox" role="switch"
-                             id="active-{{ u.id }}"
-                             {% if u.is_active %}checked{% endif %}
-                             {% if u.id == current_user_id %}disabled{% endif %}
-                             onchange="this.form.submit()">
-                      <label class="form-check-label small text-muted" for="active-{{ u.id }}">ใช้งานบัญชี</label>
+                  <div class="d-flex flex-wrap align-items-center gap-3">
+                    <div class="d-flex align-items-center gap-1">
+                      <span class="text-muted status-toggle-label">ใช้งานบัญชี</span>
+                      <form method="post" action="/users/{{ u.id }}/toggle-active" class="m-0">
+                        <button type="submit"
+                                class="btn btn-sm rounded-pill status-toggle-btn {{ 'btn-success' if u.is_active else 'btn-secondary' }}"
+                                {% if u.id == current_user_id %}disabled{% endif %}>
+                          {{ 'On' if u.is_active else 'Off' }}
+                        </button>
+                      </form>
                     </div>
-                  </form>
 
-                  {% if u.role == 'supervisor' %}
-                  {% set is_verifier = (u.id == verifier_signature_user_id) %}
-                  {% set current_verifier = (users | selectattr('id', 'equalto', verifier_signature_user_id) | list | first) if (verifier_signature_user_id and not is_verifier) else None %}
-                  {% set verifier_signature_user_name = (current_verifier.full_name or current_verifier.username) if current_verifier else '' %}
-                  <form method="post" action="/settings/verifier-signature" class="m-0"
-                        {% if not is_verifier and verifier_signature_user_id %}onsubmit="return confirm('มีการใช้งานลายเซ็นของ {{ verifier_signature_user_name }} อยู่ ต้องการปิดใช้งานและแทนที่ด้วยลายเซ็นนี้หรือไม่?')"{% endif %}>
-                    <input type="hidden" name="user_id" value="{{ '' if is_verifier else u.id }}">
-                    <div class="form-check form-switch mb-0">
-                      {% if not u.signature %}
-                      <span class="d-inline-block" tabindex="0"
-                            data-bs-toggle="tooltip" data-bs-placement="top"
-                            title="จำเป็นต้อง upload รูปภาพลายเซ็นก่อน">
-                        <input class="form-check-input switch-status" type="checkbox" role="switch"
-                               disabled style="pointer-events: none;">
-                      </span>
-                      <label class="form-check-label small text-muted">ใช้ลายเซ็น</label>
-                      {% else %}
-                      <input class="form-check-input switch-status" type="checkbox" role="switch"
-                             id="verifier-{{ u.id }}" {% if is_verifier %}checked{% endif %}
-                             onchange="this.form.submit()">
-                      <label class="form-check-label small text-muted" for="verifier-{{ u.id }}">ใช้ลายเซ็น</label>
-                      {% endif %}
+                    {% if u.role == 'supervisor' %}
+                    {% set is_verifier = (u.id == verifier_signature_user_id) %}
+                    {% set current_verifier = (users | selectattr('id', 'equalto', verifier_signature_user_id) | list | first) if (verifier_signature_user_id and not is_verifier) else None %}
+                    {% set verifier_signature_user_name = (current_verifier.full_name or current_verifier.username) if current_verifier else '' %}
+                    <div class="d-flex align-items-center gap-1">
+                      <span class="text-muted status-toggle-label">ใช้ลายเซ็น</span>
+                      <form method="post" action="/settings/verifier-signature" class="m-0"
+                            {% if not is_verifier and verifier_signature_user_id %}onsubmit="return confirm('มีการใช้งานลายเซ็นของ {{ verifier_signature_user_name }} อยู่ ต้องการปิดใช้งานและแทนที่ด้วยลายเซ็นนี้หรือไม่?')"{% endif %}>
+                        <input type="hidden" name="user_id" value="{{ '' if is_verifier else u.id }}">
+                        {% if not u.signature %}
+                        <span class="d-inline-block" tabindex="0"
+                              data-bs-toggle="tooltip" data-bs-placement="top"
+                              title="จำเป็นต้อง upload รูปภาพลายเซ็นก่อน">
+                          <button type="button" class="btn btn-sm rounded-pill status-toggle-btn btn-secondary" disabled>Off</button>
+                        </span>
+                        {% else %}
+                        <button type="submit"
+                                class="btn btn-sm rounded-pill status-toggle-btn {{ 'btn-success' if is_verifier else 'btn-secondary' }}">
+                          {{ 'On' if is_verifier else 'Off' }}
+                        </button>
+                        {% endif %}
+                      </form>
                     </div>
-                  </form>
-                  {% endif %}
+                    {% endif %}
+                  </div>
                 </div>
               </td>
               <td class="text-end">
@@ -214,13 +215,18 @@
                           </div>
                           <div class="col-md-3">
                             <label class="form-label" for="role-{{ u.id }}">ตำแหน่ง</label>
-                            <select class="form-select" id="role-{{ u.id }}" name="role">
+                            <select class="form-select" id="role-{{ u.id }}" name="role"
+                                    {% if users|length == 1 %}disabled title="ผู้ใช้คนเดียวในระบบต้องเป็น Manager เสมอ"{% endif %}>
                               {% for r in ROLES %}
-                              <option value="{{ r }}" {% if u.role==r %}selected{% endif %}>
+                              <option value="{{ r }}"
+                                      {% if (users|length == 1 and r == 'supervisor') or (users|length > 1 and u.role == r) %}selected{% endif %}>
                                 {{ ROLE_LABELS.get(r, r) }}
                               </option>
                               {% endfor %}
                             </select>
+                            {% if users|length == 1 %}
+                            <input type="hidden" name="role" value="supervisor">
+                            {% endif %}
                           </div>
                           <div class="col-md-3">
                             <label class="form-label" for="email-{{ u.id }}">อีเมล</label>
@@ -260,11 +266,9 @@
                         <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
                           <span class="small">Auto Queue</span>
                           <form method="post" action="/users/{{ u.id }}/toggle-available" class="m-0">
-                            <div class="form-check form-switch mb-0">
-                              <input class="form-check-input switch-status" type="checkbox" role="switch"
-                                     {% if u.is_available %}checked{% endif %}
-                                     onchange="this.form.submit()" aria-label="Auto Queue">
-                            </div>
+                            <button type="submit" class="btn btn-sm rounded-pill status-toggle-btn {{ 'btn-success' if u.is_available else 'btn-secondary' }}">
+                              {{ 'On' if u.is_available else 'Off' }}
+                            </button>
                           </form>
                         </div>
 

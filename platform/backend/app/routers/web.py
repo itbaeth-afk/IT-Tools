@@ -1326,8 +1326,15 @@ def users_set_basic(user_id: int, request: Request, db: Session = Depends(get_db
         return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger")
     if role not in UserRole.ALL:
         return flash(_USERS_FLASH_URL, "ตำแหน่งไม่ถูกต้อง", "danger")
+    # A lone account in the whole system must stay Manager -- otherwise a
+    # solo Admin could lock themselves out of every supervisor-only action
+    # (manual assign, verifier signature, full reset, data purge) with no
+    # one else around to grant it back. The role <select> is disabled
+    # client-side for this case too; this is the real boundary.
+    if db.query(func.count(User.id)).scalar() == 1:
+        role = UserRole.SUPERVISOR
     # demoting yourself away from admin while you're the last admin
-    if (user.id == request.session.get("user_id") and user.role == UserRole.ADMIN
+    elif (user.id == request.session.get("user_id") and user.role == UserRole.ADMIN
             and role != UserRole.ADMIN and not _other_active_admin_exists(db, user.id)):
         return flash(_USERS_FLASH_URL, "เปลี่ยนตำแหน่งไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger")
     em = email.strip()
