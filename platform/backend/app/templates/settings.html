@@ -103,6 +103,8 @@
               <th>User ID</th>
               <th class="d-none d-md-table-cell">ตำแหน่ง</th>
               <th class="text-center">สถานะ</th>
+              <th class="text-center">ใช้งานบัญชี</th>
+              <th class="text-center">ใช้ลายเซ็น</th>
               <th class="text-end" style="min-width: 160px">จัดการ</th>
             </tr>
           </thead>
@@ -114,65 +116,57 @@
                 {% if u.full_name %}<small class="text-muted">{{ u.full_name }}</small>{% endif %}
               </td>
               <td class="d-none d-md-table-cell">
-                <span class="badge bg-secondary">{{ ROLE_LABELS.get(u.role, u.role) }}</span>
+                <span class="badge {{ 'bg-primary' if u.role == 'supervisor' else 'bg-warning text-dark' }}">{{ ROLE_LABELS.get(u.role, u.role) }}</span>
               </td>
-              <td>
-                <div class="d-flex flex-column gap-2">
-                  <div>
-                    {% if u.is_locked %}
-                      <span class="badge bg-danger"><i class="bi bi-lock-fill"></i> ล็อก (admin)</span>
-                    {% elif u.locked_until and u.locked_until > utc_now %}
-                      <span class="badge bg-warning text-dark"><i class="bi bi-clock"></i> ล็อกชั่วคราว</span>
-                    {% elif u.must_change_password %}
-                      <span class="badge bg-warning text-dark"><i class="bi bi-key"></i> ต้องเปลี่ยนรหัส</span>
-                    {% elif not u.is_active %}
-                      <span class="badge bg-secondary">ปิดใช้งาน</span>
-                    {% else %}<span class="badge bg-success">ปกติ</span>{% endif %}
-                    {% if u.totp_enabled %}
-                      <span class="badge bg-info text-dark" title="2FA เปิดอยู่">
-                        <i class="bi bi-shield-check"></i> 2FA
-                      </span>
-                    {% endif %}
-                  </div>
-
-                  <div class="d-flex flex-wrap align-items-center gap-3">
-                    <div class="d-flex align-items-center gap-1">
-                      <span class="text-muted status-toggle-label">ใช้งานบัญชี</span>
-                      <form method="post" action="/users/{{ u.id }}/toggle-active" class="m-0">
-                        <button type="submit"
-                                class="btn btn-sm rounded-pill status-toggle-btn {{ 'btn-success' if u.is_active else 'btn-secondary' }}"
-                                {% if u.id == current_user_id %}disabled{% endif %}>
-                          {{ 'On' if u.is_active else 'Off' }}
-                        </button>
-                      </form>
-                    </div>
-
-                    {% if u.role == 'supervisor' %}
-                    {% set is_verifier = (u.id == verifier_signature_user_id) %}
-                    {% set current_verifier = (users | selectattr('id', 'equalto', verifier_signature_user_id) | list | first) if (verifier_signature_user_id and not is_verifier) else None %}
-                    {% set verifier_signature_user_name = (current_verifier.full_name or current_verifier.username) if current_verifier else '' %}
-                    <div class="d-flex align-items-center gap-1">
-                      <span class="text-muted status-toggle-label">ใช้ลายเซ็น</span>
-                      <form method="post" action="/settings/verifier-signature" class="m-0"
-                            {% if not is_verifier and verifier_signature_user_id %}onsubmit="return confirm('มีการใช้งานลายเซ็นของ {{ verifier_signature_user_name }} อยู่ ต้องการปิดใช้งานและแทนที่ด้วยลายเซ็นนี้หรือไม่?')"{% endif %}>
-                        <input type="hidden" name="user_id" value="{{ '' if is_verifier else u.id }}">
-                        {% if not u.signature %}
-                        <span class="d-inline-block" tabindex="0"
-                              data-bs-toggle="tooltip" data-bs-placement="top"
-                              title="จำเป็นต้อง upload รูปภาพลายเซ็นก่อน">
-                          <button type="button" class="btn btn-sm rounded-pill status-toggle-btn btn-secondary" disabled>Off</button>
-                        </span>
-                        {% else %}
-                        <button type="submit"
-                                class="btn btn-sm rounded-pill status-toggle-btn {{ 'btn-success' if is_verifier else 'btn-secondary' }}">
-                          {{ 'On' if is_verifier else 'Off' }}
-                        </button>
-                        {% endif %}
-                      </form>
-                    </div>
-                    {% endif %}
-                  </div>
-                </div>
+              <td class="text-center">
+                {% if u.is_locked %}
+                  <span class="badge bg-danger"><i class="bi bi-lock-fill"></i> ล็อก (admin)</span>
+                {% elif u.locked_until and u.locked_until > utc_now %}
+                  <span class="badge bg-warning text-dark"><i class="bi bi-clock"></i> ล็อกชั่วคราว</span>
+                {% elif u.must_change_password %}
+                  <span class="badge bg-warning text-dark"><i class="bi bi-key"></i> ต้องเปลี่ยนรหัส</span>
+                {% elif not u.is_active %}
+                  <span class="badge bg-secondary">ปิดใช้งาน</span>
+                {% else %}<span class="badge bg-success">ปกติ</span>{% endif %}
+                {% if u.totp_enabled %}
+                  <span class="badge bg-info text-dark" title="2FA เปิดอยู่">
+                    <i class="bi bi-shield-check"></i> 2FA
+                  </span>
+                {% endif %}
+              </td>
+              <td class="text-center">
+                <form method="post" action="/users/{{ u.id }}/toggle-active" class="m-0">
+                  <button type="submit"
+                          class="btn btn-sm rounded-pill status-toggle-btn {{ 'btn-success' if u.is_active else 'btn-secondary' }}"
+                          {% if u.id == current_user_id %}disabled{% endif %}>
+                    {{ 'On' if u.is_active else 'Off' }}
+                  </button>
+                </form>
+              </td>
+              <td class="text-center">
+                {% if u.role == 'supervisor' %}
+                {% set is_verifier = (u.id == verifier_signature_user_id) %}
+                {% set current_verifier = (users | selectattr('id', 'equalto', verifier_signature_user_id) | list | first) if (verifier_signature_user_id and not is_verifier) else None %}
+                {% set verifier_signature_user_name = (current_verifier.full_name or current_verifier.username) if current_verifier else '' %}
+                <form method="post" action="/settings/verifier-signature" class="m-0"
+                      {% if not is_verifier and verifier_signature_user_id %}onsubmit="return confirm('มีการใช้งานลายเซ็นของ {{ verifier_signature_user_name }} อยู่ ต้องการปิดใช้งานและแทนที่ด้วยลายเซ็นนี้หรือไม่?')"{% endif %}>
+                  <input type="hidden" name="user_id" value="{{ '' if is_verifier else u.id }}">
+                  {% if not u.signature %}
+                  <span class="d-inline-block" tabindex="0"
+                        data-bs-toggle="tooltip" data-bs-placement="top"
+                        title="จำเป็นต้อง upload รูปภาพลายเซ็นก่อน">
+                    <button type="button" class="btn btn-sm rounded-pill status-toggle-btn btn-secondary" disabled>Off</button>
+                  </span>
+                  {% else %}
+                  <button type="submit"
+                          class="btn btn-sm rounded-pill status-toggle-btn {{ 'btn-success' if is_verifier else 'btn-secondary' }}">
+                    {{ 'On' if is_verifier else 'Off' }}
+                  </button>
+                  {% endif %}
+                </form>
+                {% else %}
+                <span class="text-muted">—</span>
+                {% endif %}
               </td>
               <td class="text-end">
                 <div class="btn-group btn-group-sm">

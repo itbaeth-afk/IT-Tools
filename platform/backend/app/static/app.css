@@ -1428,10 +1428,10 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
    toggle) -- explicit text reads unambiguously at a glance, which a
    colored track alone didn't. Reuses plain .btn-success/.btn-secondary
    (same green/grey as this column's own badge.bg-success/bg-secondary
-   convention for ปกติ/ปิดใช้งาน) rather than a one-off color. --- */
-.status-toggle-label {
-  font-size: .72rem;
-}
+   convention for ปกติ/ปิดใช้งาน) rather than a one-off color. Each has
+   its own dedicated table column (ใช้งานบัญชี / ใช้ลายเซ็น) rather than a
+   label+button pair crammed under the สถานะ badge -- the column header
+   already says what it is, so the cell itself only needs the pill. --- */
 .status-toggle-btn {
   font-size: .68rem;
   font-weight: 600;

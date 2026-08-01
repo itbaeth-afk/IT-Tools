@@ -77,7 +77,7 @@
             </div>
             {% if e.note %}<div>{{ e.note }}</div>{% endif %}
             <small>{{ e.actor or 'system' }}
-              {% if e.type == 'comment' and e.actor in supervisor_usernames %}<span class="badge bg-secondary">{{ ROLE_LABELS.get('supervisor') }}</span>{% endif %}
+              {% if e.type == 'comment' and e.actor in supervisor_usernames %}<span class="badge bg-primary">{{ ROLE_LABELS.get('supervisor') }}</span>{% endif %}
               · {{ e.created_at.strftime('%Y-%m-%d %H:%M') if e.created_at else '' }}</small>
           </li>
           {% else %}

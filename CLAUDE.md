@@ -3087,20 +3087,40 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS signature_mime VARCHAR(30);
 "
 ```
 
-### Staff table สถานะ column (`/settings?tab=staff`)
+### Staff table columns (`/settings?tab=staff`)
 
-The "ใช้งานบัญชี" (account active) and "ใช้ลายเซ็น" (verifier signature,
-Manager rows only) toggles live **inline in the staff table's สถานะ
-column**, stacked under the existing status badge (`ปกติ`/`ปิดใช้งาน`/
-`ล็อก`/etc. + optional 2FA badge) — not inside the per-user edit modal.
-Explicit user decision: the edit modal was getting tall enough to need
-scrolling on a normal laptop screen, and the สถานะ column read as mostly
-empty whitespace next to one lone badge — moving these two here fixes
-both at once (shorter modal, a column that actually uses its space) and
-means every row's account-active/verifier state is visible without
-opening a modal at all.
+`ใช้งานบัญชี` (account active) and `ใช้ลายเซ็น` (verifier signature,
+Manager rows only) each have **their own dedicated table column** —
+`User ID | ตำแหน่ง | สถานะ | ใช้งานบัญชี | ใช้ลายเซ็น | จัดการ` — not inside
+the per-user edit modal, and not crammed together inside the สถานะ
+column either. Both of those were tried first and both were explicitly
+rejected after the user actually looked at the rendered page:
 
-- **Each is a compact "On"/"Off" pill button (`.status-toggle-btn`,
+- **Attempt 1 (in the modal)**: the edit modal was tall enough to need
+  scrolling, and the สถานะ column read as mostly empty whitespace next
+  to one lone badge.
+- **Attempt 2 (stacked inside the สถานะ column, under the badge)**: this
+  fixed the modal-height/empty-column problem but created a new one —
+  the `<th>สถานะ</th>` header is `text-center`, but a wide column now
+  full of left-aligned badge+button+label content made the header text
+  visually land nowhere near the actual "ปกติ" badge beneath it, and two
+  toggle rows crammed into one already-narrow cell read as overlapping/
+  cluttered, not "spread out."
+- **Final: give each control its own column.** This is also just the
+  standard shape other admin-table UIs use for this (one clearly-labeled
+  column per boolean/state, not multiple concepts sharing one cell) —
+  the column header itself is the label now, so the cell only needs the
+  pill button, nothing else. The สถานะ column went back to holding only
+  the status badges (`ปกติ`/`ปิดใช้งาน`/`ล็อก`/etc. + optional 2FA badge),
+  `text-center` again, matching its header. An Admin-role row's
+  ใช้ลายเซ็น cell renders a plain "—" (not blank, not the control) since
+  the feature genuinely doesn't apply to that row.
+
+**Don't re-merge these back into the สถานะ column or into the edit
+modal** — both were tried, both were rejected for concrete, observed
+reasons above, not just preference.
+
+- **Each toggle is a compact "On"/"Off" pill button (`.status-toggle-btn`,
   `.btn-success`/`.btn-secondary`), not a Bootstrap switch.** A real
   `.form-check.form-switch` was tried first (structurally correct,
   mirroring the pre-existing `.switch-provider` AI Mode toggle) but read
@@ -3111,17 +3131,11 @@ opening a modal at all.
   in English — same as the "Auto Queue" rename below, not "เปิด"/"ปิด")
   reads unambiguously without that failure mode. `.status-toggle-btn`
   reuses plain `.btn-success`/`.btn-secondary` — the same green/grey this
-  column's own `badge.bg-success`/`badge.bg-secondary` already uses for
+  page's own `badge.bg-success`/`badge.bg-secondary` already uses for
   ปกติ/ปิดใช้งาน — rather than inventing a new color. **Don't go back to
   a switch input for these,** and don't convert the icon-button toggles
   used elsewhere in this app (notify-Telegram/Email, etc.) to match —
   this was a scoped, explicit request for these specific controls.
-- **ใช้งานบัญชี and ใช้ลายเซ็น sit side by side on one row** (a
-  `.d-flex.flex-wrap` row under the badge row, not each on its own line)
-  — explicit user decision after seeing the first version stack every
-  toggle on its own full-width row despite each only needing a fraction
-  of the column's width. Two lines total per row now (badges, then
-  toggles), not three.
 - "ใช้งานบัญชี" posts to the existing `/users/{id}/toggle-active` (a bare
   flip with no body param — see "Common tasks"'s toggle routes — so the
   form needs no hidden input, just `onchange="this.form.submit()"` on the
@@ -4259,6 +4273,15 @@ group shortcut + uninstaller entry are unaffected.
   label at a render site — route it through `ROLE_LABELS.get(role, role)`
   instead, so the two labels can't drift out of sync across call sites
   again (this rename touched 7 previously-independent duplicates).
+- **Role badges are color-coded, not grey**: Manager = `bg-primary`
+  (blue), Admin = `bg-warning text-dark` (yellow) — explicit user
+  decision, both plain Bootstrap classes already used elsewhere in this
+  app (no new CSS/tokens). Applies to the staff table's ตำแหน่ง badge
+  (`settings.html`) and the ticket comment-history "Manager" badge
+  (`ticket_detail.html`, always supervisor there, so always `bg-primary`
+  — no conditional needed at that one site). Don't revert either back to
+  a flat `bg-secondary`, and don't invent a third color for either role
+  without being asked.
 - Don't let a non-supervisor use `/tickets/{id}/assign` (the "มอบหมาย"
   picker) — it's supervisor-only now, unlike `/claim` which stays open to
   any admin. See "Manual ticket assignment (หัวหน้า only)".
