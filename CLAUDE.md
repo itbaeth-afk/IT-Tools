@@ -598,6 +598,7 @@ the 4 category labels).
   Modals use Bootstrap 5 `data-bs-toggle` + listen for `show.bs.modal`
   (the inline `<script>` parses before bootstrap.bundle loads, so
   `new bootstrap.Modal()` ReferenceErrors).
+- **Agent Skills / Git**: When pushing code, do not commit or push the `.agents/skills` directory or agent skills.
 
 ## PowerShell quirks (collector)
 
@@ -1697,6 +1698,134 @@ a human at a real/disposable machine):**
   touch" property-only styling, see "UI redesign" → `Show-MainWindow`
   specifics); dark mode (explicitly not requested — user picked the flat
   blue/white option only).
+
+### v4.8 field bug report — Tab 2 ("ไม่ต้องรีสตาร์ทเครื่อง") completely broken
+
+**Reported 2026-08-01** from a real user running the deployed v4.8
+`ITAssetSync.exe` (WinForms build, commit `48e7e93`). Clicking Apply on
+Tab 2 ("ไม่ต้องรีสตาร์ทเครื่อง") threw an unhandled
+`System.Management.Automation.RuntimeException: The property 'Text'
+cannot be found on this object` — confirmed by the full stack trace
+(terminates at `System.Windows.Forms.Button.OnMouseUp` →
+`ScriptBlock.InvokeAsDelegateHelper`, i.e. the WinForms Apply button's
+Click handler). Investigation found **two separate bugs**, both present
+in the WinForms v4.8 code and both already fixed in the current v5.0
+WPF code — no new code changes needed, just a rebuild + redeploy.
+
+**Bug 1: `Start-DOModeJob` called with wrong/missing parameters
+(causes the crash)**
+
+v4.8 line 2844 of `Show-SystemSettingsDialog`'s Tab 2 Apply handler:
+```powershell
+# v4.8 — WRONG: -TargetMode doesn't exist, -ProgressBar/-StatusLabel missing
+$batchState.DOJob = Start-DOModeJob -TargetMode $targetDO -OnComplete $onDODone
+```
+
+`Start-DOModeJob`'s real signature is:
+```powershell
+param(
+    [string]$ModeName,                            # expects 'CdnOnly'/'Internet'
+    [System.Windows.Forms.ProgressBar]$ProgressBar, # NOT passed → $null
+    [System.Windows.Forms.Label]$StatusLabel,       # NOT passed → $null
+    [scriptblock]$OnComplete
+)
+```
+
+Three problems:
+1. `-TargetMode` is not a recognized parameter name — the real name is
+   `-ModeName`. PowerShell silently treats `-TargetMode $targetDO` as
+   positional binding: `$targetDO` (an int `0` or `3`) goes into
+   `$ModeName` as a string. The DO module's `Set-DODownloadMode` then
+   receives `"0"` or `"3"` instead of `"CdnOnly"` or `"Internet"` — it
+   might still work by luck on some builds, but it's semantically wrong.
+2. `-ProgressBar` is never passed → `$ProgressBar` = `$null` inside the
+   function → line 1738 `$ProgressBar.Style = 'Blocks'` fails.
+3. `-StatusLabel` is never passed → `$StatusLabel` = `$null` → **line
+   1737 `$StatusLabel.Text = '...'` throws "The property 'Text' cannot
+   be found on this object"** — this is the exact error the user saw.
+
+This crash is triggered **only when cb2 (Delivery Optimization) is
+ticked**. If cb2 is unticked, `Start-DOModeJob` is never called and
+this specific crash doesn't happen — but Bug 2 below means the other
+items still don't work.
+
+Fixed in v5.0 (line 3202):
+```powershell
+# v5.0 — CORRECT: right parameter names, all parameters passed
+Start-DOModeJob -ModeName $targetDOName -ProgressBar $t2Progress `
+    -StatusLabel $t2Status -OnComplete $onDODone
+```
+
+**Bug 2: `.GetNewClosure()` inside `Add_Click` delegate captures nothing
+(silently skips all items 5–9)**
+
+The continuation scriptblock `$continueAfterDO` — which handles items
+5 (hotkey), 6 (timezone), 7 (password), 8 (winget), and 9 (Windows
+Update) — is built with `.GetNewClosure()` directly inside the
+`$t2.BtnApply.Add_Click({...})` body (v4.8 line 2757–2825). This is
+exactly the documented `.GetNewClosure()`-inside-a-delegate bug (see
+"2-tab redesign reintroduced this bug" above): the closure captures
+**no** outer variables at all.
+
+Result: inside `$continueAfterDO`, all checkbox variables are `$null`:
+- `$cb5.Checked` → `$null.Checked` → `$null` → falsy → **item 5 skipped**
+- `$cb6.Checked` → same → **item 6 skipped**
+- `$cb7.Checked` → same → **item 7 skipped**
+- `$cb8.Checked` → same → **item 8 skipped**
+- `$cb9.Checked` → same → **item 9 skipped**
+
+Every `if ($cbN.Checked)` evaluates to false, so the function falls
+straight through to the "Done, no async job" block (line 2820–2824),
+sets `$formRef.Tag` with empty `Applied`/`Errors` lists, and closes the
+dialog. The user sees a brief Apply flash and then the dialog closes
+with no success/error summary — **nothing was actually applied**, but
+no error is shown either.
+
+This affects both paths:
+- cb2 ticked → Bug 1 crashes before reaching `$continueAfterDO`
+- cb2 NOT ticked → `$continueAfterDO` is called directly (line 2848)
+  but silently skips everything
+
+Fixed in v5.0 via the factory-function pattern (`New-Tab2Continuation`):
+every control is passed explicitly through `$tab2Ctx` (a context
+object), and `.GetNewClosure()` is called from inside the factory
+function's own call frame, not inside the `Add_Click` delegate.
+
+**Per-item status summary (v4.8 deployed → v5.0 current code):**
+
+| Item | Feature                        | v4.8 status      | v5.0 status |
+|------|--------------------------------|-------------------|-------------|
+| 2    | Delivery Optimization          | ❌ CRASH           | ✅ Fixed     |
+| 5    | Switch Input Language Hotkey   | ❌ Silently skips  | ✅ Fixed     |
+| 6    | Time Zone                      | ❌ Silently skips  | ✅ Fixed     |
+| 7    | Local account password         | ❌ Silently skips  | ✅ Fixed     |
+| 8    | Winget update                  | ❌ Silently skips  | ✅ Fixed     |
+| 9    | Windows Update on/off          | ❌ Silently skips  | ✅ Fixed     |
+| 10   | SmartCleanAI                   | ✅ Works (own btn) | ✅ Works     |
+
+Item 10 (SmartCleanAI) is unaffected because it has its own standalone
+`$btnSmartClean.Add_Click` handler that runs immediately on click — it
+never goes through `$continueAfterDO` or the shared Apply flow.
+
+**Pre-build verification checklist (v5.0):**
+
+Before building the new `.exe`, manually verify these in the current
+`ITAssetSync.ps1`:
+1. `Start-DOModeJob` call (around line 3202): confirm parameters are
+   `-ModeName` / `-ProgressBar` / `-StatusLabel` / `-OnComplete` (not
+   `-TargetMode`, and all four are present)
+2. `$continueAfterDO` is built via `New-Tab2Continuation -Ctx $tab2Ctx`
+   (factory function), not inline `.GetNewClosure()` inside `Add_Click`
+3. `$tab2Ctx` (around line 3011) includes: `Cb5`, `Cb6`, `Cb7`, `Cb8`,
+   `Cb9`, `RbHk1`–`RbHk3`, `CbTZ`, `TZMap`, `CbSyncNtp`, `PwBox1`,
+   `TxtBox1`, `PwBox2`, `TxtBox2`, `CbUser7`, `LocalUsers7`,
+   `CbForceChange7`, `RbWuOn`, `WingetOk`, `TbOutput8`, `LblStatus8`
+4. Inside `New-Tab2Continuation`, items 5–9 reference `$Ctx.CbN.IsChecked`
+   (not bare `$cbN.Checked`)
+5. `Set-InputHotkeyCode` (not `Set-InputHotkey`) — item 5
+6. `Set-CurrentTimeZoneId` (not `Set-TimeZoneById`) — item 6
+7. Item 7 password: uses `Get-PasswordFieldText` + `ConvertTo-SecureString`,
+   not bare `$tbPw1.Text`
 
 The collector's UI is being redesigned for a modern, flat blue/white look
 that's actually responsive across resolutions/DPI — audited and found the

@@ -2920,15 +2920,18 @@ function Show-SystemSettingsDialog {
 
     # --- Item 7: Local Account Password ---
     if (-not $elevated) { $cb7.IsEnabled = $false; $cb7.Content = "$($cb7.Content)  [ต้อง Admin]" }
+    $isWin11 = [System.Environment]::OSVersion.Version.Build -ge 22000
     $curUserIdx7 = -1
     for ($i = 0; $i -lt $localUsers7.Count; $i++) {
         [void]$cbUser7.Items.Add($(if ($localUsers7[$i].Enabled) { $localUsers7[$i].Name } else { "$($localUsers7[$i].Name) (ปิดใช้งาน)" }))
         if ($localUsers7[$i].Name -eq $env:USERNAME) { $curUserIdx7 = $i }
     }
     if ($curUserIdx7 -ge 0) { $cbUser7.SelectedIndex = $curUserIdx7 } elseif ($cbUser7.Items.Count -gt 0) { $cbUser7.SelectedIndex = 0 }
+    $cbUser7.IsEnabled = $false   # ล็อกไว้เฉพาะ user ปัจจุบันเท่านั้น
     if ($localUsers7.Count -eq 0) { $lblNoUsers7.Visibility = 'Visible' }
+    if (-not $isWin11) { $cbForceChange7.IsEnabled = $false; $cbForceChange7.Content = "$($cbForceChange7.Content)  [Windows 11 เท่านั้น]" }
     $cb7.Add_Checked({
-        $cbUser7.IsEnabled=$true; $cbForceChange7.IsEnabled=$true
+        if ($isWin11) { $cbForceChange7.IsEnabled=$true }
         $pwBox1.IsEnabled=$true; $tbPw1Visible.IsEnabled=$true; $btnShowPw1.IsEnabled=$true
         $pwBox2.IsEnabled=$true; $tbPw2Visible.IsEnabled=$true; $btnShowPw2.IsEnabled=$true
     })
@@ -3002,6 +3005,24 @@ function Show-SystemSettingsDialog {
     $t1 = [pscustomobject]@{ StatusLbl = $t1Status; ProgressBar = $t1Progress; BtnApply = $t1BtnApply; BtnCancel = $t1BtnCancel }
     $t2 = [pscustomobject]@{ StatusLbl = $t2Status; ProgressBar = $t2Progress; BtnApply = $t2BtnApply; BtnCancel = $t2BtnCancel }
 
+    # Forces a WPF render pass so status-label text updates are visible
+    # before a slow synchronous step runs -- the WPF equivalent of the
+    # WinForms version's [System.Windows.Forms.Application]::DoEvents()
+    # calls, matching the idiom Show-MainWindow's btnRefresh handler
+    # already uses. A scriptblock VARIABLE, not a nested `function` --
+    # .GetNewClosure() only captures variables from the enclosing scope, it
+    # does not carry along sibling function definitions. A bare
+    # `Update-DialogUi` call from inside New-Tab2Continuation's returned
+    # closure (built via .GetNewClosure()) throws "The term 'Update-DialogUi'
+    # is not recognized" the moment that closure actually runs -- hit in the
+    # field ticking item 7 and clicking Apply. Threaded through $tab1Ctx/
+    # $tab2Ctx below (same "explicit context property, not an ambient
+    # reference" pattern as every other control the continuations touch) so
+    # it resolves inside the closure the same way $Ctx.Cb7 etc. do.
+    $updateDialogUi = {
+        $window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render)
+    }
+
     # Context objects for the Apply-continuation factory functions below --
     # see CLAUDE.md "The .GetNewClosure()-inside-a-delegate bug applies here
     # too". Every control the continuation logic touches rides along
@@ -3009,7 +3030,7 @@ function Show-SystemSettingsDialog {
     # an ambient closure variable, which does not survive a
     # .GetNewClosure() built directly inside a WPF Add_Click body either.
     $tab2Ctx = [pscustomobject]@{
-        T2 = $t2
+        T2 = $t2; UpdateUi = $updateDialogUi
         Cb5 = $cb5; RbHk1 = $rbHk1; RbHk2 = $rbHk2; RbHk3 = $rbHk3
         Cb6 = $cb6; CbTZ = $cbTZ; TZMap = $script:_TZDisplayToId; CbSyncNtp = $cbSyncNtp
         Cb7 = $cb7; PwBox1 = $pwBox1; TxtBox1 = $tbPw1Visible; PwBox2 = $pwBox2; TxtBox2 = $tbPw2Visible
@@ -3017,16 +3038,7 @@ function Show-SystemSettingsDialog {
         Cb9 = $cb9; RbWuOn = $rbWuOn
         Cb8 = $cb8; WingetOk = $wingetOk; TbOutput8 = $tbOutput8; LblStatus8 = $lblStatus8
     }
-    $tab1Ctx = [pscustomobject]@{ T1 = $t1 }
-
-    # Forces a WPF render pass so status-label text updates are visible
-    # before a slow synchronous step runs -- the WPF equivalent of the
-    # WinForms version's [System.Windows.Forms.Application]::DoEvents()
-    # calls, matching the idiom Show-MainWindow's btnRefresh handler
-    # already uses.
-    function Update-DialogUi {
-        $window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render)
-    }
+    $tab1Ctx = [pscustomobject]@{ T1 = $t1; UpdateUi = $updateDialogUi }
 
     # Factory functions: each builds and returns its continuation/completion
     # scriptblock via .GetNewClosure() from inside a NORMAL function call
@@ -3039,14 +3051,14 @@ function Show-SystemSettingsDialog {
 
             # 5. Hotkey
             if ($Ctx.Cb5.IsChecked) {
-                $Ctx.T2.StatusLbl.Text = 'ตั้งค่า Hotkey...'; Update-DialogUi
+                $Ctx.T2.StatusLbl.Text = 'ตั้งค่า Hotkey...'; & $Ctx.UpdateUi
                 $wantedHk = if ($Ctx.RbHk1.IsChecked) { '1' } elseif ($Ctx.RbHk2.IsChecked) { '2' } elseif ($Ctx.RbHk3.IsChecked) { '3' } else { '4' }
                 try { Set-InputHotkeyCode -Code $wantedHk; $appliedArg.Add("Hotkey แล้ว") } catch { $errorsArg.Add("Hotkey: $($_.Exception.Message)") }
             }
 
             # 6. Time Zone
             if ($Ctx.Cb6.IsChecked) {
-                $Ctx.T2.StatusLbl.Text = 'ตั้งค่า Time Zone...'; Update-DialogUi
+                $Ctx.T2.StatusLbl.Text = 'ตั้งค่า Time Zone...'; & $Ctx.UpdateUi
                 $selDisp = [string]$Ctx.CbTZ.SelectedItem
                 $tzId    = if ($Ctx.TZMap.ContainsKey($selDisp)) { $Ctx.TZMap[$selDisp] } else { $selDisp }
                 try {
@@ -3058,7 +3070,7 @@ function Show-SystemSettingsDialog {
 
             # 7. Password
             if ($Ctx.Cb7.IsChecked) {
-                $Ctx.T2.StatusLbl.Text = 'ตั้งรหัสผ่าน...'; Update-DialogUi
+                $Ctx.T2.StatusLbl.Text = 'ตั้งรหัสผ่าน...'; & $Ctx.UpdateUi
                 $pw1 = Get-PasswordFieldText -PasswordBox $Ctx.PwBox1 -PlainTextBox $Ctx.TxtBox1
                 $pw2 = Get-PasswordFieldText -PasswordBox $Ctx.PwBox2 -PlainTextBox $Ctx.TxtBox2
                 if ($pw1 -ne $pw2) { $errorsArg.Add('รหัสผ่านไม่ตรงกัน') }
@@ -3077,13 +3089,13 @@ function Show-SystemSettingsDialog {
 
             # 9. Windows Update
             if ($Ctx.Cb9.IsChecked) {
-                $Ctx.T2.StatusLbl.Text = 'ตั้งค่า Windows Update...'; Update-DialogUi
+                $Ctx.T2.StatusLbl.Text = 'ตั้งค่า Windows Update...'; & $Ctx.UpdateUi
                 try { Set-WindowsUpdateEnabled -Enabled ($Ctx.RbWuOn.IsChecked); $appliedArg.Add("Windows Update: $(if($Ctx.RbWuOn.IsChecked){'เปิด'}else{'ปิด'})") } catch { $errorsArg.Add("Windows Update: $($_.Exception.Message)") }
             }
 
             # 8. Winget (async, last)
             if ($Ctx.Cb8.IsChecked -and $Ctx.WingetOk) {
-                $Ctx.T2.StatusLbl.Text = 'อัปเดต winget...'; $Ctx.T2.ProgressBar.IsIndeterminate = $true; Update-DialogUi
+                $Ctx.T2.StatusLbl.Text = 'อัปเดต winget...'; $Ctx.T2.ProgressBar.IsIndeterminate = $true; & $Ctx.UpdateUi
                 $onWingetDone = {
                     param($exitCode)
                     try {
@@ -3182,7 +3194,7 @@ function Show-SystemSettingsDialog {
         $errors  = [System.Collections.Generic.List[string]]::new()
         $batchState.Running = $true
         foreach ($c in $dialogLock) { $c.IsEnabled = $false }
-        $t2Status.Text = 'กำลัง Apply...'; Update-DialogUi
+        $t2Status.Text = 'กำลัง Apply...'; & $updateDialogUi
 
         # Safety net: any exception here must never escape unhandled -- see
         # CLAUDE.md "Apply flow hardening". An uncaught exception from a
@@ -3196,7 +3208,7 @@ function Show-SystemSettingsDialog {
             if ($cb2.IsChecked) {
                 $targetDOName = if ($rbDOOff.IsChecked) { 'CdnOnly' } else { 'Internet' }
                 $modeLabel2   = if ($rbDOOff.IsChecked) { 'ปิด' } else { 'เปิด' }
-                $t2Status.Text = 'Delivery Optimization...'; Update-DialogUi
+                $t2Status.Text = 'Delivery Optimization...'; & $updateDialogUi
                 $onDODone = New-DOCompleteHandler -Ctx $tab2Ctx -Applied $applied -Errors $errors -ModeLabel2 $modeLabel2 `
                     -ContinueAfterDO $continueAfterDO -FormRef $window -LockRef $dialogLock -BatchRef $batchState
                 $batchState.DOJob = Start-DOModeJob -ModeName $targetDOName -ProgressBar $t2Progress -StatusLabel $t2Status -OnComplete $onDODone
@@ -3227,12 +3239,12 @@ function Show-SystemSettingsDialog {
         $needsLogout  = $false
         $batchState.Running = $true
         foreach ($c in $dialogLock) { $c.IsEnabled = $false }
-        $t1Status.Text = 'กำลัง Apply...'; Update-DialogUi
+        $t1Status.Text = 'กำลัง Apply...'; & $updateDialogUi
 
         try {
             # 1. Rename
             if ($cb1.IsChecked) {
-                $t1Status.Text = 'กำลัง Rename...'; Update-DialogUi
+                $t1Status.Text = 'กำลัง Rename...'; & $updateDialogUi
                 $nn = $tbNewName.Text.Trim()
                 if (-not (Test-ValidComputerName -Name $nn)) {
                     $errors.Add('ชื่อเครื่องไม่ถูกต้อง (A-Z 0-9 - ไม่เกิน 15 ตัว ห้ามขึ้นต้น/ลงท้ายด้วย - และห้ามเป็นตัวเลขล้วน)')
@@ -3244,7 +3256,7 @@ function Show-SystemSettingsDialog {
 
             # 3. System Locale
             if ($cb3.IsChecked) {
-                $t1Status.Text = 'กำลังตั้ง System Locale...'; Update-DialogUi
+                $t1Status.Text = 'กำลังตั้ง System Locale...'; & $updateDialogUi
                 $targetLoc = if ($rbLocTH.IsChecked) { 'th-TH' } else { 'en-US' }
                 try { Set-SystemLocaleName -Tag $targetLoc; $applied.Add("System Locale: $targetLoc (มีผลหลัง Restart)"); $needsRestart = $true }
                 catch { $errors.Add("System Locale: $($_.Exception.Message)") }
@@ -3262,7 +3274,7 @@ function Show-SystemSettingsDialog {
                     return
                 }
                 try {
-                    $t1Status.Text = 'ตั้งค่า Display Language...'; Update-DialogUi
+                    $t1Status.Text = 'ตั้งค่า Display Language...'; & $updateDialogUi
                     if ((Get-LanguageListTags) -notcontains 'th-TH') {
                         if (-not $elevated) { throw 'ต้อง Admin เพื่อเพิ่ม Thai' }
                         $langList = Get-WinUserLanguageList

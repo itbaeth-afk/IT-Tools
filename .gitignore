@@ -52,3 +52,6 @@ docs/_*.txt
 # Get-SessionPath writes this next to whatever exe/script is running, so
 # dev runs of client/ITAssetSync.ps1 create it right here in the repo.
 client/ITAssetSync-data/
+
+# --- Agent Skills / Configurations ---------------------------------------------
+.agents/
