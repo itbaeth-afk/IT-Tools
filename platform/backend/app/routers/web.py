@@ -272,6 +272,16 @@ def _nulls_last(col, direction: str = "asc"):
     return (col.is_(None), ordered)
 
 
+def _elapsed_seconds_expr(db: Session, start_col, end_col):
+    """Portable `end_col - start_col` in seconds. MySQL has no interval
+    subtraction on DATETIME columns (needs TIMESTAMPDIFF); Postgres has no
+    TIMESTAMPDIFF function (needs EXTRACT(EPOCH FROM ...) on an interval), so
+    this branches on the live dialect rather than picking one syntax."""
+    if db.get_bind().dialect.name == "postgresql":
+        return func.extract("epoch", end_col - start_col)
+    return func.timestampdiff(text("SECOND"), start_col, end_col)
+
+
 def paginate(query, page: int, per_page: int = 50):
     page = max(int(page or 1), 1)
     items = query.limit(per_page + 1).offset((page - 1) * per_page).all()
@@ -2581,9 +2591,9 @@ def report_tickets(
         db.query(func.count(Ticket.id))
     ).filter(Ticket.status == TicketStatus.DONE).scalar() or 0
 
-    # MTTR = avg(resolved_at - created_at) in seconds, via MySQL
-    # TIMESTAMPDIFF(SECOND, start, end). Duplicate tickets are excluded.
-    _elapsed_seconds = func.timestampdiff(text("SECOND"), Ticket.created_at, Ticket.resolved_at)
+    # MTTR = avg(resolved_at - created_at) in seconds. Duplicate tickets are
+    # excluded. Portable across MySQL/Postgres via _elapsed_seconds_expr().
+    _elapsed_seconds = _elapsed_seconds_expr(db, Ticket.created_at, Ticket.resolved_at)
     mttr_seconds = _period_filter(
         db.query(func.avg(_elapsed_seconds))
     ).filter(
@@ -3485,21 +3495,27 @@ def backup_database(request: Request, db: Session = Depends(get_db)):
     new machine (restores every table, relationship, and setting, unlike
     the per-page Excel exports which only cover their own table).
 
-    Uses mysqldump; SQLite dev databases are disposable by design, so
-    they're rejected here.
+    Uses mysqldump or pg_dump depending on DATABASE_URL's scheme; SQLite dev
+    databases are disposable by design, so they're rejected here.
     """
     require_supervisor(request, db)
     url = urllib.parse.urlparse(get_settings().database_url)
     log = logging.getLogger("uvicorn.error")
-    if not url.scheme.startswith("mysql"):
+    if url.scheme.startswith("mysql"):
+        env = {**os.environ, "MYSQL_PWD": url.password or ""}
+        cmd = ["mysqldump", "-h", url.hostname or "127.0.0.1",
+               "-P", str(url.port or 3306), "-u", url.username or "root",
+               "--single-transaction", "--no-tablespaces",
+               url.path.lstrip("/")]
+    elif url.scheme.startswith("postgres"):
+        env = {**os.environ, "PGPASSWORD": url.password or ""}
+        cmd = ["pg_dump", "-h", url.hostname or "127.0.0.1",
+               "-p", str(url.port or 5432), "-U", url.username or "postgres",
+               url.path.lstrip("/")]
+    else:
         return flash("/settings?tab=purge",
-                     "รองรับเฉพาะฐานข้อมูล MySQL เท่านั้น (ไม่ใช่บนเครื่อง dev ที่ใช้ SQLite)",
+                     "รองรับเฉพาะฐานข้อมูล MySQL หรือ PostgreSQL เท่านั้น (ไม่ใช่บนเครื่อง dev ที่ใช้ SQLite)",
                      "danger")
-    env = {**os.environ, "MYSQL_PWD": url.password or ""}
-    cmd = ["mysqldump", "-h", url.hostname or "127.0.0.1",
-           "-P", str(url.port or 3306), "-u", url.username or "root",
-           "--single-transaction", "--no-tablespaces",
-           url.path.lstrip("/")]
     try:
         result = subprocess.run(cmd, env=env, capture_output=True, check=True)
     except (subprocess.CalledProcessError, FileNotFoundError) as exc:
@@ -3530,14 +3546,15 @@ def restore_database(
     """Restore the entire database from an uploaded .sql.gz (or .sql) backup
     produced by /settings/backup-database.
 
-    DESTRUCTIVE: a mysqldump carries DROP TABLE + CREATE for every
+    DESTRUCTIVE: a mysqldump/pg_dump carries DROP TABLE + CREATE for every
     table, so this OVERWRITES all current data — business rows, login
     accounts, and runtime settings alike — with the file's contents; there
     is no undo. Guarded three ways to prevent an accidental restore:
     supervisor-only, the admin must re-enter their own password, and the UI
     forces them to type RESTORE before the button enables. Feeds the dump to
-    the `mysql` client; a PostgreSQL dump is detected and rejected up front,
-    and SQLite dev DBs aren't supported.
+    the `mysql` or `psql` client depending on DATABASE_URL; a dump from the
+    *other* engine is detected and rejected up front, and SQLite dev DBs
+    aren't supported.
 
     Sync (not async) on purpose: `subprocess.run` blocks, so FastAPI runs
     this in its threadpool instead of stalling the event loop for the whole
@@ -3605,28 +3622,47 @@ def restore_database(
 
     url = urllib.parse.urlparse(get_settings().database_url)
 
-    # A dump can pass the generic check above yet target the wrong engine: a
-    # PostgreSQL dump fed to the MySQL client fails cryptically — its
+    # A dump can pass the generic check above yet target the wrong engine —
+    # e.g. a PostgreSQL dump fed to the MySQL client fails cryptically (its
     # `\restrict`/`\connect` psql meta-commands even get read as a MySQL \r
-    # ("reconnect"), surfacing as "Unknown server host ...". Detect the dump's
-    # own dialect from its header and reject a cross-engine restore up front.
+    # "reconnect", surfacing as "Unknown server host ..."). Detect the
+    # dump's own dialect from its header/body and reject a cross-engine
+    # restore up front, whichever direction the mismatch runs.
     head = sql[:8192].lower()
     dump_is_postgres = (b"postgresql database dump" in head
                         or b"\\restrict" in head or b"\\connect" in head
                         or b"pg_catalog" in head)
-    if dump_is_postgres:
+    # mysqldump always writes "-- MySQL dump ..." as its very first line;
+    # ENGINE=InnoDB is MySQL-only CREATE TABLE syntax, checked as a fallback
+    # in case the file was re-saved and lost its leading comment lines.
+    dump_is_mysql = (b"mysql dump" in head or b"engine=innodb" in sql.lower())
+
+    target_is_postgres = url.scheme.startswith("postgres")
+    target_is_mysql = url.scheme.startswith("mysql")
+
+    if dump_is_postgres and target_is_mysql:
         return flash("/settings?tab=purge",
                      "ไฟล์นี้เป็นไฟล์สำรองของ PostgreSQL แต่ระบบใช้ฐานข้อมูล MySQL "
                      "จึงกู้คืนไม่ได้ — กรุณาใช้ไฟล์สำรองที่สร้างจากระบบนี้ (MySQL) เท่านั้น", "danger")
-
-    if not url.scheme.startswith("mysql"):
+    if dump_is_mysql and target_is_postgres:
         return flash("/settings?tab=purge",
-                     "รองรับเฉพาะฐานข้อมูล MySQL เท่านั้น (ไม่ใช่บนเครื่อง dev ที่ใช้ SQLite)",
+                     "ไฟล์นี้เป็นไฟล์สำรองของ MySQL แต่ระบบใช้ฐานข้อมูล PostgreSQL "
+                     "จึงกู้คืนไม่ได้ — กรุณาใช้ไฟล์สำรองที่สร้างจากระบบนี้ (PostgreSQL) เท่านั้น", "danger")
+
+    if target_is_mysql:
+        env = {**os.environ, "MYSQL_PWD": url.password or ""}
+        cmd = ["mysql", "-h", url.hostname or "127.0.0.1",
+               "-P", str(url.port or 3306), "-u", url.username or "root",
+               url.path.lstrip("/")]
+    elif target_is_postgres:
+        env = {**os.environ, "PGPASSWORD": url.password or ""}
+        cmd = ["psql", "-h", url.hostname or "127.0.0.1",
+               "-p", str(url.port or 5432), "-U", url.username or "postgres",
+               "-v", "ON_ERROR_STOP=1", url.path.lstrip("/")]
+    else:
+        return flash("/settings?tab=purge",
+                     "รองรับเฉพาะฐานข้อมูล MySQL หรือ PostgreSQL เท่านั้น (ไม่ใช่บนเครื่อง dev ที่ใช้ SQLite)",
                      "danger")
-    env = {**os.environ, "MYSQL_PWD": url.password or ""}
-    cmd = ["mysql", "-h", url.hostname or "127.0.0.1",
-           "-P", str(url.port or 3306), "-u", url.username or "root",
-           url.path.lstrip("/")]
 
     try:
         subprocess.run(cmd, env=env, input=sql, capture_output=True, check=True)

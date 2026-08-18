@@ -1,8 +1,21 @@
 services:
-  # No local database service — this deployment uses the shared MySQL server
-  # running on the host (192.168.40.109:3306), same as demo-lolane/wms. The
-  # connection string lives in .env as DATABASE_URL. AI Mode (pgvector) is
-  # not available on MySQL and self-disables (knowledge.is_postgres()).
+  # Local PostgreSQL — reintroduced 2026-08-18 to migrate off the shared
+  # MySQL server (192.168.40.109:3306, still used by demo-lolane/wms) back
+  # to a dedicated Postgres instance, matching the original pre-2026-07
+  # setup. `app`'s DATABASE_URL points here since the cutover (see
+  # /home/truenas_admin/.claude/plans/snappy-bouncing-dream.md); the old
+  # MySQL `it_tools` DB is kept intact, untouched, as the rollback path.
+  db:
+    image: postgres:16
+    container_name: it-tools-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-itasset}
+      POSTGRES_USER: ${POSTGRES_USER:-itasset}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - it-tools_postgres_data:/var/lib/postgresql/data
+
   app:
     build: ./backend
     container_name: it-tools-app
@@ -38,3 +51,6 @@ services:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN}
     depends_on:
       - app
+
+volumes:
+  it-tools_postgres_data:

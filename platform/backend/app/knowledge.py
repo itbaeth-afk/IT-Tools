@@ -132,7 +132,7 @@ def search_similar(db: Session, query_text: str, limit: int = 5) -> list[dict]:
             "       k.problem_text, k.solution_text, k.embedding "
             "FROM ticket_knowledge k "
             "LEFT JOIN tickets t ON t.id = k.source_ticket_id "
-            "WHERE k.is_active = 1 AND k.embedding IS NOT NULL "
+            "WHERE k.is_active = true AND k.embedding IS NOT NULL "
             "      AND k.embedding_provider = :provider"
         ),
         {"provider": provider_cfg["provider"]},

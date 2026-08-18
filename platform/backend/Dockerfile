@@ -5,11 +5,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# System deps. PyMySQL is pure-python (no build deps). default-mysql-client
-# provides `mysqldump`, used by the /settings/backup-database route to stream
-# a full SQL dump of the shared MySQL server.
+# System deps. PyMySQL/psycopg2 are the two DB drivers (MySQL/Postgres).
+# default-mysql-client and postgresql-client provide `mysqldump`/`mysql` and
+# `pg_dump`/`psql` respectively, used by the /settings/backup-database and
+# /settings/restore-database routes depending on the active DATABASE_URL.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    tini default-mysql-client ca-certificates \
+    tini default-mysql-client postgresql-client ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

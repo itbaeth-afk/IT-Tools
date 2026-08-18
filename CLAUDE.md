@@ -7,9 +7,9 @@ human-facing intro is in `README.md`; this file is the codebase tour + the
 ## What this is
 
 Self-hosted IT asset + repair-ticket platform for ~300-employee orgs. Three
-surfaces share one SQL database (MySQL in production — see "Database
-dialect support"; SQLite by default for local dev; PostgreSQL still
-supported too):
+surfaces share one SQL database (PostgreSQL in production — see "Database
+dialect support"; SQLite by default for local dev; MySQL still supported
+too, as the rollback path from the 2026-08 migration back to Postgres):
 
 ```
 Web dashboard (Jinja+Bootstrap)  ─┐
@@ -37,10 +37,16 @@ apply, that box is retired for this app). Fill this in once confirmed:
 | External URL | `https://it-tools.bitsoft.app` (via Cloudflare Tunnel, see below) |
 
 Two things changed together in the move:
-- **Database**: no more local `db:` container — production now points at
-  a **shared MySQL server** (`192.168.40.109:3306`, also used by another
-  project, `demo-lolane/wms`) via `DATABASE_URL` in `.env`. See "Database
-  dialect support".
+- **Database**: went through two phases on this host. First (2026-07),
+  no local `db:` container — production pointed at a **shared MySQL
+  server** (`192.168.40.109:3306`, also used by another project,
+  `demo-lolane/wms`). **Cutover back to PostgreSQL happened 2026-08-18**
+  — a local `db:` container (`postgres:16`, named volume
+  `it-tools_postgres_data`) is back, and `DATABASE_URL` in `.env` points
+  at it (`postgresql+psycopg2://itasset:...@db:5432/itasset`, compose's
+  internal network). The MySQL `it_tools` database on the shared server
+  is left fully intact as the rollback path — see "Database dialect
+  support".
 - **External access**: no more direct port-forward to the host — a
   `cloudflared` service (Cloudflare Tunnel, remotely-managed via
   `TUNNEL_TOKEN` in `.env`) exposes the dashboard at
@@ -68,37 +74,58 @@ docker compose logs app --tail=50         # view app logs
 > image, NOT bind-mounted. `docker compose restart app` alone does NOT pick up new Python
 > files. Always use `up -d --build app` after a `git pull`.
 
-## Database dialect support (MySQL production, SQLite dev)
+## Database dialect support (PostgreSQL production, MySQL rollback, SQLite dev)
 
-Production is **MySQL** and stays that way — PostgreSQL support was removed
-(2026-07). SQLite is still fine for local dev. Keep SQL/ORM portable; the
-MySQL-specific spots that used to carry a Postgres branch:
+Production is **PostgreSQL** again as of **2026-08-18** (`db` service,
+`postgres:16`, in `platform/docker-compose.yml`) — the 2026-07 MySQL
+migration was reversed at the user's explicit request. **Both dialects'
+code paths are kept working on purpose** (not just Postgres) so the
+MySQL rollback stays cheap: the shared MySQL server
+(`192.168.40.109:3306`, DB `it_tools`) is left fully intact and
+untouched, and reverting is just flipping `DATABASE_URL` in `.env` back
+to the commented-out `mysql+pymysql://...` line and `docker compose up
+-d --build app` — see `.env`'s own inline comments. SQLite is still fine
+for local dev. The dialect-branching spots:
 
-- **MTTR** (`/reports/tickets`, dashboard) — `TIMESTAMPDIFF(SECOND, ...)`.
+- **MTTR** (`/reports/tickets`, dashboard) — `_elapsed_seconds_expr()` in
+  `web.py` branches on `db.get_bind().dialect.name`: `func.extract("epoch",
+  end - start)` on Postgres, `func.timestampdiff(text("SECOND"), start,
+  end)` on MySQL.
 - **Backup / restore** (`/settings/backup-database`,
-  `/settings/restore-database`) — `mysqldump` / the `mysql` client. Restore
-  still detects and rejects a PostgreSQL dump with a clear message.
-- **AI Mode** (similar-case search) now runs on MySQL: embeddings are
-  stored as JSON text and ranked by cosine similarity in Python (no
-  pgvector) — see "AI Mode knowledge base".
-- `pool_recycle=3600` was added to the `create_engine()` call in
-  `database.py` for MySQL — MySQL's `wait_timeout` closes idle
-  connections server-side, and without recycling, a pooled SQLAlchemy
-  connection that's been idle long enough hands back a connection the
-  server already dropped, erroring on next use.
+  `/settings/restore-database`) — branches on `DATABASE_URL`'s scheme:
+  `pg_dump`/`psql` for `postgres://`, `mysqldump`/`mysql` for `mysql://`.
+  Restore sniffs the uploaded dump's own header/body and rejects it if it
+  doesn't match the *currently active* engine (whichever direction the
+  mismatch runs), so an accidental cross-engine restore fails with a
+  clear message instead of a cryptic client error.
+- **AI Mode** (similar-case search) is dialect-agnostic either way:
+  embeddings are stored as JSON text and ranked by cosine similarity in
+  Python (no pgvector, no MySQL-native vector type) — see "AI Mode
+  knowledge base". `knowledge.py`'s raw-SQL `is_active` comparison uses
+  `= true` (valid on both Postgres and MySQL; MySQL booleans are TINYINT
+  and accept it).
+- `pool_recycle=3600` on `create_engine()` in `database.py` — added for
+  MySQL (`wait_timeout` closes idle connections server-side) but harmless
+  and left in place for Postgres too.
+- `models.py`'s `_BigBinary = LargeBinary().with_variant(LONGBLOB(),
+  "mysql")` — MySQL gets `LONGBLOB` (plain `BLOB` truncates at 64KB);
+  Postgres falls through to plain `LargeBinary` → `BYTEA` (no size
+  ceiling) automatically, no code needed on that side.
 - `Base.metadata.create_all()` runs unconditionally at every app boot and
-  creates missing *tables* (never missing columns). `TicketKnowledge.embedding`
-  is now a plain `Text` column (JSON-encoded vector), i.e. a normal ORM
-  column; an already-existing table needs a one-time `ALTER TABLE ... ADD
-  COLUMN embedding TEXT` (create_all won't add it) — see "AI Mode".
-- **Known gap**: every `ALTER TABLE ... ADD COLUMN` / `DROP INDEX` /
-  `CREATE INDEX` one-liner elsewhere in this file (under each feature's
-  "DB migration" heading) was written and run against **Postgres**, before
-  this migration. They're historical records of what was already applied,
-  not re-verified against MySQL syntax — some (e.g. `DROP INDEX name` needs
-  `DROP INDEX name ON table` on MySQL) may need adjusting if any of them
-  ever need to be re-run fresh against a brand-new MySQL instance. Not
-  reconciled yet; flag this rather than silently applying unverified fixes.
+  creates missing *tables* (never missing columns) — dialect-correct DDL
+  either way (native `BOOLEAN`/`BYTEA` on Postgres, `TINYINT(1)`/`LONGBLOB`
+  on MySQL). `TicketKnowledge.embedding` is a plain `Text` column
+  (JSON-encoded vector); an already-existing table from before this
+  column existed needs a one-time `ALTER TABLE ... ADD COLUMN embedding
+  TEXT` — see "AI Mode".
+- **Known gap, MySQL side only**: every `ALTER TABLE ... ADD COLUMN` /
+  `DROP INDEX` / `CREATE INDEX` one-liner elsewhere in this file (under
+  each feature's "DB migration" heading) is written in **Postgres**
+  syntax (they predate the 2026-07 MySQL migration and were never
+  reconciled back then) — correct again now that Postgres is the target,
+  but would need adjusting (e.g. `DROP INDEX name` needs `DROP INDEX name
+  ON table` on MySQL) if the MySQL rollback path is ever exercised
+  against a schema that needs one of these re-run fresh.
 
 ## Code map
 
@@ -2707,20 +2734,26 @@ destructive.
   new machine; the per-page Excel exports (assets/employees/consumables)
   only ever cover their own table and are for quick day-to-day
   record-keeping, not a real backup.
-- Uses `mysqldump` (`--single-transaction --no-tablespaces`); MySQL only.
-  A non-`mysql://` URL (e.g. the `sqlite://` dev default) is rejected with
-  "รองรับเฉพาะฐานข้อมูล MySQL เท่านั้น" instead of attempting a dump —
-  SQLite dev DBs are disposable by design.
+- Uses `pg_dump` or `mysqldump` (`--single-transaction`, plus
+  `--no-tablespaces` on the MySQL side) depending on `DATABASE_URL`'s
+  scheme. A non-`postgres://`/`mysql://` URL (e.g. the `sqlite://` dev
+  default) is rejected with "รองรับเฉพาะฐานข้อมูล MySQL หรือ PostgreSQL
+  เท่านั้น" instead of attempting a dump — SQLite dev DBs are disposable
+  by design.
 - Restore is the built-in UI (`/settings/restore-database`, supervisor +
-  typed RESTORE + password) or, on the host,
-  `gunzip -c file.sql.gz | mysql -h <host> -u <user> -p <db>`. The UI route
-  detects and rejects a PostgreSQL dump up front (a pg dump's `\restrict`
-  line is read by the mysql client as a `\r` reconnect → confusing
-  "Unknown server host …").
-- **`platform/backend/Dockerfile` installs `default-mysql-client`**
-  (provides both `mysqldump` and the `mysql` client) + the pure-Python
-  `PyMySQL` driver. `psycopg2-binary` was removed together with PostgreSQL
-  support.
+  typed RESTORE + password) or, on the host, `gunzip -c file.sql.gz |
+  psql -h <host> -U <user> -d <db>` (Postgres) / `| mysql -h <host> -u
+  <user> -p <db>` (MySQL). The UI route sniffs the uploaded dump's own
+  header/body and rejects it if it doesn't match the *currently active*
+  engine, whichever direction the mismatch runs (a pg dump's `\restrict`
+  line fed to the mysql client is read as a `\r` reconnect → confusing
+  "Unknown server host …"; a mysqldump fed to `psql` fails on its
+  `ENGINE=InnoDB` MySQL-only syntax).
+- **`platform/backend/Dockerfile` installs both `default-mysql-client`**
+  (provides `mysqldump`/`mysql`) **and `postgresql-client`** (provides
+  `pg_dump`/`psql`), plus both drivers (`PyMySQL`, `psycopg2-binary`) —
+  kept side by side on purpose so the MySQL rollback path (see "Database
+  dialect support") never needs an image rebuild to become usable again.
 - `subprocess.CalledProcessError` / `FileNotFoundError` (mysqldump/mysql
   missing or the DB unreachable) are caught and logged via `logging.getLogger("uvicorn.error")`
   — the user sees a generic Thai failure message, never the raw stderr,
@@ -2781,14 +2814,16 @@ description, and lets legacy case data from a previous system be imported
 via Excel. This is an early prototype: scope was deliberately kept small
 (see "Things to NOT do" below for what was cut and why).
 
-**Runs on MySQL** (2026-07) — embeddings are stored as a JSON-encoded
-list of floats in `ticket_knowledge.embedding` (a `Text` column) and
-similar-case search ranks candidates by cosine similarity computed in
-Python (`knowledge._cosine`), so no pgvector / DB-native vector type is
-needed. It's only inactive until a supervisor configures an active
+**Dialect-agnostic, works the same on Postgres or MySQL** (rewritten
+2026-07, unaffected by the 2026-08 Postgres cutover) — embeddings are
+stored as a JSON-encoded list of floats in `ticket_knowledge.embedding`
+(a `Text` column) and similar-case search ranks candidates by cosine
+similarity computed in Python (`knowledge._cosine`), so no pgvector /
+DB-native vector type is ever needed, even now that production is back
+on Postgres. It's only inactive until a supervisor configures an active
 provider (Gemini/OpenAI API key + model ids) and enables it in Settings —
-`knowledge.is_postgres()` is gone; availability is purely "enabled +
-provider configured".
+there's no `is_postgres()` gate anywhere; availability is purely
+"enabled + provider configured".
 
 - **Provider restricted to Gemini or OpenAI only** — Claude and Kimi
   don't expose a public embedding API, and the whole feature is
@@ -4045,16 +4080,23 @@ group shortcut + uninstaller entry are unaffected.
   (`NotificationOutbox → Notification → TicketEvent → Ticket →
   ConsumableIssue → Consumable → AssetHistory → Asset → Employee`) is the
   only one where every row is deleted before anything still points at it.
-- Don't write Postgres-only SQL — production runs MySQL and Postgres
-  support was removed (see "Database dialect support"). Interval/date
-  arithmetic and ordering must use MySQL syntax (e.g. `TIMESTAMPDIFF`,
-  `col IS NULL` for NULLS-LAST — SQLAlchemy `nullslast()` emits Postgres-only
-  `NULLS LAST` and 500s on MySQL).
-- Don't remove `default-mysql-client` from `platform/backend/Dockerfile`
-  — it provides `mysqldump`, which `/settings/backup-database` shells out
-  to for the current MySQL production DB. See "Database backup".
-- AI Mode works on MySQL (embeddings as JSON text + Python cosine, no
-  pgvector). It's only idle until a supervisor configures an active
+- Don't write dialect-specific SQL/ORM code without a branch for the
+  other side — production is Postgres again (since 2026-08-18) but the
+  MySQL code path is deliberately kept alive as the rollback (see
+  "Database dialect support"), so both must keep working. In particular
+  don't reach for SQLAlchemy's `nullslast()` (emits Postgres-only `NULLS
+  LAST`, 500s on MySQL) — use the portable `_nulls_last()` helper
+  (`col.is_(None)` ordering) already in `web.py` instead, on either
+  dialect.
+- Don't remove `default-mysql-client` OR `postgresql-client` from
+  `platform/backend/Dockerfile`, and don't remove either `PyMySQL` or
+  `psycopg2-binary` from `requirements.txt` — one pair backs the live
+  Postgres production DB, the other backs the MySQL rollback path, and
+  both must stay buildable without an image rebuild being the blocker if
+  a rollback is ever needed. See "Database backup".
+- AI Mode works identically on Postgres or MySQL (embeddings as JSON text
+  + Python cosine, no pgvector, no DB-native vector type). It's only idle
+  until a supervisor configures an active
   provider (Gemini/OpenAI key + model ids) and enables it in Settings. See
   "AI Mode knowledge base".
 - Don't add an "Apply" button per item inside `Show-SystemSettingsDialog`
