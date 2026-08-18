@@ -908,9 +908,9 @@ helper rather than adding a new ad-hoc test script.
   `if (-not $elevated) { $cbN.Enabled = $false; $cbN.Text += '  [ต้อง Admin]' }`.
   Item 5 (input hotkey) writes `HKCU` only and is deliberately **not**
   gated — no admin needed for a per-user setting. Item 4 (display language)
-  is split: the "Add + install language pack" radio needs admin
-  (`$rbDispAdd.Enabled = ($en -and $elevated)`), but "set already-installed
-  language as display" doesn't.
+  is not elevation-gated either — since the "Add a language" rework (see
+  below), all it ever does itself is `Set-WinUILanguageOverride`, a
+  per-user call that needs no admin rights.
 - **The top warning banner's item list must be kept in sync with every
   `if (-not $elevated)` gate below it** — found via audit that item 6 (Time
   Zone) was already being disabled when not elevated but the banner text
@@ -2109,6 +2109,79 @@ Don't add a BOM to the committed source file to "fix" this — that would
 change what every other tool (git, editors) sees as the file's encoding
 for no benefit, since `build.ps1` already handles the real compiled-output
 path correctly on its own.
+
+### Item 4 (Display Language): auto-install replaced by an "Add a language" button (2026-08-13)
+
+**Real production report**: a tech ticked item 4 (`เพิ่ม Thai เข้ารายการ +
+ติดตั้ง language pack`) and clicked Apply — the whole dialog hung with the
+progress bar stuck partway and no way to recover short of killing the
+process, even on this WPF build with `Start-LanguagePackJob`'s async
+Runspace/DispatcherTimer job already in place (see "Windows Config
+dialog" → item 4, and "Status checkpoint" → Phase 3, above — both
+describe that async rewrite in detail; it evidently didn't fully close
+the gap in the field). Two compounding problems made the automated path
+a poor bet regardless of further debugging: a Feature-on-Demand language
+pack downloads via Windows Update in the background, and if interrupted
+(e.g. the machine is shut down mid-download) there is **no guarantee it
+resumes and finishes on its own** the next time the machine boots — it
+depends entirely on Windows Update's own retry schedule and network
+state, so `Test-LanguagePackInstalled`'s 90-second post-install poll was
+already implicitly admitting this by giving up rather than trusting it
+to "just finish eventually." There's no reliable state to poll back to
+and report 100% against.
+
+**Fix**: item 4's automated install path is gone entirely. In its place,
+a standalone **"Add a language"** button (`Btn.Primary`, blue — matches
+what the user asked for) opens the real Windows Settings page directly
+(`Start-Process 'ms-settings:regionlanguage'`), and an IT tech installs
+the language pack themselves through Microsoft's own Settings UI — which
+shows real download progress (unlike this dialog's old simulated
+0→90%→100% fill) and is what Windows itself actually maintains. This
+removes an entire class of fragile automation (MTA Runspace +
+RPC_E_CHANGED_MODE avoidance + DISM polling) for one relatively rare
+admin action. The two "set as display language" radios
+(`rbDispSetTh`/`rbDispSetEn`, a fast synchronous
+`Set-WinUILanguageOverride` call — assumes the language is *already*
+installed, e.g. via the button above) are unchanged in behavior, just no
+longer sharing a card with the removed "add + install" radio.
+
+**Item 4 also moved from Tab 1 to Tab 2, and both tabs were relabeled**
+(explicit user request): the tabs now read **"Need Restart"** /
+**"Non Restart"** (English, same "why translate an internal/dev-facing
+label" reasoning as "Auto Queue"/"Manual Queue" elsewhere in this file —
+`ต้องรีสตาร์ทเครื่อง`/`ไม่ต้องรีสตาร์ทเครื่อง` are gone). Item 4 belongs in
+"Non Restart" because it never actually needed a restart in the first
+place — `Set-WinUILanguageOverride` only ever set `$needsLogout`, never
+`$needsRestart` (the WPF port already had this right; only the *tab
+placement* was wrong, inherited from the WinForms version where the
+old — now-removed — auto-install path may have justified Tab 1). One
+concrete side benefit of the move: item 4 is no longer coupled to
+`$batchState.Running` the same way its old async job was — with the
+install path gone, item 4 is now a plain synchronous branch inside
+`New-Tab2Continuation`, so it can never block (or be blocked by) any
+other ticked item's Apply run.
+
+**Dead code removed as a result** (nothing left calling them):
+`Start-LanguagePackJob`, `Test-LanguagePackInstalled`,
+`New-LangCompleteHandler`, `New-Tab1Continuation` (Tab 1 is now just
+items 1/3, both synchronous — no async-completion continuation is needed
+there anymore), the `rbDispAdd` radio, `$tab1Ctx`/`$t1`, and
+`$batchState.LangJob`. Tab 1's Apply handler (`$t1BtnApply.Add_Click`)
+is now a plain synchronous try/catch that sets `$window.Tag` and closes
+directly — no factory-function continuation pattern needed at all for
+that tab anymore. **This also fixed a latent bug while touching the
+shared code**: `New-Tab2Continuation`'s final `$formRef.Tag` assignment
+(both the winget-async branch and the synchronous fallthrough) hardcoded
+`NeedsLogout = $false` even though the comment on `Show-LogoutPrompt`
+already claimed item 7 could set it — in the actual pre-existing code, no
+Tab 2 item ever threaded a real logout flag through. Adding item 4 (which
+genuinely does need to signal logout) required adding real
+`$needsLogoutArg` threading through that function, which now also means
+`NeedsLogout` in Tab 2's result is no longer unconditionally false.
+
+**Don't** reintroduce `Install-Language`/`Get-WindowsCapability` automation
+for item 4, and don't move it back to a "Need Restart" tab — both were
+deliberate, discussed decisions (see above), not oversights to "restore."
 
 ## Asset edit form: `pc_name` is the one collector-reported field that's
 web-editable
@@ -4196,40 +4269,24 @@ group shortcut + uninstaller entry are unaffected.
   background, and can keep the whole `.exe` process from exiting. Any new
   long-running background job added to this dialog needs the same
   job-handle-plus-`FormClosing`-cleanup treatment, not just item 8.
-- Don't wrap `Install-Language` back in a swallowing `try { ... } catch {}`
-  inside `Start-LanguagePackJob` — see item 4 under "Windows Config
-  dialog". A real failure (no internet, WU servicing busy) must reach the
-  caller and land in `$errors`, not report "success" with no language pack
-  actually installed. Don't remove the `Test-LanguagePackInstalled` polling
-  check after `Install-Language` returns, either — the cmdlet can return
-  before the servicing stack finishes committing the capability.
-- Don't set `$needsRestart` for item 4 (Display Language) before
-  `Start-LanguagePackJob`'s `-OnComplete` has actually reported success
-  (i.e. the pack is verified installed) — a restart must never be
-  offered for a language pack install that silently failed.
-- Don't call `Install-Language`/`Get-WindowsCapability` on the same
-  thread as `Get/Set-WinUserLanguageList`/`Get/Set-WinUILanguageOverride`
-  — confirmed by testing to throw `RPC_E_CHANGED_MODE` ("Cannot change
-  thread mode after it is set"), a real conflict between DISM (wants
-  MTA) and the international-settings cmdlets (STA-only), not a
-  timing issue. `Start-LanguagePackJob` already routes the DISM-touching
-  calls onto their own `ApartmentState = MTA` Runspace — don't move them
-  back onto the main thread.
-- Don't make `Start-LanguagePackJob` (item 4) block the calling thread
-  again — see item 4 under "Windows Config dialog". A real production
-  report showed the whole dialog freezing solid with zero feedback for
-  as long as the actual language-pack download took, once the
-  RPC_E_CHANGED_MODE crash above was fixed and item 4 could reach a real
-  multi-minute download for the first time. `Install-Language` must run
-  via `BeginInvoke` on a background Runspace with a `Timer` polling for
-  completion on the main thread (same shape as `Start-WingetJob`), not a
-  blocking `Invoke()`.
+- Don't reintroduce `Install-Language`/`Get-WindowsCapability` automation
+  for item 4 (Display Language) — see "Item 4 (Display Language):
+  auto-install replaced by an 'Add a language' button" above.
+  `Start-LanguagePackJob`/`Test-LanguagePackInstalled`/
+  `New-LangCompleteHandler`/the `rbDispAdd` radio are gone entirely, not
+  just disabled — a real field report showed the whole dialog hanging
+  even with the async Runspace/DispatcherTimer job already in place, and
+  a Feature-on-Demand download interrupted mid-way has no guaranteed
+  resume-and-finish on the next boot to poll back to anyway. Item 4 is
+  now just a standalone "Add a language" button (opens
+  `ms-settings:regionlanguage`) plus the two already-synchronous "set as
+  display language" radios — don't add a job/Runspace/polling pattern
+  back onto it.
 - Don't lock the dialog only while item 8's job is running — see "the
   shared Apply flow" under "Windows Config dialog". `$script:ApplyBatchRunning`
   must be set `true` right after the confirmation prompt, before item 1
-  even runs, since item 4 can now also run for minutes in the background;
-  the whole dialog needs to stay locked for that entire span, not just
-  during item 8's own job.
+  even runs; the whole dialog needs to stay locked for the entire batch
+  run, not just during item 8's own job.
 - Don't remove the Yes/No confirmation at the very top of `$btnOK`'s
   handler — see "the shared Apply flow" under "Windows Config dialog".
   It must fire before *any* item runs, regardless of which ones are

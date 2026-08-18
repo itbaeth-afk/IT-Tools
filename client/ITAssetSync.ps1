@@ -6,7 +6,7 @@
 # bar label, specifically so a rebuilt .exe can be told apart from a stale
 # one at a glance during support/bug reports, instead of guessing from
 # build timestamps.
-$script:APP_VERSION = '5.0'
+$script:APP_VERSION = '5.1'
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -1922,14 +1922,16 @@ function Start-DOModeJob {
     # called directly on this dialog's STA UI thread; confirmed in the
     # field (a background job running the identical CIM call from a plain
     # console process completes in well under a second, ruling out "the
-    # WMI provider itself is slow"). Same class of apartment conflict as
-    # item 4's DISM/RPC_E_CHANGED_MODE -- the CIM client needs message-pump
-    # reentrancy this thread can't give it while blocked inside a
-    # synchronous call. Isolated on a fresh MTA Runspace and started via
-    # BeginInvoke (not a blocking Invoke), same architecture as
-    # Start-LanguagePackJob/Start-WingetJob, with a hard 10s cutoff so a
-    # hang there can never freeze the dialog again -- it surfaces as a
-    # normal, reported timeout instead.
+    # WMI provider itself is slow"). Same class of apartment conflict the
+    # old item-4 DISM/Install-Language job used to hit (RPC_E_CHANGED_MODE)
+    # before item 4's whole auto-install path was replaced by an "Add a
+    # language" button -- see CLAUDE.md "Windows Config dialog", item 4.
+    # The CIM client needs message-pump reentrancy this thread can't give
+    # it while blocked inside a synchronous call. Isolated on a fresh MTA
+    # Runspace and started via BeginInvoke (not a blocking Invoke), same
+    # architecture as Start-WingetJob, with a hard 10s cutoff so a hang
+    # there can never freeze the dialog again -- it surfaces as a normal,
+    # reported timeout instead.
     #
     # -ModeName is the DeliveryOptimization module's own name parameter
     # (CdnOnly/Lan/Internet), not our internal int code. -OnComplete
@@ -2028,132 +2030,6 @@ function Get-LanguageListTags {
     return @(Get-WinUserLanguageList | ForEach-Object { $_.LanguageTag })
 }
 
-function Test-LanguagePackInstalled {
-    param([string]$Tag)
-    # LanguagePackManagement's own status cmdlet is the most direct source
-    # of truth when it exists (Windows 11 / Server 2022+).
-    if (Get-Command Get-InstalledLanguage -ErrorAction SilentlyContinue) {
-        try {
-            return [bool](Get-InstalledLanguage -ErrorAction Stop | Where-Object { $_.LanguageId -eq $Tag })
-        } catch {}
-    }
-    # DISM capability state is the fallback -- works even if the
-    # LanguagePackManagement module is missing/broken on this build.
-    try {
-        return [bool](Get-WindowsCapability -Online -ErrorAction Stop |
-            Where-Object { $_.Name -like "Language.Basic~~~$Tag~*" -and $_.State -eq 'Installed' })
-    } catch { return $false }
-}
-
-function Start-LanguagePackJob {
-    # Async version of the old (removed) Add-LanguageAndDisplay --
-    # Install-Language + its verification poll are the same DISM-based
-    # work described above, still isolated on a fresh MTA Runspace to
-    # avoid RPC_E_CHANGED_MODE, but now started via BeginInvoke (not a
-    # blocking Invoke) so the main UI thread's message loop keeps running
-    # while it downloads/installs -- Timer ticks, mouse wheel, moving the
-    # window, and the simulated progress bar fill all keep working, same
-    # architecture as Start-WingetJob. Converted to async after a real
-    # report of the whole dialog freezing solid (no visible feedback at
-    # all) for as long as the actual language pack download took.
-    #
-    # -OnComplete receives one argument: @{ Success = [bool]; Error =
-    # [string] }. Adding to the Windows Display Language list itself
-    # (Get/Set-WinUserLanguageList) is NOT part of this job -- that's a
-    # fast, STA-only call the caller should still do inline before
-    # starting this job; only the slow DISM-touching part is async here.
-    # ProgressBar/StatusLabel are WPF controls; polling uses
-    # DispatcherTimer (see Start-DOModeJob for why).
-    param(
-        [string]$Tag,
-        [System.Windows.Controls.ProgressBar]$ProgressBar,
-        [System.Windows.Controls.TextBlock]$StatusLabel,
-        [scriptblock]$OnComplete
-    )
-    $StatusLabel.Text = "ข้อ 4) กำลังติดตั้งแพ็คภาษา $Tag ... (อาจใช้เวลาหลายนาทีถ้าต้องดาวน์โหลด)"
-    $ProgressBar.IsIndeterminate = $false
-    $ProgressBar.Value = 2
-
-    $rs = [runspacefactory]::CreateRunspace()
-    $rs.ApartmentState = [System.Threading.ApartmentState]::MTA
-    $rs.Open()
-    $ps = [powershell]::Create()
-    $ps.Runspace = $rs
-    # Test-LanguagePackInstalled must be re-declared inside this Runspace
-    # -- it has no visibility into functions defined in the caller's
-    # scope (same reasoning documented previously for the sync version).
-    [void]$ps.AddScript("function Test-LanguagePackInstalled { ${function:Test-LanguagePackInstalled} }")
-    [void]$ps.AddScript({
-        param($Tag)
-        $result = @{ Success = $false; Error = $null }
-        try {
-            if (-not (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
-                $result.Error = 'เครื่องนี้ไม่รองรับการติดตั้งแพ็คภาษาอัตโนมัติ (ต้องใช้ Windows 11 ขึ้นไป)'
-                return $result
-            }
-            # Install-Language blocks (on THIS background thread, not the
-            # UI thread) until the pack finishes downloading/installing
-            # or throws -- do NOT wrap this in a swallowing try/catch
-            # beyond capturing the message for $result.Error; a real
-            # failure must be reported, not silently swallowed.
-            Install-Language -Language $Tag -CopyToSettings:$true -ErrorAction Stop | Out-Null
-        } catch {
-            $result.Error = $_.Exception.Message
-            return $result
-        }
-        # Belt-and-braces: on some builds the servicing stack finishes
-        # committing the capability a few seconds after Install-Language
-        # returns, so poll briefly rather than trusting the cmdlet's
-        # return value alone.
-        $deadline = [DateTime]::Now.AddSeconds(90)
-        while (-not (Test-LanguagePackInstalled -Tag $Tag) -and [DateTime]::Now -lt $deadline) {
-            Start-Sleep -Seconds 2
-        }
-        $result.Success = [bool](Test-LanguagePackInstalled -Tag $Tag)
-        if (-not $result.Success -and -not $result.Error) {
-            $result.Error = 'ตรวจสอบหลังติดตั้งแล้วไม่พบว่าติดตั้งจริง'
-        }
-        return $result
-    })
-    [void]$ps.AddArgument($Tag)
-    $handle = $ps.BeginInvoke()
-
-    $jobHandle = [pscustomobject]@{ IsDone = $false }
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(400)
-    $tick = {
-        if (-not $handle.IsCompleted) {
-            # Simulated fill -- there is no real percentage available
-            # from Install-Language, so this just creeps toward 90% over
-            # roughly 30-40s and holds there (never claiming "done" on
-            # its own) until the job actually finishes, at which point it
-            # jumps to 100.
-            if ($ProgressBar.Value -lt 90) { $ProgressBar.Value += 1 }
-            return
-        }
-        $timer.Stop()
-        $out = $null
-        try { $out = $ps.EndInvoke($handle) } catch {}
-        $ps.Dispose(); $rs.Close()
-        $jobHandle.IsDone = $true
-        $ProgressBar.Value = 100
-        $res = if ($out -and $out.Count -gt 0) { $out[0] } else { @{ Success = $false; Error = 'ไม่ทราบสาเหตุ' } }
-        $StatusLabel.Text = if ($res.Success) { 'ข้อ 4) ติดตั้งแพ็คภาษาสำเร็จ' } else { 'ข้อ 4) ติดตั้งแพ็คภาษาล้มเหลว' }
-        & $OnComplete $res
-    }.GetNewClosure()
-    $timer.Add_Tick($tick)
-    $timer.Start()
-
-    $cleanup = {
-        try { $timer.Stop() } catch {}
-        try { $ps.Stop() } catch {}
-        try { $ps.Dispose() } catch {}
-        try { $rs.Close() } catch {}
-    }.GetNewClosure()
-    Add-Member -InputObject $jobHandle -MemberType NoteProperty -Name Cleanup -Value $cleanup
-    return $jobHandle
-}
-
 # --- Switch input language hotkey (HKCU, no admin needed) ------------------
 $script:HotkeyLabels = [ordered]@{
     '1' = 'Left Alt + Shift'
@@ -2242,6 +2118,14 @@ function Set-LocalAccountPassword {
     param([string]$UserName, [securestring]$Password, [switch]$ForceChangeAtLogon)
     Set-LocalUser -Name $UserName -Password $Password -ErrorAction Stop
     if ($ForceChangeAtLogon) {
+        # Windows silently ignores "must change password at next logon" when
+        # "password never expires" is set on the account -- the two are
+        # mutually exclusive in the logon flow. Confirmed in the field: the
+        # ADSI call below applied with no error, but no change-password
+        # prompt appeared after sign-out/sign-in on an account that had
+        # PasswordNeverExpires set. Clear it first so the forced change
+        # actually takes effect.
+        Set-LocalUser -Name $UserName -PasswordNeverExpires:$false -ErrorAction Stop
         # Set-LocalUser has no "must change at next logon" parameter -- the
         # ADSI PasswordExpired flag is the standard way to force it for a
         # local account without shelling out to net.exe.
@@ -2510,18 +2394,20 @@ function Test-ValidComputerName {
 # --- The dialog ------------------------------------------------------------
 function Show-SystemSettingsDialog {
     # WPF rewrite -- see CLAUDE.md "UI redesign" -> Phase 3. Same 2-tab
-    # design as the WinForms version (Tab1 = items needing Restart: 1/3/4,
-    # Tab2 = items that don't: 2/5/6/7/8/9/10), same shared-Apply-per-tab
-    # behavior, same async-job architecture (Start-DOModeJob/
-    # Start-LanguagePackJob/Start-WingetJob, now polling via DispatcherTimer
-    # -- see those functions), and the same factory-function pattern for
-    # every Apply continuation/completion callback (New-Tab2Continuation,
-    # New-DOCompleteHandler, New-Tab1Continuation, New-LangCompleteHandler)
-    # -- .GetNewClosure() built directly inside a WPF Add_Click body still
+    # design as the WinForms version (Tab1 "Need Restart" = items 1/3,
+    # Tab2 "Non Restart" = items 2/4/5/6/7/8/9/10 -- item 4 moved here from
+    # Tab1 once its "Add a language" button replaced the auto-install job,
+    # see item 4's own comment below), same shared-Apply-per-tab behavior,
+    # same async-job architecture (Start-DOModeJob/Start-WingetJob, polling
+    # via DispatcherTimer -- see those functions), and the same
+    # factory-function pattern for every Apply continuation/completion
+    # callback (New-Tab2Continuation, New-DOCompleteHandler) --
+    # .GetNewClosure() built directly inside a WPF Add_Click body still
     # captures nothing from the enclosing scope, exactly like the WinForms
     # bug documented in CLAUDE.md under "The .GetNewClosure()-inside-a-
-    # delegate bug applies here too". Every control the continuations touch
-    # rides along as an explicit property on $tab1Ctx/$tab2Ctx instead.
+    # delegate bug applies here too". Every control the continuation touches
+    # rides along as an explicit property on $tab2Ctx instead. Tab1 (items
+    # 1/3 only, both fully synchronous) needs no such continuation at all.
     #
     # Along the way this also fixes three pre-existing bugs found while
     # porting (none introduced by this rewrite, all present in the
@@ -2549,7 +2435,6 @@ function Show-SystemSettingsDialog {
     $sysLoc     = Get-SystemLocaleName
     $dispLang   = Get-DisplayLanguageTag
     $listLangs  = Get-LanguageListTags
-    $hasTh      = ($listLangs -contains 'th-TH')
     $curDO      = Get-DOMode
     $doLabel    = if ($script:DOModeLabels.Contains($curDO)) { $script:DOModeLabels[$curDO] } else { "Unknown ($curDO)" }
     $curHk      = Get-InputHotkeyCode
@@ -2581,7 +2466,7 @@ function Show-SystemSettingsDialog {
     </Grid.RowDefinitions>
 
     <TabControl Grid.Row="0" FontFamily="Segoe UI" FontSize="13" Background="{StaticResource Brush.Background}" BorderThickness="0">
-      <TabItem Header="ต้องรีสตาร์ทเครื่อง">
+      <TabItem Header="Need Restart">
         <Grid>
           <Grid.RowDefinitions>
             <RowDefinition Height="*"/>
@@ -2617,17 +2502,6 @@ function Show-SystemSettingsDialog {
                 </StackPanel>
               </Border>
 
-              <Border Style="{StaticResource Card}">
-                <StackPanel>
-                  <CheckBox x:Name="cb4" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
-                  <StackPanel Margin="26,12,0,0">
-                    <RadioButton x:Name="rbDispAdd" GroupName="grpDispLang" Style="{StaticResource Input.RadioButton}" Content="เพิ่ม Thai เข้ารายการ + ติดตั้ง language pack (ต้อง Admin)" Margin="0,0,0,8"/>
-                    <RadioButton x:Name="rbDispSetTh" GroupName="grpDispLang" Style="{StaticResource Input.RadioButton}" Content="ตั้ง Thai เป็น Windows Display Language" Margin="0,0,0,8"/>
-                    <RadioButton x:Name="rbDispSetEn" GroupName="grpDispLang" Style="{StaticResource Input.RadioButton}" Content="ตั้ง English เป็น Windows Display Language"/>
-                  </StackPanel>
-                </StackPanel>
-              </Border>
-
             </StackPanel>
           </ScrollViewer>
           <Border Grid.Row="1" Background="#F5F6F8" BorderBrush="{StaticResource Brush.Border}" BorderThickness="0,1,0,0" Padding="16,10,16,12">
@@ -2647,7 +2521,7 @@ function Show-SystemSettingsDialog {
         </Grid>
       </TabItem>
 
-      <TabItem Header="ไม่ต้องรีสตาร์ทเครื่อง">
+      <TabItem Header="Non Restart">
         <Grid>
           <Grid.RowDefinitions>
             <RowDefinition Height="*"/>
@@ -2750,6 +2624,20 @@ function Show-SystemSettingsDialog {
                 </StackPanel>
               </Border>
 
+              <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                <StackPanel>
+                  <TextBlock Text="Display Language" Style="{StaticResource Text.Label}" FontWeight="SemiBold"/>
+                  <TextBlock Text="ถ้ายังไม่มีภาษาที่ต้องการในเครื่อง ให้เพิ่มภาษาด้วยตนเองผ่านหน้า Language &amp; region ของ Windows ก่อน — ไม่ติดตั้งอัตโนมัติจากในนี้อีกต่อไป (เคยทำให้โปรแกรมค้างระหว่างดาวน์โหลด)" Style="{StaticResource Text.Caption}" Margin="0,6,0,10" TextWrapping="Wrap"/>
+                  <Button x:Name="btnAddLanguage" Content="Add a language" Style="{StaticResource Btn.Primary}" Width="200" HorizontalAlignment="Left" Margin="0,0,0,16"/>
+                  <CheckBox x:Name="cb4" Style="{StaticResource Input.CheckBox}" FontWeight="SemiBold"/>
+                  <StackPanel Margin="26,12,0,0">
+                    <RadioButton x:Name="rbDispSetTh" GroupName="grpDispLang" Style="{StaticResource Input.RadioButton}" Content="ตั้ง Thai เป็น Windows Display Language" Margin="0,0,0,8"/>
+                    <RadioButton x:Name="rbDispSetEn" GroupName="grpDispLang" Style="{StaticResource Input.RadioButton}" Content="ตั้ง English เป็น Windows Display Language"/>
+                    <TextBlock Text="มีผลหลัง Logout — ภาษาต้องถูกติดตั้งในเครื่องแล้ว (ดู Add a language ด้านบน)" Style="{StaticResource Text.Caption}" Margin="0,8,0,0"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
               <Border Style="{StaticResource Card}">
                 <StackPanel>
                   <TextBlock x:Name="lbl10" Text="SmartCleanAI — ล้าง/ปรับแต่ง Windows ด้วยเครื่องมือภายนอก (Win11Debloat)" Style="{StaticResource Text.Label}" FontWeight="SemiBold"/>
@@ -2815,8 +2703,8 @@ function Show-SystemSettingsDialog {
     $cb3        = $window.FindName('cb3')
     $rbLocTH    = $window.FindName('rbLocTH')
     $rbLocEN    = $window.FindName('rbLocEN')
-    $cb4        = $window.FindName('cb4')
-    $rbDispAdd   = $window.FindName('rbDispAdd')
+    $cb4         = $window.FindName('cb4')
+    $btnAddLanguage = $window.FindName('btnAddLanguage')
     $rbDispSetTh = $window.FindName('rbDispSetTh')
     $rbDispSetEn = $window.FindName('rbDispSetEn')
 
@@ -2876,17 +2764,29 @@ function Show-SystemSettingsDialog {
     $cb3.Add_Unchecked({ $rbLocTH.IsEnabled = $false; $rbLocEN.IsEnabled = $false })
 
     # --- Item 4: Display Language ---
+    # "Add a language" opens the real Windows Settings page instead of
+    # driving Install-Language ourselves -- see CLAUDE.md "Windows Config
+    # dialog", item 4. The old auto-install path (Get-WindowsCapability/
+    # Install-Language on a background MTA Runspace) hung in the field even
+    # after the async rewrite, and a Feature-on-Demand download interrupted
+    # by a shutdown has no guaranteed resume-and-finish behavior on the next
+    # boot -- there's no reliable point to poll back to. Settings' own page
+    # shows real download %, is what Microsoft actually maintains, and (as a
+    # standalone button outside the Apply flow, like items 8/10) can never
+    # block or be blocked by any other ticked item's Apply run.
     $cb4.Content = "Display Language — ปัจจุบัน: $dispLang   |   ในรายการ: $($listLangs -join ', ')"
-    if (-not $hasTh) { $rbDispAdd.IsChecked = $true } else { $rbDispSetTh.IsChecked = $true }
+    if ($dispLang -like 'th*') { $rbDispSetTh.IsChecked = $true } else { $rbDispSetEn.IsChecked = $true }
     $cb4.Add_Checked({
-        $rbDispAdd.IsEnabled   = $elevated
         $rbDispSetTh.IsEnabled = $true
         $rbDispSetEn.IsEnabled = $true
     })
     $cb4.Add_Unchecked({
-        $rbDispAdd.IsEnabled   = $false
         $rbDispSetTh.IsEnabled = $false
         $rbDispSetEn.IsEnabled = $false
+    })
+    $btnAddLanguage.Add_Click({
+        try { Start-Process 'ms-settings:regionlanguage' }
+        catch { [System.Windows.Forms.MessageBox]::Show("เปิดหน้า Language & region ไม่สำเร็จ: $($_.Exception.Message)", 'ผิดพลาด', 'OK', 'Error') | Out-Null }
     })
 
     # --- Item 2: Delivery Optimization ---
@@ -2920,7 +2820,15 @@ function Show-SystemSettingsDialog {
 
     # --- Item 7: Local Account Password ---
     if (-not $elevated) { $cb7.IsEnabled = $false; $cb7.Content = "$($cb7.Content)  [ต้อง Admin]" }
-    $isWin11 = [System.Environment]::OSVersion.Version.Build -ge 22000
+    # [System.Environment]::OSVersion reads through the Win32 compatibility-shim
+    # API (GetVersionEx/RtlGetVersion) -- unmanifested processes (this compiled
+    # .exe has no <supportedOS> manifest entries, since build.ps1 doesn't pass
+    # -SupportOS to Invoke-PS2EXE) get lied to with a capped old version
+    # regardless of the real OS, so this always read as "not Windows 11" once
+    # compiled, on every edition (Home and Pro alike) -- not an actual Home-vs-
+    # Pro restriction. Get-CimInstance queries the OS directly and isn't subject
+    # to that shim, matching every other OS-version read in this file.
+    $isWin11 = [int](Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).BuildNumber -ge 22000
     $curUserIdx7 = -1
     for ($i = 0; $i -lt $localUsers7.Count; $i++) {
         [void]$cbUser7.Items.Add($(if ($localUsers7[$i].Enabled) { $localUsers7[$i].Name } else { "$($localUsers7[$i].Name) (ปิดใช้งาน)" }))
@@ -2992,7 +2900,7 @@ function Show-SystemSettingsDialog {
     })
 
     # Shared Apply state -- same pattern as the WinForms version.
-    $batchState = [pscustomobject]@{ Running = $false; WingetJob = $null; LangJob = $null; DOJob = $null }
+    $batchState = [pscustomobject]@{ Running = $false; WingetJob = $null; DOJob = $null }
 
     # Lock list used during Apply to disable all interactive controls.
     $dialogLock = @(
@@ -3002,7 +2910,6 @@ function Show-SystemSettingsDialog {
         $cb2, $cb5, $cb6, $cb7, $cb8, $cb9, $btnSmartClean
     )
 
-    $t1 = [pscustomobject]@{ StatusLbl = $t1Status; ProgressBar = $t1Progress; BtnApply = $t1BtnApply; BtnCancel = $t1BtnCancel }
     $t2 = [pscustomobject]@{ StatusLbl = $t2Status; ProgressBar = $t2Progress; BtnApply = $t2BtnApply; BtnCancel = $t2BtnCancel }
 
     # Forces a WPF render pass so status-label text updates are visible
@@ -3015,10 +2922,10 @@ function Show-SystemSettingsDialog {
     # `Update-DialogUi` call from inside New-Tab2Continuation's returned
     # closure (built via .GetNewClosure()) throws "The term 'Update-DialogUi'
     # is not recognized" the moment that closure actually runs -- hit in the
-    # field ticking item 7 and clicking Apply. Threaded through $tab1Ctx/
-    # $tab2Ctx below (same "explicit context property, not an ambient
-    # reference" pattern as every other control the continuations touch) so
-    # it resolves inside the closure the same way $Ctx.Cb7 etc. do.
+    # field ticking item 7 and clicking Apply. Threaded through $tab2Ctx
+    # below (same "explicit context property, not an ambient reference"
+    # pattern as every other control the continuation touches) so it
+    # resolves inside the closure the same way $Ctx.Cb7 etc. do.
     $updateDialogUi = {
         $window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Render)
     }
@@ -3031,6 +2938,7 @@ function Show-SystemSettingsDialog {
     # .GetNewClosure() built directly inside a WPF Add_Click body either.
     $tab2Ctx = [pscustomobject]@{
         T2 = $t2; UpdateUi = $updateDialogUi
+        Cb4 = $cb4; RbDispSetTh = $rbDispSetTh; RbDispSetEn = $rbDispSetEn
         Cb5 = $cb5; RbHk1 = $rbHk1; RbHk2 = $rbHk2; RbHk3 = $rbHk3
         Cb6 = $cb6; CbTZ = $cbTZ; TZMap = $script:_TZDisplayToId; CbSyncNtp = $cbSyncNtp
         Cb7 = $cb7; PwBox1 = $pwBox1; TxtBox1 = $tbPw1Visible; PwBox2 = $pwBox2; TxtBox2 = $tbPw2Visible
@@ -3038,7 +2946,6 @@ function Show-SystemSettingsDialog {
         Cb9 = $cb9; RbWuOn = $rbWuOn
         Cb8 = $cb8; WingetOk = $wingetOk; TbOutput8 = $tbOutput8; LblStatus8 = $lblStatus8
     }
-    $tab1Ctx = [pscustomobject]@{ T1 = $t1; UpdateUi = $updateDialogUi }
 
     # Factory functions: each builds and returns its continuation/completion
     # scriptblock via .GetNewClosure() from inside a NORMAL function call
@@ -3048,6 +2955,18 @@ function Show-SystemSettingsDialog {
         param($Ctx)
         return {
             param($appliedArg, $errorsArg, $formRef, $lockRef, $batchRef)
+            $needsLogoutArg = $false
+
+            # 4. Display Language
+            if ($Ctx.Cb4.IsChecked) {
+                $Ctx.T2.StatusLbl.Text = 'ตั้งค่า Display Language...'; & $Ctx.UpdateUi
+                $targetLang = if ($Ctx.RbDispSetTh.IsChecked) { 'th-TH' } else { 'en-US' }
+                try {
+                    Set-WinUILanguageOverride -Language $targetLang
+                    $appliedArg.Add("Display Language: $targetLang (มีผลหลัง Logout)")
+                    $needsLogoutArg = $true
+                } catch { $errorsArg.Add("Display Language: $($_.Exception.Message)") }
+            }
 
             # 5. Hotkey
             if ($Ctx.Cb5.IsChecked) {
@@ -3081,7 +3000,9 @@ function Show-SystemSettingsDialog {
                         try {
                             $securePw = ConvertTo-SecureString -String $pw1 -AsPlainText -Force
                             Set-LocalAccountPassword -UserName $Ctx.LocalUsers7[$si].Name -Password $securePw -ForceChangeAtLogon:$Ctx.CbForceChange7.IsChecked
-                            $appliedArg.Add("รหัสผ่าน $($Ctx.LocalUsers7[$si].Name)")
+                            $pwMsg = "รหัสผ่าน $($Ctx.LocalUsers7[$si].Name)"
+                            if ($Ctx.CbForceChange7.IsChecked) { $pwMsg += " (ปิด 'รหัสผ่านไม่มีวันหมดอายุ' เพื่อให้บังคับเปลี่ยนตอน login ทำงานได้)" }
+                            $appliedArg.Add($pwMsg)
                         } catch { $errorsArg.Add("รหัสผ่าน: $($_.Exception.Message)") }
                     }
                 }
@@ -3105,7 +3026,7 @@ function Show-SystemSettingsDialog {
                     } catch {}
                     $batchRef.Running = $false; $Ctx.T2.StatusLbl.Text = ''
                     foreach ($c in $lockRef) { $c.IsEnabled = $true }
-                    $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $false; NeedsLogout = $false }
+                    $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $false; NeedsLogout = $needsLogoutArg }
                     $formRef.Close()
                 }.GetNewClosure()
                 $batchRef.WingetJob = Start-WingetJob -ArgumentList @('upgrade','--all','--include-unknown','--silent','--accept-package-agreements','--accept-source-agreements') -OutputBox $Ctx.TbOutput8 -StatusLabel $Ctx.LblStatus8 -ButtonsToDisable $lockRef -OnComplete $onWingetDone
@@ -3115,7 +3036,7 @@ function Show-SystemSettingsDialog {
             # Done, no async job
             $batchRef.Running = $false; $Ctx.T2.StatusLbl.Text = ''
             foreach ($c in $lockRef) { $c.IsEnabled = $true }
-            $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $false; NeedsLogout = $false }
+            $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $false; NeedsLogout = $needsLogoutArg }
             $formRef.Close()
         }.GetNewClosure()
     }
@@ -3136,36 +3057,6 @@ function Show-SystemSettingsDialog {
         }.GetNewClosure()
     }
 
-    function New-Tab1Continuation {
-        param($Ctx)
-        return {
-            param($appliedArg, $errorsArg, $needsRestartArg, $needsLogoutArg, $formRef, $lockRef, $batchRef)
-            $batchRef.Running = $false; $Ctx.T1.StatusLbl.Text = ''
-            $Ctx.T1.ProgressBar.IsIndeterminate = $false; $Ctx.T1.ProgressBar.Value = 0
-            foreach ($c in $lockRef) { $c.IsEnabled = $true }
-            try { $formRef.Tag = @{ Applied = @($appliedArg); Errors = @($errorsArg); NeedsRestart = $needsRestartArg; NeedsLogout = $needsLogoutArg }; $formRef.Close() } catch {}
-        }.GetNewClosure()
-    }
-
-    function New-LangCompleteHandler {
-        param($Ctx, $Applied, $Errors, $NeedsRestartRef, $NeedsLogoutRef, $ContinueAfterItem4, $FormRef, $LockRef, $BatchRef)
-        return {
-            param($res)
-            try {
-                $Ctx.T1.StatusLbl.Text = ''; $Ctx.T1.ProgressBar.IsIndeterminate = $false
-                if ($res.Success) {
-                    try { Set-WinUILanguageOverride -Language 'th-TH'; $Applied.Add('ตั้ง Thai Display + Language pack (มีผลหลัง Logout)'); $NeedsLogoutRef.Value = $true }
-                    catch { $Applied.Add('ติดตั้ง Language pack สำเร็จ') }
-                } else { $Errors.Add("Language pack: $($res.Error)") }
-                & $ContinueAfterItem4 $Applied $Errors $NeedsRestartRef.Value $NeedsLogoutRef.Value $FormRef $LockRef $BatchRef
-            } catch {
-                $BatchRef.Running = $false
-                foreach ($c in $LockRef) { $c.IsEnabled = $true }
-                $Ctx.T1.StatusLbl.Text = ''
-            }
-        }.GetNewClosure()
-    }
-
     # Window Closing: block close during any running Apply -- WPF's
     # Closing event mirrors WinForms' FormClosing (a CancelEventArgs on
     # $_ / $PSItem, cancel via $_.Cancel = $true).
@@ -3182,10 +3073,10 @@ function Show-SystemSettingsDialog {
     $t2BtnCancel.Add_Click({ if (-not $batchState.Running) { $window.Close() } })
 
     # ─────────────────────────────────────────────────────────────────────
-    # TAB 2 APPLY (items 2, 5, 6, 7, 8, 9 — no restart)
+    # TAB 2 APPLY (items 2, 4, 5, 6, 7, 8, 9 — no restart)
     # ─────────────────────────────────────────────────────────────────────
     $t2BtnApply.Add_Click({
-        $anyTicked = $cb2.IsChecked -or $cb5.IsChecked -or $cb6.IsChecked -or $cb7.IsChecked -or $cb8.IsChecked -or $cb9.IsChecked
+        $anyTicked = $cb2.IsChecked -or $cb4.IsChecked -or $cb5.IsChecked -or $cb6.IsChecked -or $cb7.IsChecked -or $cb8.IsChecked -or $cb9.IsChecked
         if (-not $anyTicked) {
             [System.Windows.Forms.MessageBox]::Show('ยังไม่ได้เลือกข้อใดเลย', 'Nothing to do', 'OK', 'Information') | Out-Null
             return
@@ -3225,10 +3116,16 @@ function Show-SystemSettingsDialog {
     })
 
     # ─────────────────────────────────────────────────────────────────────
-    # TAB 1 APPLY (items 1, 3, 4 — restart required)
+    # TAB 1 APPLY (items 1, 3 — restart required)
     # ─────────────────────────────────────────────────────────────────────
+    # Item 4 (Display Language) moved to Tab 2 -- see CLAUDE.md "Windows
+    # Config dialog", item 4. It only ever needed a Logout, never a real
+    # Restart, and the button-based "Add a language" fix removed its one
+    # async job (Start-LanguagePackJob) entirely, so items 1/3 are now the
+    # only work left in this tab and both are fully synchronous -- no more
+    # async-completion continuation is needed here at all.
     $t1BtnApply.Add_Click({
-        $anyTicked = $cb1.IsChecked -or $cb3.IsChecked -or $cb4.IsChecked
+        $anyTicked = $cb1.IsChecked -or $cb3.IsChecked
         if (-not $anyTicked) {
             [System.Windows.Forms.MessageBox]::Show('ยังไม่ได้เลือกข้อใดเลย', 'Nothing to do', 'OK', 'Information') | Out-Null
             return
@@ -3236,7 +3133,6 @@ function Show-SystemSettingsDialog {
         $applied      = [System.Collections.Generic.List[string]]::new()
         $errors       = [System.Collections.Generic.List[string]]::new()
         $needsRestart = $false
-        $needsLogout  = $false
         $batchState.Running = $true
         foreach ($c in $dialogLock) { $c.IsEnabled = $false }
         $t1Status.Text = 'กำลัง Apply...'; & $updateDialogUi
@@ -3262,38 +3158,10 @@ function Show-SystemSettingsDialog {
                 catch { $errors.Add("System Locale: $($_.Exception.Message)") }
             }
 
-            # continueAfterItem4: close window after item 4 completes (sync or async)
-            $continueAfterItem4 = New-Tab1Continuation -Ctx $tab1Ctx
-
-            # 4. Display Language
-            if ($cb4.IsChecked) {
-                if ($rbDispSetEn.IsChecked) {
-                    try { Set-WinUILanguageOverride -Language 'en-US'; $applied.Add('ตั้ง English Display (มีผลหลัง Logout)'); $needsLogout = $true }
-                    catch { $errors.Add("Display Language: $($_.Exception.Message)") }
-                    & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $window $dialogLock $batchState
-                    return
-                }
-                try {
-                    $t1Status.Text = 'ตั้งค่า Display Language...'; & $updateDialogUi
-                    if ((Get-LanguageListTags) -notcontains 'th-TH') {
-                        if (-not $elevated) { throw 'ต้อง Admin เพื่อเพิ่ม Thai' }
-                        $langList = Get-WinUserLanguageList
-                        $langList.Add('th-TH')
-                        Set-WinUserLanguageList -LanguageList $langList -Force -ErrorAction Stop
-                    }
-                } catch {
-                    $errors.Add("Display Language: $($_.Exception.Message)")
-                    & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $window $dialogLock $batchState
-                    return
-                }
-                $onLangDone = New-LangCompleteHandler -Ctx $tab1Ctx -Applied $applied -Errors $errors `
-                    -NeedsRestartRef ([ref]$needsRestart) -NeedsLogoutRef ([ref]$needsLogout) `
-                    -ContinueAfterItem4 $continueAfterItem4 -FormRef $window -LockRef $dialogLock -BatchRef $batchState
-                $batchState.LangJob = Start-LanguagePackJob -Tag 'th-TH' -ProgressBar $t1Progress -StatusLabel $t1Status -OnComplete $onLangDone
-                return
-            }
-
-            & $continueAfterItem4 $applied $errors $needsRestart $needsLogout $window $dialogLock $batchState
+            $batchState.Running = $false; $t1Status.Text = ''
+            foreach ($c in $dialogLock) { $c.IsEnabled = $true }
+            $window.Tag = @{ Applied = @($applied); Errors = @($errors); NeedsRestart = $needsRestart; NeedsLogout = $false }
+            $window.Close()
         } catch {
             $batchState.Running = $false
             foreach ($c in $dialogLock) { $c.IsEnabled = $true }

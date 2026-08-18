@@ -54,4 +54,11 @@ docs/_*.txt
 client/ITAssetSync-data/
 
 # --- Agent Skills / Configurations ---------------------------------------------
+# .claude/ (above, under "Claude Code local permissions") already covers
+# .claude/skills/ -- these three are separate artifacts a skill-installer/
+# skill run can leave at the repo root or under app/static, not caught by
+# that rule. Per-machine tooling state, never shared.
 .agents/
+skills-lock.json
+temp_skills/
+platform/backend/app/static/.impeccable/
