@@ -637,8 +637,9 @@ class WebNotificationKind:
     SYSTEM = "system"                     # account locked, security event ฯลฯ
     WARRANTY_EXPIRING = "warranty_expiring"   # ประกันใกล้หมดอายุ / หมดอายุแล้ว
     ANTIVIRUS_EXPIRING = "antivirus_expiring" # Antivirus ใกล้หมดอายุ / หมดอายุแล้ว
+    ENDPOINT_BLOCKED = "endpoint_blocked"     # เครื่องพยายามติดตั้งโปรแกรมที่ถูกบล็อก
     ALL = (TICKET_ASSIGNED, TICKET_STATUS, TICKET_COMMENT, ASSET_PENDING, SYSTEM,
-           WARRANTY_EXPIRING, ANTIVIRUS_EXPIRING)
+           WARRANTY_EXPIRING, ANTIVIRUS_EXPIRING, ENDPOINT_BLOCKED)
 
 
 class Notification(Base):
@@ -685,6 +686,61 @@ class NotificationOutbox(Base):
     sent_at = Column(DateTime, index=True)              # NULL until delivered
     attempts = Column(Integer, default=0, nullable=False)
     last_error = Column(Text)
+
+
+class EndpointLogExportStatus:
+    PENDING = "pending"
+    DONE = "done"
+    FAILED = "failed"
+    ALL = (PENDING, DONE, FAILED)
+
+
+class EndpointLogExport(Base):
+    """One row per Manager-requested pull of an endpoint's detailed
+    activity log (see CLAUDE.md "Endpoint Control"). Every pull fetches
+    the full requested range fresh from the device -- never incremental --
+    and the result is a CSV stored right here as a DB blob with an
+    expiry, not a file on the app container's disk (no persistent volume;
+    wiped on every `docker compose up -d --build app`). Re-requesting
+    after expiry just regenerates it from the device -- this table is a
+    disposable cache, not the source of truth (that stays on the device,
+    bounded by its own local retention).
+    """
+    __tablename__ = "endpoint_log_exports"
+    id = Column(Integer, primary_key=True)
+    asset_id = Column(Integer, ForeignKey("assets.id"), nullable=False, index=True)
+    requested_by_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    date_from = Column(Date, nullable=False)
+    date_to = Column(Date, nullable=False)
+    status = Column(String(20), default=EndpointLogExportStatus.PENDING, nullable=False, index=True)
+    csv_data = Column(_BigBinary)
+    error = Column(Text)
+    requested_at = Column(DateTime, server_default=func.now())
+    completed_at = Column(DateTime)
+    # NULL until completed -- indexed so the daily cleanup pass (see
+    # endpoint_control.cleanup_expired_exports) can find expired rows cheaply.
+    expires_at = Column(DateTime, index=True)
+
+    asset = relationship("Asset")
+    requested_by = relationship("User")
+
+
+class EndpointDeviceStatus(Base):
+    """Last time a device's endpoint-control service successfully polled
+    `GET /api/endpoint/rules` -- the only online/offline signal the server
+    has, and only meaningful once that service is actually network-enabled
+    (see CLAUDE.md "Endpoint Control" -- not done yet as of this table's
+    introduction, so every device reads as offline/unknown until then,
+    which is an accepted, explicitly-requested "best effort" outcome, not
+    a bug). A separate one-row-per-asset table rather than a new column on
+    `Asset` specifically so it needs no `ALTER TABLE` on an existing
+    deployment -- `create_all()` makes this table for free.
+    """
+    __tablename__ = "endpoint_device_status"
+    asset_id = Column(Integer, ForeignKey("assets.id"), primary_key=True)
+    last_seen_at = Column(DateTime, index=True)
+
+    asset = relationship("Asset")
 
 
 class ApiToken(Base):

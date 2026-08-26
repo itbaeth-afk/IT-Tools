@@ -38,7 +38,7 @@ from .models import (
     User,
     UserRole,
 )
-from .routers import auth_api, legacy, web
+from .routers import auth_api, endpoint, legacy, web
 
 
 # === Warranty / AV expiry notification worker ================================
@@ -93,6 +93,16 @@ def _warranty_checker_loop() -> None:
                     except Exception:
                         db.rollback()
                         log.exception("Auto-purge error")
+
+                # Same isolated-try/except reasoning as auto-purge above --
+                # an uncaught error here must not poison the shared `db`
+                # session and skip the warranty/AV checks below it.
+                try:
+                    from .endpoint_control import cleanup_expired_exports
+                    cleanup_expired_exports(db)
+                except Exception:
+                    db.rollback()
+                    log.exception("Endpoint log-export cleanup error")
 
                 admin_ids = [
                     row[0] for row in
@@ -300,7 +310,7 @@ class AuthGuardMiddleware(BaseHTTPMiddleware):
     # nav link is also hidden from non-supervisors (defense in depth).
     SUPERVISOR_PREFIXES = (
         "/settings", "/users/", "/employees/", "/options/",
-        "/topics/", "/system/",
+        "/topics/", "/system/", "/endpoint-control",
     )
 
     async def dispatch(self, request: Request, call_next):
@@ -520,4 +530,5 @@ def robots():
 
 app.include_router(auth_api.router)
 app.include_router(legacy.router)
+app.include_router(endpoint.router)
 app.include_router(web.router)

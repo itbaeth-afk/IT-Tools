@@ -45,6 +45,10 @@ client/output/
 # normally self-deletes, but a locked-file cleanup failure can leave it behind.
 client/_ITAssetSync.build.ps1
 
+# --- .NET build output (process-control-service) ----------------------------
+client/process-control-service/bin/
+client/process-control-service/obj/
+
 # --- Temp diagnostic dumps ---------------------------------------------------
 docs/_*.txt
 

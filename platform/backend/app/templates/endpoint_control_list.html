@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1><i class="bi bi-shield-lock"></i> Endpoint Control</h1>
+  <div class="actions">
+    <a href="/settings?tab=endpoint" class="btn btn-outline-secondary">
+      <i class="bi bi-gear"></i> ตั้งค่ากฎการบล็อก
+    </a>
+  </div>
+</div>
+
+{% if not devices %}
+<div class="card">
+  <div class="card-body text-muted text-center py-5">
+    ยังไม่มีเครื่องที่ซิงค์ข้อมูลเข้ามา
+  </div>
+</div>
+{% else %}
+<div class="row g-3">
+  {% for d in devices %}
+  {% set a = d.asset %}
+  <div class="col-12 col-sm-6 col-lg-4 col-xl-3">
+    <a href="/endpoint-control/{{ a.id }}" class="text-decoration-none text-reset">
+      <div class="card h-100 device-card shadow-sm">
+        <div class="card-body">
+          <div class="d-flex justify-content-between align-items-start mb-2">
+            <div class="device-icon">
+              {% if a.asset_type == 'Notebook' %}
+              <i class="bi bi-laptop"></i>
+              {% else %}
+              <i class="bi bi-pc-display"></i>
+              {% endif %}
+            </div>
+            {% if d.online %}
+            <span class="badge bg-success"><i class="bi bi-circle-fill small"></i> ออนไลน์</span>
+            {% else %}
+            <span class="badge bg-secondary"><i class="bi bi-circle small"></i> ออฟไลน์</span>
+            {% endif %}
+          </div>
+          <h2 class="card-title h6 mb-1">{{ a.device_code or a.pc_name or a.serial_number }}</h2>
+          <div class="small text-muted">
+            {% if a.employee %}
+              <i class="bi bi-person"></i> {{ a.employee.name }}{% if a.employee.department %} · {{ a.employee.department }}{% endif %}
+            {% else %}
+              <i class="bi bi-person-slash"></i> ยังไม่มีผู้ใช้งาน
+            {% endif %}
+          </div>
+          <div class="small text-muted mt-1">{{ a.pc_name or '-' }}</div>
+        </div>
+      </div>
+    </a>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<style>
+.device-card { transition: transform .15s ease; }
+.device-card:hover { transform: translateY(-2px); }
+.device-icon { font-size: 1.75rem; color: var(--bs-secondary-color); }
+</style>
+{% endblock %}

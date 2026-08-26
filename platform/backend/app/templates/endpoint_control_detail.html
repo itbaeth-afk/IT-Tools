@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1>
+    {% if asset.asset_type == 'Notebook' %}<i class="bi bi-laptop"></i>{% else %}<i class="bi bi-pc-display"></i>{% endif %}
+    {{ asset.device_code or asset.pc_name or asset.serial_number }}
+  </h1>
+  <div class="actions">
+    <a href="/endpoint-control" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a>
+    <a href="/assets/{{ asset.id }}" class="btn btn-outline-secondary"><i class="bi bi-hdd-stack"></i> ดูข้อมูลอุปกรณ์</a>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-12 col-lg-4">
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="d-flex justify-content-between align-items-start mb-2">
+          <h2 class="card-title h6 mb-0">สถานะเครื่อง</h2>
+          {% if online %}
+          <span class="badge bg-success"><i class="bi bi-circle-fill small"></i> ออนไลน์</span>
+          {% else %}
+          <span class="badge bg-secondary"><i class="bi bi-circle small"></i> ออฟไลน์</span>
+          {% endif %}
+        </div>
+        <ul class="list-unstyled small mb-0">
+          <li class="mb-1"><span class="text-muted">ผู้ใช้งาน:</span>
+            {% if asset.employee %}{{ asset.employee.name }}{% if asset.employee.department %} ({{ asset.employee.department }}){% endif %}{% else %}ยังไม่มีผู้ใช้งาน{% endif %}
+          </li>
+          <li class="mb-1"><span class="text-muted">ชื่อเครื่อง:</span> {{ asset.pc_name or '-' }}</li>
+          <li class="mb-1"><span class="text-muted">Serial:</span> {{ asset.serial_number or '-' }}</li>
+          <li><span class="text-muted">พบครั้งล่าสุด:</span>
+            {% if last_seen_at %}{{ last_seen_at.strftime('%d/%m/%Y %H:%M') }}{% else %}ไม่ทราบ (ยังไม่เคยติดต่อเซิร์ฟเวอร์)​{% endif %}
+          </li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-body">
+        <h2 class="card-title h6"><i class="bi bi-exclamation-triangle"></i> ประวัติการบล็อกล่าสุด</h2>
+        {% if not alerts %}
+        <p class="small text-muted mb-0">ยังไม่มีการบล็อกจากเครื่องนี้</p>
+        {% else %}
+        <ul class="list-unstyled small mb-0">
+          {% for n in alerts %}
+          <li class="mb-2 pb-2 border-bottom">
+            <div>{{ n.body }}</div>
+            <div class="text-muted">{{ n.created_at.strftime('%d/%m/%Y %H:%M') if n.created_at }}</div>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-lg-8">
+    <div class="card">
+      <div class="card-body">
+        <h2 class="card-title h5"><i class="bi bi-download"></i> ดึงข้อมูล Log จากเครื่องนี้</h2>
+        <form method="post" action="/settings/endpoint/request-export" class="row g-2 align-items-end mb-3">
+          <input type="hidden" name="asset_id" value="{{ asset.id }}">
+          <input type="hidden" name="back" value="/endpoint-control/{{ asset.id }}">
+          <div class="col-6 col-md-4">
+            <label class="form-label small">จากวันที่</label>
+            <input type="date" class="form-control form-control-sm" name="date_from" required>
+          </div>
+          <div class="col-6 col-md-4">
+            <label class="form-label small">ถึงวันที่</label>
+            <input type="date" class="form-control form-control-sm" name="date_to" required>
+          </div>
+          <div class="col-12 col-md-4">
+            <button type="submit" class="btn btn-primary btn-sm w-100"><i class="bi bi-cloud-arrow-down"></i> ดึงข้อมูล</button>
+          </div>
+        </form>
+
+        <div class="table-wrap scrollable">
+          <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+              <thead>
+                <tr><th>ช่วงวันที่</th><th>สถานะ</th><th>ขอเมื่อ</th><th></th></tr>
+              </thead>
+              <tbody>
+                {% for e in exports %}
+                <tr>
+                  <td class="small">{{ e.date_from }} – {{ e.date_to }}</td>
+                  <td>
+                    {% if e.status == EndpointLogExportStatus.DONE %}
+                      <span class="badge bg-success">พร้อมดาวน์โหลด</span>
+                    {% elif e.status == EndpointLogExportStatus.FAILED %}
+                      <span class="badge bg-danger" title="{{ e.error }}">ล้มเหลว</span>
+                    {% else %}
+                      <span class="badge bg-secondary">รอเครื่องอัปโหลด</span>
+                    {% endif %}
+                  </td>
+                  <td class="small text-muted">{{ e.requested_at.strftime('%d/%m/%Y %H:%M') if e.requested_at }}</td>
+                  <td>
+                    {% if e.status == EndpointLogExportStatus.DONE %}
+                    <a class="btn btn-sm btn-outline-primary" href="/settings/endpoint/export/{{ e.id }}/download?back=/endpoint-control/{{ asset.id }}">
+                      <i class="bi bi-download"></i>
+                    </a>
+                    {% endif %}
+                  </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="4" class="text-muted small">ยังไม่มีคำขอสำหรับเครื่องนี้</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

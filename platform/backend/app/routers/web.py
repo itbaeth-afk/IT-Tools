@@ -24,7 +24,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session
 
-from .. import ai_providers, assignment, knowledge, print_templates, runtime_config, telegram_bot
+from .. import ai_providers, assignment, endpoint_control, knowledge, print_templates, runtime_config, telegram_bot
 from ..auth import (
     authenticate,
     authenticate_totp,
@@ -61,6 +61,8 @@ from ..models import (
     Department,
     Employee,
     Branding,
+    EndpointLogExport,
+    EndpointLogExportStatus,
     EventType,
     KnowledgeImportBatch,
     KnowledgeSource,
@@ -4520,6 +4522,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
     if session_role == "supervisor":
         valid_tabs.add("purge")
         valid_tabs.add("ai")
+        valid_tabs.add("endpoint")
     active_tab = tab if tab in valid_tabs else "mode"
 
     # Print Template Designer tab data -- NOT supervisor-gated (every admin
@@ -4620,6 +4623,26 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
                 .order_by(KnowledgeImportBatch.created_at.desc()).limit(10).all(),
         }
 
+    # Endpoint Control tab data (supervisor only) -- same "compute on every
+    # tab, not just when active" reasoning as purge_ctx/ai_ctx above.
+    # `blockedExtensions` isn't exposed in this first pass -- it stays at
+    # the default (.exe/.msi) until a later pass adds it to the form.
+    # Only rule/notify config lives here now -- the device browser + per-
+    # device log-pull UI moved to its own page (/endpoint-control), since
+    # a card-per-device grid with drill-in detail doesn't fit a Bootstrap
+    # tab pane well. This tab just links out to that page.
+    endpoint_ctx: dict = {}
+    if session_role == "supervisor":
+        endpoint_rules = endpoint_control.get_rules(db)
+        endpoint_ctx = {
+            "endpoint_rules_enabled": endpoint_rules["enabled"],
+            "endpoint_notify_enabled": endpoint_rules.get("notifyEnabled", True),
+            "endpoint_trusted_folders": "\n".join(endpoint_rules["trustedFolders"]),
+            "endpoint_blocked_filenames": "\n".join(endpoint_rules["blockedFilenames"]),
+            "endpoint_command_patterns": "\n".join(endpoint_rules["commandPatterns"]),
+            "endpoint_export_ttl_hours": endpoint_control.get_export_ttl_hours(db),
+        }
+
     return dict(
         assignment_mode=mode,
         ASSIGNMENT_MODES=AssignmentMode.ALL,
@@ -4640,6 +4663,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         PAPER_SIZE_PRESETS=print_templates.PAPER_SIZE_PRESETS,
         **purge_ctx,
         **ai_ctx,
+        **endpoint_ctx,
     )
 
 
@@ -4675,6 +4699,135 @@ def _settings_error(
 ) -> HTMLResponse:
     return form_error(request, db, "settings.html", _settings_page_ctx(request, db, tab),
                       open_modal=open_modal, errors=errors, values=values, warning=warning)
+
+
+# === Endpoint Control (install blocking + on-demand activity-log pull) =====
+# See CLAUDE.md "Endpoint Control". Business logic lives in
+# endpoint_control.py, shared with the device-facing API in routers/endpoint.py.
+
+@router.post("/settings/endpoint/rules")
+def settings_endpoint_rules_save(
+    request: Request,
+    db: Session = Depends(get_db),
+    enabled: str = Form(default=""),
+    notify_enabled: str = Form(default=""),
+    trusted_folders: str = Form(default=""),
+    blocked_filenames: str = Form(default=""),
+    command_patterns: str = Form(default=""),
+):
+    require_supervisor(request, db)
+
+    def _lines(text: str) -> list[str]:
+        return [line.strip() for line in text.splitlines() if line.strip()]
+
+    rules = endpoint_control.get_rules(db)
+    rules["enabled"] = enabled == "1"
+    rules["notifyEnabled"] = notify_enabled == "1"
+    rules["trustedFolders"] = _lines(trusted_folders)
+    rules["blockedFilenames"] = _lines(blocked_filenames)
+    rules["commandPatterns"] = _lines(command_patterns)
+    endpoint_control.set_rules(db, rules)
+    db.commit()
+    return flash("/settings?tab=endpoint", "บันทึกกฎการบล็อกแล้ว")
+
+
+@router.post("/settings/endpoint/export-ttl")
+def settings_endpoint_export_ttl_save(
+    request: Request,
+    db: Session = Depends(get_db),
+    ttl_hours: int = Form(...),
+):
+    require_supervisor(request, db)
+    if ttl_hours < 1:
+        return flash("/settings?tab=endpoint", "ระยะเวลาต้องมากกว่า 0 ชั่วโมง", "danger")
+    endpoint_control.set_export_ttl_hours(db, ttl_hours)
+    db.commit()
+    return flash("/settings?tab=endpoint", "บันทึกระยะเวลาหมดอายุของไฟล์แล้ว")
+
+
+@router.post("/settings/endpoint/request-export")
+def settings_endpoint_request_export(
+    request: Request,
+    db: Session = Depends(get_db),
+    asset_id: int = Form(...),
+    date_from: str = Form(...),
+    date_to: str = Form(...),
+    back: str = Form(default="/settings?tab=endpoint"),
+):
+    me = require_supervisor(request, db)
+    asset = db.get(Asset, asset_id)
+    parsed_from, parsed_to = parse_date(date_from), parse_date(date_to)
+    if not asset or not parsed_from or not parsed_to or parsed_from > parsed_to:
+        return flash(back, "ช่วงวันที่ไม่ถูกต้อง", "danger")
+    endpoint_control.request_log_export(db, asset.id, me.id, parsed_from, parsed_to)
+    return flash(back, "ส่งคำขอดึงข้อมูลแล้ว — เครื่องจะอัปโหลดข้อมูลในรอบ poll ถัดไป")
+
+
+@router.get("/settings/endpoint/export/{export_id}/download")
+def settings_endpoint_export_download(
+    export_id: int, request: Request, db: Session = Depends(get_db), back: str = "",
+):
+    require_supervisor(request, db)
+    export = db.get(EndpointLogExport, export_id)
+    if not export or export.status != EndpointLogExportStatus.DONE or not export.csv_data:
+        return flash(back or "/settings?tab=endpoint", "ไฟล์นี้ยังไม่พร้อม หรือหมดอายุไปแล้ว", "danger")
+    fname = f"endpoint-log-{export.asset_id}-{export.date_from}-{export.date_to}.csv"
+    return Response(
+        content=export.csv_data,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@router.get("/endpoint-control", response_class=HTMLResponse)
+def endpoint_control_list(request: Request, db: Session = Depends(get_db)):
+    """Device browser -- one card per synced machine (has a real
+    serial_number), icon by asset_type, owner + online/offline at a
+    glance. Click through to endpoint_control_detail for the actual
+    management actions. Supervisor-only -- also enforced at the
+    middleware level (see AuthGuardMiddleware.SUPERVISOR_PREFIXES)."""
+    require_supervisor(request, db)
+    assets = (
+        db.query(Asset)
+        .filter(Asset.serial_number.isnot(None), Asset.serial_number != "")
+        .order_by(Asset.device_code, Asset.pc_name).all()
+    )
+    statuses = endpoint_control.device_statuses(db, [a.id for a in assets])
+    devices = [
+        {
+            "asset": a,
+            "online": endpoint_control.is_online(statuses.get(a.id)),
+            "last_seen_at": statuses.get(a.id),
+        }
+        for a in assets
+    ]
+    return templates.TemplateResponse(
+        "endpoint_control_list.html", ctx(request, db, devices=devices),
+    )
+
+
+@router.get("/endpoint-control/{asset_id}", response_class=HTMLResponse)
+def endpoint_control_detail(asset_id: int, request: Request, db: Session = Depends(get_db)):
+    require_supervisor(request, db)
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        return flash("/endpoint-control", "ไม่พบเครื่องนี้", "danger")
+    last_seen_at = endpoint_control.device_statuses(db, [asset_id]).get(asset_id)
+    exports = (
+        db.query(EndpointLogExport)
+        .filter(EndpointLogExport.asset_id == asset_id)
+        .order_by(EndpointLogExport.requested_at.desc())
+        .limit(20).all()
+    )
+    alerts = endpoint_control.recent_alerts_for_asset(db, asset_id)
+    return templates.TemplateResponse(
+        "endpoint_control_detail.html",
+        ctx(request, db, asset=asset,
+            online=endpoint_control.is_online(last_seen_at),
+            last_seen_at=last_seen_at,
+            exports=exports, alerts=alerts,
+            EndpointLogExportStatus=EndpointLogExportStatus),
+    )
 
 
 # === Employees (single source of truth for person-level data) ==============

@@ -70,6 +70,9 @@
         <i class="bi bi-person-badge"></i> <span>พนักงาน</span>
       </a>
       {% if is_supervisor %}
+      <a class="nav-link {% if request.url.path.startswith('/endpoint-control') %}active{% endif %}" href="/endpoint-control">
+        <i class="bi bi-shield-lock"></i> <span>Endpoint Control</span>
+      </a>
       <a class="nav-link {% if request.url.path.startswith('/settings') or request.url.path.startswith('/users') %}active{% endif %}" href="/settings">
         <i class="bi bi-gear"></i> <span>ตั้งค่า</span>
       </a>

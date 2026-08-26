@@ -136,6 +136,8 @@ for local dev. The dialect-branching spots:
 | `platform/backend/app/routers/web.py` | All the HTML routes the dashboard uses. Big file, organised by feature group |
 | `platform/backend/app/routers/legacy.py` | The `/exec` endpoint the collector talks to (Apps Script-compatible) |
 | `platform/backend/app/routers/auth_api.py` | `/api/auth/login` Bearer-token issuance (Phase B) |
+| `platform/backend/app/routers/endpoint.py` | Device-facing `/api/endpoint/*` — install-blocking rules poll, block alerts, log-export upload (see "Endpoint Control") |
+| `platform/backend/app/endpoint_control.py` | Shared logic for Endpoint Control (block rules, alerts, log-export create/complete/cleanup) — imported by both `routers/endpoint.py` and `routers/web.py` |
 | `platform/backend/app/assignment.py` | Round-robin / self-pull picker, `web_notify()` helper |
 | `platform/backend/app/telegram_bot.py` | Long-polling worker, `/start /new /status …`, outbox dispatcher |
 | `platform/backend/app/runtime_config.py` | DB-backed runtime settings (bot token, SMTP, app URL) |
@@ -148,6 +150,7 @@ for local dev. The dialect-branching spots:
 | `client/test-syssettings.ps1` | Read-only headless smoke test for the "Windows Config" dialog's `Get-*` helpers (see "Windows Config dialog") — never calls a `Set-*` |
 | `client/launch-admin.cmd` | Double-click launcher that relaunches `ITAssetSync.ps1` elevated (UAC prompt) for testing admin-only Windows Config items without building the `.exe` |
 | `server/AppsScript.gs` | Legacy Apps Script source (reference only, NOT embedded in .exe) |
+| `client/process-control-service/` | .NET 9 Windows Service, ported from an earlier local-only BrokenHart prototype — WMI `Win32_ProcessStartTrace` install blocking. Not yet network-enabled or wired into the installer (see "Endpoint Control") |
 
 ## Authentication model
 
@@ -3170,6 +3173,349 @@ different existing paper forms.
   `login_qr_tokens` before it. Only relevant if an *existing* MySQL
   deployment needs these tables before its next `up -d --build app`.
 
+## Endpoint Control (install blocking + activity-log pull)
+
+### Status checkpoint (2026-08-26) — architecture pivot, read this first
+
+**Supersedes the plan implied by the 2026-08-19 checkpoint below** (that
+checkpoint's own "Done this session" log is still accurate history — only
+the forward plan changed, not what already shipped). Session prompted by
+the user wanting to stop maintaining two diverging copies of the
+install-blocking engine: a separate personal project, **BrokenHart**
+(product name "Endpoint Guard" — Electron/React local dashboard +
+`.NET` Windows Service), had moved substantially ahead of the minimal
+single-file port that was in `client/process-control-service/`. Decisions
+below were confirmed explicitly with the user (via clarifying questions,
+not assumed):
+
+- **Rules authority flips to local-primary.** Each employee machine's own
+  dashboard (see below) is now the source of truth for *that machine's*
+  block rules — not the central FastAPI backend. This is a real reversal
+  of the model the 2026-08-19 checkpoint was built against (org-wide rules
+  set by a Manager in Settings, pushed to every device). The central
+  backend's job stays exactly what's already shipped and does **not**
+  change: aggregate block alerts to Managers (`fire_block_alert()` →
+  `WebNotificationKind.ENDPOINT_BLOCKED`), and serve on-demand log pulls
+  (`/endpoint-control` pages). It stops being a rules *source*.
+- **A full local admin dashboard installs on every employee machine** —
+  not a central-IT-only tool. Password-locked (BrokenHart's existing lock
+  screen + recovery-code design), Electron/React, talks to
+  `process-control-service` purely through local files under
+  `%ProgramData%\ITAssetSync\...` (rules.json / events.jsonl /
+  heartbeat.json per subsystem) — no HTTP between the dashboard and the
+  service itself.
+- **Branding**: BrokenHart / "Endpoint Guard" → ITAssetSync throughout,
+  same rename convention already applied to the service
+  (`BrokenHartProcessControl` → `ITAssetSyncProcessControl`,
+  `%ProgramData%\BrokenHart\` → `%ProgramData%\ITAssetSync\`). Applies
+  equally to the not-yet-copied dashboard when that happens.
+  **Donate feature is dropped entirely** — BrokenHart's `DonateButton.tsx`/
+  `DonateModal.tsx` (support-the-developer QR code + easydonate.app link)
+  has no place in this product; don't bring it over when the dashboard is
+  copied in.
+- **Distribution flips to installer-based.** This **reverses** the
+  "ITAssetSync.exe itself is the only distributed artifact — explicit user
+  decision (2026-07-30)" note under "Common tasks" below (portable-only,
+  copy-to-USB) — that decision predates Endpoint Control existing at all.
+  Registering a Windows Service needs admin/UAC at install time regardless
+  of anything else, so portable-only stops being viable once this ships.
+  `client/installer.iss` (currently optional/manual) is planned to become
+  the primary distribution method, bundling ITAssetSync.exe +
+  process-control-service + the dashboard in one Inno Setup package —
+  **not done yet**, see "Not yet built" below. The "Common tasks" note
+  itself hasn't been rewritten yet either — do that when Phase 5 (below)
+  actually ships, not before, so the doc doesn't claim a distribution
+  model that isn't real yet.
+
+**Done this session**: `client/process-control-service/` refreshed from
+BrokenHart's current source (`Models.cs`, `Worker.cs`,
+`SystemMonitorWorker.cs`, `UsbPolicyWorker.cs`, `Program.cs`,
+`ProcessControlService.csproj`, `appsettings*.json`,
+`Properties/launchSettings.json`), renamed throughout per the convention
+above, confirmed `dotnet build` succeeds and zero `BrokenHart` references
+remain outside `bin/`/`obj/`. This brought in real capability the old
+single-file port never had:
+- **Tamper-resistant trust tiers** in `Worker.cs`'s `Evaluate()`:
+  `TrustedFolders`/`HiddenTrustedFolders` (folder-level), plus new
+  `AllowedApplications` (admin-added, exact path or install-folder
+  prefix) and `ApprovedApplications` (a snapshot of what the Windows
+  uninstall registry already reported installed as of the last
+  enable/resume — replaces trusting *any* pre-existing file by mtime,
+  which the old design did). `ApprovedComponent` adds a size/mtime
+  fingerprint check per discovered `.exe` inside an approved app's
+  folder, so swapping an approved binary's *contents* at the same
+  trusted path is still caught.
+- **Real Win32 path resolution** (`QueryFullProcessImageName` via
+  P/Invoke, 2 quick attempts) as the primary lookup, with the old
+  WMI-based `Win32_Process` query kept only as a fallback — fixes a real
+  production bug where 32-bit installers (K-Lite, Advanced IP Scanner)
+  ran to completion because the WMI-only lookup lost the race against a
+  self-extracting stub that hands off to a child process fast.
+  Evaluation now also runs on `Task.Run` off the WMI event-delivery
+  thread (a slow/failed lookup for one process used to backlog and
+  starve every process-start event behind it) and kills the entire
+  process tree (`Kill(entireProcessTree: true)`), with a
+  `_recentlyBlockedPids` short-window cache so a child spawned by an
+  already-blocked parent gets killed too even if the child's own
+  path/command-line looks trusted in isolation.
+- `SystemMonitorWorker` (suspend/resume + network-availability →
+  `Monitoring\events.jsonl`) and `UsbPolicyWorker` (removable-storage
+  Group-Policy-equivalent registry enforcement, allow/read-only/block/
+  whitelist modes → `UsbControl\policy.json`/`heartbeat.json`) are new
+  `BackgroundService`s, both registered in `Program.cs` alongside the
+  existing `Worker`.
+- A `debug.log` diagnostic (`DebugLog()` in `Worker.cs`) writes every
+  block-evaluation decision to a plain-text file under the same
+  ProcessControl ProgramData folder — marked `// TEMPORARY` upstream in
+  BrokenHart, kept as-is since it's still useful and low-cost; don't
+  strip it out without checking whether it's still earning its keep.
+
+**Not yet built** (unchanged in kind from the 2026-08-19 checkpoint, but
+the target architecture around them changed — see the phases below):
+- **Phase 2 — bring in + rebrand the dashboard.** Copy
+  `BrokenHart/dashboard` into this repo (e.g. `client/dashboard/`), rename
+  BrokenHart/"Endpoint Guard" branding and ProgramData paths to
+  ITAssetSync everywhere (main-process code, `package.json`,
+  `electron-builder.yml`, i18n strings, its own `installer/installer.iss`),
+  remove the Donate feature (`DonateButton.tsx`, `DonateModal.tsx`, their
+  two call sites — `Topbar.tsx`, `SettingsPage.tsx` — the QR asset, and
+  `donate.*` i18n keys). Needs its own read-through of the lock-screen/
+  password/recovery-code flow, the local SQLite app-approval DB
+  (`applicationDb.ts`), `learningMode.ts`, and the USB/monitoring pages
+  before touching any of them — deliberately not attempted in the same
+  pass as the C# refresh above, since it's an entire second codebase
+  (~23 renderer files) that hasn't been read file-by-file yet.
+- **Phase 3 — device-to-backend networking.** `Worker.cs` still has zero
+  HTTP client code. Add an `HttpClient` loop: POST to the already-built
+  `/api/endpoint/alert` on every block, and `/api/endpoint/log-upload`
+  when a pending export appears. `GET /api/endpoint/rules?serial=` stays
+  in use for heartbeat/online-status + polling `pendingExport`, but its
+  `rules` field in the response stops being read by the device now that
+  rules are local-primary (see above) — don't wire the device up to
+  enforce whatever that field returns. Reuse the collector's existing
+  device-auth (Bearer/legacy token, `require_device_auth()` in
+  `routers/endpoint.py`) and the `config.json`-baked URL/token pattern
+  already used by the ITAssetSync.exe collector.
+- **Phase 4 — simplify the central Settings → Endpoint Control tab.**
+  Drop the block-rule editor fields (`blockedExtensions`/`trustedFolders`/
+  `blockedFilenames`/`commandPatterns` — currently editable via
+  `settings_endpoint_rules_save()`) since they're no longer authoritative
+  anywhere once Phase 3 ships. Keep only `notifyEnabled` + export TTL,
+  which stay genuine central concerns (whether Managers get pinged, how
+  long a pulled log sticks around).
+- **Phase 5 — installer.** Extend `client/installer.iss` (borrowing
+  BrokenHart's own `dashboard/installer/installer.iss` service-
+  registration pattern — `sc.exe create` + the same ACL-hardening `sdset`
+  this repo's `install-service.ps1` already uses) to bundle
+  ITAssetSync.exe + process-control-service + the rebranded dashboard
+  into one Inno Setup package, and promote it from optional/manual to
+  the primary distribution method. Update the "Common tasks" portable-
+  only note (and its "Things to NOT do" entry) once this actually ships.
+- A per-device enforcement-enabled flag for pilot-vs-fleet rollout
+  control — unaffected by this pivot, still not built.
+
+### Status checkpoint (2026-08-19) — read this first when resuming
+
+**Not committed yet** — everything below is uncommitted working-tree
+changes (`git status`: `.gitignore`, `CLAUDE.md`, `platform/backend/app/main.py`,
+`models.py`, `routers/web.py`, `templates/base.html`, `templates/settings.html`
+modified; `client/process-control-service/`, `app/endpoint_control.py`,
+`app/routers/endpoint.py`, `templates/endpoint_control_list.html`,
+`templates/endpoint_control_detail.html` new). Review the diff before
+committing — nothing has been split into logical commits yet.
+
+**Done this session, in order** (each step end-to-end tested via
+`fastapi.testclient.TestClient` against a real temp SQLite DB — not just
+import-checked; two real missing-`db.commit()` bugs were caught this way,
+see below):
+1. Copied BrokenHart's `process-control-service` (.NET Worker Service —
+   WMI `Win32_ProcessStartTrace` install blocking) into
+   `client/process-control-service/`, renamed to `ITAssetSyncProcessControl`.
+   Builds clean (`dotnet build`). **Still has zero network code** — see
+   "Not yet built" below.
+2. Backend foundation: `app/endpoint_control.py` (rules/alerts/exports
+   logic), `app/routers/endpoint.py` (device-facing `/api/endpoint/*`,
+   real 401s not `/exec`'s `{"ok":false}`/200 quirk), `EndpointLogExport`
+   + `EndpointDeviceStatus` tables, `WebNotificationKind.ENDPOINT_BLOCKED`,
+   a Settings → Endpoint Control tab.
+3. Per user request: split the device browser out of the Settings tab
+   into its own page (`/endpoint-control` list + `/endpoint-control/{id}`
+   detail, own sidebar nav item, card-per-device with online/offline);
+   added the `notifyEnabled` rule (separate on/off from enforcement,
+   default `True`) gating whether a block actually pings the bell/Telegram;
+   added `EndpointDeviceStatus`-based best-effort online tracking, stamped
+   on every `/api/endpoint/rules` poll.
+
+**Two real bugs found and fixed by testing, not by code review** — both
+the same root cause: several `runtime_config`/`assignment` helpers
+(`set_value()`, `web_notify()`) deliberately only `db.add()`/mutate and
+leave committing to the caller (so multi-field saves can batch into one
+transaction) — easy to forget when writing a new route against them:
+1. `settings_endpoint_rules_save()` / `settings_endpoint_export_ttl_save()`
+   called `endpoint_control.set_rules()`/`set_export_ttl_hours()` (which
+   call `runtime_config.set_value()`) with no `db.commit()` after — every
+   save would have silently no-op'd in production while flashing "saved
+   successfully". Fixed by adding `db.commit()` in both routes.
+2. `routers/endpoint.py`'s `post_alert()` called
+   `endpoint_control.fire_block_alert()` (which calls `web_notify()`,
+   itself just `db.add()`) with no `db.commit()` after — a real blocked-install
+   event would never have actually produced a bell/Telegram notification.
+   Masked in initial testing because the *disabled*-notify path (an early
+   `return` with nothing added) happened to still "pass"; only caught once
+   a test exercised the *enabled* path too. Fixed by adding `db.commit()`.
+   **Lesson for any future new route against these helpers: always test
+   both the enabled and disabled paths, and re-read this pattern before
+   assuming a helper committed for you.**
+
+**Not yet built** (superseded by the 2026-08-26 checkpoint above — that
+one's Phase 3/Phase 5 replace the two networking/installer bullets below;
+kept here only as history of what this list originally said):
+- Networking `client/process-control-service/Worker.cs` — still zero
+  `HttpClient`/network code. Needs the poll loop against
+  `/api/endpoint/rules`, alert posting, log upload.
+- Extending `client/installer.iss`/`build.ps1` to publish + register the
+  service alongside `ITAssetSync.exe` (first admin/UAC prompt this
+  installer will ever need).
+- A per-device enforcement-enabled flag for real pilot-vs-fleet rollout.
+
+**Next actionable step tomorrow**: decide whether to commit what's here
+first (recommended — it's a complete, tested slice on its own) before
+starting the Worker.cs networking work, which is the next-riskiest piece
+per the risk list below.
+
+**Two surfaces, both supervisor-only** (`require_supervisor()`, same gate
+as AI Mode / Backup & Restore, plus enforced again at the middleware level
+via `AuthGuardMiddleware.SUPERVISOR_PREFIXES`):
+- **`/endpoint-control`** (own sidebar nav item, own icon — not a Settings
+  tab) — the device browser: one card per synced machine (icon by
+  `asset_type`, owner, online/offline badge), click through to
+  **`/endpoint-control/{asset_id}`** for that device's recent block alerts
+  and the log-pull form/export list. A card-grid-with-drill-in-detail UI
+  doesn't fit a Bootstrap tab pane, which is why this is its own page and
+  not folded into Settings.
+- **Settings → Endpoint Control tab** — only org-wide *config* now: the
+  block-rule editor, the "แจ้งเตือนกระดิ่ง + Telegram เมื่อมีการบล็อก" toggle,
+  and the export TTL. Links out to `/endpoint-control` for the operational
+  device view. (Earlier version of this feature put the device
+  picker + export table directly in this tab — moved out once the device
+  browser was built; don't move it back.)
+
+Lets a Manager block risky program installs on employee machines and pull
+each machine's detailed activity log on demand. The install-blocking
+*enforcement* piece (a Windows Service that
+actually watches `Win32_ProcessStartTrace` and kills matching processes) was
+ported from an earlier local-only prototype (`client/process-control-service/`)
+that has zero network code yet — **only the server side described below is
+built and wired up so far.** Networking that service (polling
+`/api/endpoint/rules`, POSTing to `/api/endpoint/alert` and
+`/api/endpoint/log-upload`) and extending `client/installer.iss` to install
+it alongside `ITAssetSync.exe` are separate, not-yet-done follow-up work.
+
+**Three data tiers, deliberately not one** (this is the actual design, not
+an implementation detail to simplify away):
+1. Asset/AV/owner data — unchanged, still goes through `/exec`.
+2. **Alerts** (a blocked install just happened) — small, sent immediately,
+   permanent. `WebNotificationKind.ENDPOINT_BLOCKED` +
+   `endpoint_control.fire_block_alert()` reuses the existing
+   `web_notify()`/bell infra — but only fans out to `UserRole.SUPERVISOR`
+   accounts, not every admin (`eligible_admins()`-style query would be
+   wrong here — this is the one notification kind that's Manager-only by
+   design, matching "who can see monitoring data"). **Gated on its own
+   `rules["notifyEnabled"]` flag** (default `True`), independent of
+   `rules["enabled"]` (enforcement) — a Manager can want enforcement
+   without a notification for every single block, or vice versa; don't
+   collapse these into one flag. The bell always fires when
+   `notifyEnabled` is on; the Telegram mirror on top of that still follows
+   each recipient's own existing "รับแจ้งเตือน Telegram" toggle
+   (`User.notify_telegram`, via `web_notify()`'s existing per-user mirror)
+   — there's no separate Telegram-specific switch for this notification
+   kind, same as every other kind that goes through `web_notify()`.
+3. **Activity logs** — pulled on demand only, never continuously synced.
+   A Manager picks a device + date range on `/endpoint-control/{asset_id}`
+   (`POST /settings/endpoint/request-export`, with a `back` field so it
+   redirects to wherever it was submitted from — the device detail page
+   normally, still `/settings?tab=endpoint` if ever posted from there) →
+   a pending `EndpointLogExport` row is created → the device's poll loop
+   (once built) sees it via `GET /api/endpoint/rules?serial=...`'s
+   `pendingExport` field and uploads the **full requested range fresh,
+   every time** (never an incremental diff against a last-synced cursor —
+   this was an explicit product decision) via `POST /api/endpoint/log-upload`.
+
+**Online/offline status (best effort)** — `EndpointDeviceStatus` (one row
+per asset, `last_seen_at`) is stamped by `endpoint_control.touch_device_status()`
+every time `GET /api/endpoint/rules` is polled; `endpoint_control.is_online()`
+just checks that timestamp is within `ONLINE_THRESHOLD` (5 minutes). A
+brand-new table rather than a column on `Asset`, same "no `ALTER TABLE` on
+an existing deployment" reasoning as `EndpointLogExport`. **This will show
+every device as offline/unknown until the service is actually
+network-enabled** (see "Not yet built" below) — an explicitly accepted
+"best effort, fine if it can't report" outcome per the user's own request,
+not a bug to chase before that's done.
+
+**Device auth is Bearer-or-legacy-token, same precedence as `/exec`**
+(`routers/endpoint.py`'s `require_device_auth()` mirrors
+`legacy.exec_endpoint`'s check) — but **raises a real 401**, unlike `/exec`,
+which returns `{"ok": false}` with HTTP **200** (a documented,
+`/exec`-specific historical quirk from matching the old Apps Script
+contract — new endpoints must not copy that shape forward). A device
+identifies itself by `Asset.serial_number` in a `?serial=` query param —
+no new device-identity scheme; this is the same key the PowerShell collector
+already upserts on.
+
+**Log-export storage: a DB blob + `expires_at`, never a file on disk.**
+`EndpointLogExport.csv_data` is `_BigBinary`, same reasoning as
+`User.signature`/`Branding.logo` — the `app` container has no persistent
+volume, so anything written to its filesystem is lost on the next
+`docker compose up -d --build app`. `endpoint_control.complete_export()`
+sets `expires_at` (from the configurable `endpoint_export_ttl_hours`
+setting, default 48h); `endpoint_control.cleanup_expired_exports()` deletes
+rows past that, called from the existing daily `_warranty_checker_loop` in
+`main.py` (own try/except, same "must not poison the shared `db` session"
+reasoning as the auto-purge block right above it in that same function) —
+that loop only runs once/24h, so an export can in the worst case linger a
+few hours past its nominal TTL; judged acceptable for a disposable,
+re-fetchable-on-demand export rather than justifying a second thread. A
+manager re-requesting after expiry just triggers a fresh pull — this table
+is a cache, not a source of truth (that stays on the device, bounded by its
+own local retention, same as before this feature existed).
+
+**CSV values go through the same control-character stripping as
+`_xlsx_safe()`** (`endpoint_control._csv_safe()`, a local copy of the same
+`ILLEGAL_CHARACTERS_RE` regex, kept local rather than importing web.py's
+private helper so this module's only import direction is *into* web.py,
+not the reverse) — window-title/process-path text from WMI is exactly the
+kind of freeform data that caused a real `IllegalCharacterError` production
+bug in the assets Excel export once already; same risk here.
+
+**Block rules live in the `Setting` key/value table**
+(`endpoint_control.KEY_RULES`, JSON-encoded), not a new table — reuses
+`runtime_config.get_value()`/`set_value()`'s existing pattern rather than
+inventing a second config mechanism. **`enabled` defaults to `False`** —
+pilot machines opt in explicitly, this must never default to on the moment
+a device is installed. The Settings tab's rule editor doesn't expose
+`blockedExtensions` yet (stays at the `.exe`/`.msi` default) — a deliberate
+first-pass scope cut, not an oversight.
+
+**No DB migration needed for a fresh environment** — `endpoint_log_exports`
+and `endpoint_device_status` are both plain new tables,
+`Base.metadata.create_all()` creates them automatically on next app boot,
+same as `login_qr_tokens`/`print_templates` before them.
+
+**Not yet built** (see the integration plan; do this only as deliberate,
+separately-scoped follow-up, not folded into an unrelated change):
+- Networking `client/process-control-service/Worker.cs` — it currently has
+  zero HTTP client code. Needs an `HttpClient` poll loop hitting
+  `/api/endpoint/rules`, alert posting on block, and log upload once a
+  `pendingExport` appears. Decide fail-open (keep enforcing off the
+  last-known-good local `rules.json`) vs. fail-closed before writing this.
+- Extending `client/installer.iss`/`build.ps1` to `dotnet publish` and
+  register the service (via `sc.exe`, mirroring the ACL hardening in
+  `client/process-control-service/install-service.ps1`) alongside
+  `ITAssetSync.exe` — this will be the first time this installer needs an
+  admin/UAC prompt.
+- A per-device enforcement-enabled flag for real pilot-vs-fleet rollout
+  control (today's `enabled` flag in rules is org-wide, not per-asset).
+
 ## Employee self-service login (QR)
 
 Lets a regular employee (no `User` account, no password) log in from
@@ -4677,6 +5023,34 @@ group shortcut + uninstaller entry are unaffected.
   already fully self-contained on its own. The zip and the
   `installer.iss` wizard both remain available as optional, manually-run
   paths, but `build.ps1`'s own output must stay just the one `.exe`.
+- Don't write `EndpointLogExport.csv_data` (or any future export like it)
+  to a file on the app container's disk — see "Endpoint Control". No
+  persistent volume; it's gone on the next `up -d --build app`. DB blob +
+  `expires_at` is the pattern, same as `User.signature`/`Branding.logo`.
+- Don't let a new route under `/api/endpoint/*` return the `/exec`-style
+  `{"ok": false}` + HTTP 200 on auth failure — see "Endpoint Control".
+  That shape is a documented, `/exec`-only historical quirk (matching the
+  old Apps Script contract); new endpoints must raise a real
+  `HTTPException(401, ...)` instead.
+- Don't default `endpoint_control`'s block-rule `enabled` to `True`, and
+  don't fan `WebNotificationKind.ENDPOINT_BLOCKED` alerts out to every
+  admin (`eligible_admins()`-style) instead of `UserRole.SUPERVISOR` only
+  — see "Endpoint Control". Pilot-opt-in and Manager-only visibility were
+  both explicit decisions, not defaults to relax later without being asked.
+- Don't make a log-export pull incremental (tracking a "since last synced"
+  cursor) — see "Endpoint Control". Every pull fetches the full requested
+  date range fresh from the device; this was an explicit product decision,
+  not a missing optimization.
+- Don't move the device browser (`/endpoint-control`,
+  `/endpoint-control/{asset_id}`) back into a Settings tab, and don't
+  re-add the asset picker + export table to Settings' Endpoint Control
+  tab — see "Endpoint Control". That was the first version of this
+  feature; it was deliberately moved to its own page because a
+  card-grid-with-drill-in-detail UI doesn't fit a Bootstrap tab pane.
+  Settings keeps only org-wide config now (rules, notify toggle, TTL).
+- Don't collapse `rules["enabled"]` (enforcement) and `rules["notifyEnabled"]`
+  (alert on/off) into one flag — see "Endpoint Control". They're
+  independent switches by design.
 
 ## Useful one-liners
 
