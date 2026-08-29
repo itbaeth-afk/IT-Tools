@@ -48,6 +48,19 @@ client/_ITAssetSync.build.ps1
 # --- .NET build output (process-control-service) ----------------------------
 client/process-control-service/bin/
 client/process-control-service/obj/
+# Real Endpoint:ApiBaseUrl/ApiToken values, same treatment as client/config.json - filled in on
+# the build machine before `dotnet publish`, never committed. The tracked appsettings.json ships
+# with both empty, which EndpointNetworkWorker treats as "not configured yet", not an error.
+client/process-control-service/appsettings.Production.json
+
+# --- Electron/React build output + deps (dashboard) --------------------------
+client/dashboard/node_modules/
+client/dashboard/dist/
+client/dashboard/out/
+client/dashboard/*.log
+
+# --- Local tool cache (not source, machine-specific) -------------------------
+.impeccable/
 
 # --- Temp diagnostic dumps ---------------------------------------------------
 docs/_*.txt

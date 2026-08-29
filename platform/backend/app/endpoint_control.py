@@ -18,10 +18,10 @@ Three data tiers, deliberately not one:
      file on the app container's disk, which has no persistent volume and
      is wiped on every `docker compose up -d --build app`.
 """
-import json
 import re
 from datetime import date, datetime, timedelta
 
+from fastapi import WebSocket
 from sqlalchemy.orm import Session
 
 from . import runtime_config
@@ -42,32 +42,9 @@ from .models import (
 # logic depends on it.
 ONLINE_THRESHOLD = timedelta(minutes=5)
 
-KEY_RULES = "endpoint_block_rules"
+KEY_NOTIFY_ENABLED = "endpoint_notify_enabled"
 KEY_EXPORT_TTL_HOURS = "endpoint_export_ttl_hours"
 DEFAULT_EXPORT_TTL_HOURS = 48
-
-# Same defaults BrokenHart's prototype shipped with (see its CLAUDE.md
-# "Process Control subsystem") -- an admin edits these from the Settings
-# tab, this is just what a fresh install starts from.
-DEFAULT_RULES = {
-    "enabled": False,  # off by default -- pilot machines opt in explicitly
-    # Whether a block fires a Manager notification at all -- independent
-    # of "enabled" above (that's enforcement; this is alerting). Defaults
-    # True since a Manager turning enforcement on almost certainly wants
-    # to hear about it too, but the two are separate on/off switches.
-    "notifyEnabled": True,
-    "blockedExtensions": [".exe", ".msi"],
-    "trustedFolders": [r"C:\Program Files", r"C:\Program Files (x86)", r"C:\Windows"],
-    "blockedFilenames": [],
-    "commandPatterns": [
-        "raw.githubusercontent.com", "iex ", "-enc ",
-        "mshta", "regsvr32 /i:http", "rundll32.exe javascript:", "wscript.shell",
-        "vssadmin delete shadows", "wmic process call create", "schtasks /create",
-        r"reg add hkcu\software\microsoft\windows\currentversion\run",
-        "add-mppreference -exclusionpath", "set-mppreference -disablerealtimemonitoring",
-        "psexec",
-    ],
-}
 
 # Strips characters invalid in XML 1.0 / liable to break a CSV viewer --
 # same lesson as `web.py`'s `_xlsx_safe()`: a stray control byte in
@@ -82,21 +59,25 @@ def _csv_safe(value: str) -> str:
     return _ILLEGAL_CHARACTERS_RE.sub("", value) if isinstance(value, str) else value
 
 
-# === block-rule config (Setting key/value, no new table) ===================
+# === org-wide config (Setting key/value, no new table) ======================
+# Block rules themselves (trusted folders, blocked filenames/extensions,
+# command patterns, the org-wide "enabled" enforcement switch) used to live
+# here too, editable from Settings -> Endpoint Control -- removed in Phase 4
+# (see CLAUDE.md "Endpoint Control") once Phase 3's local-primary pivot made
+# them dead weight: each device's own dashboard is the actual source of
+# truth for its block rules now, and nothing anywhere ever read the central
+# copy for real enforcement (confirmed by grep before removing it -- only
+# the settings-tab UI and the since-deleted `GET /api/endpoint/rules` route
+# ever touched it). `notifyEnabled` and the export TTL below are the two
+# genuine central concerns left: whether Managers get pinged, and how long
+# a pulled log sticks around.
 
-def get_rules(db: Session) -> dict:
-    raw = runtime_config.get_value(db, KEY_RULES, "")
-    if not raw:
-        return dict(DEFAULT_RULES)
-    try:
-        rules = json.loads(raw)
-    except ValueError:
-        return dict(DEFAULT_RULES)
-    return {**DEFAULT_RULES, **rules}
+def notify_enabled(db: Session) -> bool:
+    return runtime_config.get_value(db, KEY_NOTIFY_ENABLED, "1") == "1"
 
 
-def set_rules(db: Session, rules: dict) -> None:
-    runtime_config.set_value(db, KEY_RULES, json.dumps(rules))
+def set_notify_enabled(db: Session, enabled: bool) -> None:
+    runtime_config.set_value(db, KEY_NOTIFY_ENABLED, "1" if enabled else "0")
 
 
 def get_export_ttl_hours(db: Session) -> int:
@@ -123,11 +104,11 @@ def fire_block_alert(db: Session, asset: Asset, process_name: str,
     not a separate code path here), same as every other web_notify() call
     site in this app.
 
-    No-ops entirely if the org-wide "notifyEnabled" rule is off -- that's
-    a deliberate separate switch from enforcement (`rules["enabled"]"),
-    not something to fold into one flag.
+    No-ops entirely if the org-wide notify switch is off -- alerting and
+    enforcement are deliberately separate concerns (enforcement is local-
+    primary now, see the module-level comment above notify_enabled()).
     """
-    if not get_rules(db).get("notifyEnabled", True):
+    if not notify_enabled(db):
         return
     who = (asset.employee.name if asset.employee else None) or asset.pc_name or asset.device_code or f"#{asset.id}"
     title = f"บล็อกการติดตั้งโปรแกรม: {who}"
@@ -169,11 +150,109 @@ def recent_alerts_for_asset(db: Session, asset_id: int, limit: int = 20) -> list
     return out
 
 
-# === online/offline (best effort) ===========================================
+# === live device connections (WebSocket) ====================================
+# See CLAUDE.md "Endpoint Control" -- Phase 3, redesigned. A device (the
+# Electron dashboard, not the .NET process-control-service, which stays
+# purely local) opens exactly one persistent connection to
+# `routers/endpoint.py`'s `/api/endpoint/ws` on launch and leaves it open,
+# instead of polling on an interval -- avoids the "LocalSystem service
+# beaconing out on a fixed schedule" AV-heuristic concern that superseded
+# the first Phase 3 attempt, and lets a Manager's export request reach an
+# online device immediately instead of waiting for its next poll.
+#
+# A plain in-process dict is a safe registry here specifically because
+# `platform/backend/Dockerfile`'s CMD runs bare `uvicorn app.main:app` with
+# no `--workers` flag -- exactly one process, so this can never get split
+# across workers that can't see each other. If that ever changes, this
+# needs a real pub/sub (Redis, etc.) instead.
+_connections: dict[str, WebSocket] = {}
+
+
+def register_connection(serial: str, ws: WebSocket) -> None:
+    _connections[serial] = ws
+
+
+def unregister_connection(serial: str, ws: WebSocket) -> None:
+    # Only clear the slot if it's still this exact connection -- a fast
+    # reconnect can already have replaced it by the time the old
+    # connection's own disconnect handling runs.
+    if _connections.get(serial) is ws:
+        del _connections[serial]
+
+
+def is_connected(serial: str | None) -> bool:
+    return bool(serial) and serial in _connections
+
+
+async def push_export_request(export: EndpointLogExport, serial: str | None) -> bool:
+    """Sends an export_request frame to `serial`'s live connection, if any.
+    Returns False (never raises) when the device isn't currently connected
+    or the send fails mid-flight (peer just dropped) -- the caller leaves
+    the export PENDING either way, which is picked up automatically the
+    next time this device's websocket connects (see routers/endpoint.py).
+    """
+    ws = _connections.get(serial) if serial else None
+    if not ws:
+        return False
+    try:
+        await ws.send_json({
+            "type": "export_request",
+            "exportId": export.id,
+            "dateFrom": export.date_from.isoformat(),
+            "dateTo": export.date_to.isoformat(),
+        })
+        return True
+    except Exception:
+        return False
+
+
+# === alerts (tier 2b) — install activity while unprotected ==================
+
+def fire_install_activity_alert(db: Session, asset: Asset,
+                                 added: list[dict], removed: list[dict]) -> None:
+    """A Process Control disable-or-pause -> [programs installed/removed
+    while unprotected] -> re-enable cycle just completed on `asset` (pushed
+    over the websocket as an `install_activity` message -- see
+    routers/endpoint.py). `added`/`removed` are the dashboard's own Pause
+    Review diff (name/version/publisher dicts), not a per-block stream --
+    see CLAUDE.md "Endpoint Control" Phase 3, redesigned, requirement 3.
+    No-ops on an empty diff (e.g. the "just turned protection on" report,
+    which carries no diff at all) and on the same `notifyEnabled` gate as
+    fire_block_alert() -- alerting is a separate switch from enforcement.
+    """
+    if not added and not removed:
+        return
+    if not notify_enabled(db):
+        return
+    who = (asset.employee.name if asset.employee else None) or asset.pc_name or asset.device_code or f"#{asset.id}"
+    parts = []
+    if added:
+        names = ", ".join(p.get("name", "?") for p in added[:5])
+        more = f" และอีก {len(added) - 5} รายการ" if len(added) > 5 else ""
+        parts.append(f"ติดตั้งเพิ่ม: {names}{more}")
+    if removed:
+        names = ", ".join(p.get("name", "?") for p in removed[:5])
+        more = f" และอีก {len(removed) - 5} รายการ" if len(removed) > 5 else ""
+        parts.append(f"ถอนการติดตั้ง: {names}{more}")
+    title = f"มีการเปลี่ยนแปลงโปรแกรมขณะปิดการป้องกัน: {who}"
+    body = " | ".join(parts)
+    link = f"/assets/{asset.id}"
+    supervisor_ids = [
+        row[0] for row in
+        db.query(User.id).filter(User.role == UserRole.SUPERVISOR, User.is_active.is_(True)).all()
+    ]
+    for uid in supervisor_ids:
+        web_notify(db, uid, WebNotificationKind.ENDPOINT_INSTALL_ACTIVITY, title, body=body, link=link)
+
+
+# === online/offline (last-seen audit trail) =================================
+# "Online" itself is now the live websocket registry above (is_connected),
+# not this -- but `last_seen_at` stays a useful passive record ("when did
+# this device last actually check in") alongside the real-time badge, so
+# the table/column are kept rather than retired.
 
 def touch_device_status(db: Session, asset_id: int) -> None:
-    """Called every time a device's poll reaches /api/endpoint/rules --
-    the only signal the server has that it's alive. Caller commits."""
+    """Called every time a device's websocket connects. Caller commits."""
     row = db.get(EndpointDeviceStatus, asset_id)
     if row:
         row.last_seen_at = datetime.utcnow()
@@ -185,9 +264,26 @@ def is_online(last_seen_at: datetime | None) -> bool:
     return bool(last_seen_at and datetime.utcnow() - last_seen_at < ONLINE_THRESHOLD)
 
 
-def device_statuses(db: Session, asset_ids: list[int]) -> dict[int, datetime | None]:
-    """Bulk last_seen_at lookup for a device-list page -- one query
-    instead of N+1 per asset."""
+def set_enforcement_status(db: Session, asset_id: int, enabled: bool) -> None:
+    """A device just told the server (over the websocket, `{"type":
+    "status", "enabled": ...}`) whether its own local Process Control is
+    currently on -- read-only visibility for pilot-vs-fleet rollout, see
+    CLAUDE.md "Endpoint Control". Never changes enforcement itself; the
+    device's own dashboard is the only place that happens. Caller commits.
+    """
+    row = db.get(EndpointDeviceStatus, asset_id)
+    if row:
+        row.process_control_enabled = enabled
+    else:
+        db.add(EndpointDeviceStatus(asset_id=asset_id, process_control_enabled=enabled))
+
+
+def device_statuses(db: Session, asset_ids: list[int]) -> dict[int, EndpointDeviceStatus]:
+    """Bulk lookup for a device-list page -- one query instead of N+1 per
+    asset. Returns the whole row (last_seen_at + process_control_enabled),
+    not just the timestamp -- callers read `.last_seen_at`/
+    `.process_control_enabled` off whatever this returns for a given asset
+    id, or treat a missing key as "never connected, nothing reported"."""
     if not asset_ids:
         return {}
     rows = (
@@ -195,7 +291,7 @@ def device_statuses(db: Session, asset_ids: list[int]) -> dict[int, datetime | N
         .filter(EndpointDeviceStatus.asset_id.in_(asset_ids))
         .all()
     )
-    return {row.asset_id: row.last_seen_at for row in rows}
+    return {row.asset_id: row for row in rows}
 
 
 # === log export (tier 3) =====================================================

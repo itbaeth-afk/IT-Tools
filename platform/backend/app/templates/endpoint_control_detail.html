@@ -29,8 +29,18 @@
           </li>
           <li class="mb-1"><span class="text-muted">ชื่อเครื่อง:</span> {{ asset.pc_name or '-' }}</li>
           <li class="mb-1"><span class="text-muted">Serial:</span> {{ asset.serial_number or '-' }}</li>
-          <li><span class="text-muted">พบครั้งล่าสุด:</span>
+          <li class="mb-1"><span class="text-muted">พบครั้งล่าสุด:</span>
             {% if last_seen_at %}{{ last_seen_at.strftime('%d/%m/%Y %H:%M') }}{% else %}ไม่ทราบ (ยังไม่เคยติดต่อเซิร์ฟเวอร์)​{% endif %}
+          </li>
+          <li><span class="text-muted">การป้องกันการติดตั้ง (Process Control):</span>
+            {% if process_control_enabled is none %}
+              <span class="text-muted">ยังไม่มีรายงาน</span>
+            {% elif process_control_enabled %}
+              <span class="text-success"><i class="bi bi-shield-check"></i> เปิดอยู่</span>
+            {% else %}
+              <span class="text-danger"><i class="bi bi-shield-slash"></i> ปิดอยู่</span>
+            {% endif %}
+            <div class="form-text mb-0">ควบคุมที่แดชบอร์ดของเครื่องนี้โดยตรง หน้านี้แสดงสถานะล่าสุดที่รายงานเข้ามาเท่านั้น</div>
           </li>
         </ul>
       </div>
@@ -59,9 +69,7 @@
     <div class="card">
       <div class="card-body">
         <h2 class="card-title h5"><i class="bi bi-download"></i> ดึงข้อมูล Log จากเครื่องนี้</h2>
-        <form method="post" action="/settings/endpoint/request-export" class="row g-2 align-items-end mb-3">
-          <input type="hidden" name="asset_id" value="{{ asset.id }}">
-          <input type="hidden" name="back" value="/endpoint-control/{{ asset.id }}">
+        <form id="exportRequestForm" data-asset-id="{{ asset.id }}" class="row g-2 align-items-end mb-2">
           <div class="col-6 col-md-4">
             <label class="form-label small">จากวันที่</label>
             <input type="date" class="form-control form-control-sm" name="date_from" required>
@@ -71,9 +79,15 @@
             <input type="date" class="form-control form-control-sm" name="date_to" required>
           </div>
           <div class="col-12 col-md-4">
-            <button type="submit" class="btn btn-primary btn-sm w-100"><i class="bi bi-cloud-arrow-down"></i> ดึงข้อมูล</button>
+            <button type="submit" id="exportRequestBtn" class="btn btn-primary btn-sm w-100"><i class="bi bi-cloud-arrow-down"></i> ดึงข้อมูล</button>
           </div>
         </form>
+        <div id="exportProgressWrap" class="mb-3 d-none">
+          <div class="progress" style="height: 6px;">
+            <div id="exportProgressBar" class="progress-bar" role="progressbar" style="width: 0%"></div>
+          </div>
+          <div id="exportStatusText" class="small text-muted mt-1"></div>
+        </div>
 
         <div class="table-wrap scrollable">
           <div class="table-responsive">
@@ -114,4 +128,89 @@
     </div>
   </div>
 </div>
+
+<script>
+// JS/fetch-driven on purpose, not a plain form submit -- see
+// /settings/endpoint/request-export's docstring in web.py. A normal form
+// POST would freeze this tab until the device replies (or times out),
+// which would make "leave this page while it's still loading" impossible.
+(function () {
+  var form = document.getElementById('exportRequestForm');
+  if (!form) return;
+  var btn = document.getElementById('exportRequestBtn');
+  var wrap = document.getElementById('exportProgressWrap');
+  var bar = document.getElementById('exportProgressBar');
+  var statusText = document.getElementById('exportStatusText');
+  var assetId = form.dataset.assetId;
+  var POLL_MS = 1500;
+  var MAX_WAIT_MS = 20000;
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var dateFrom = form.date_from.value;
+    var dateTo = form.date_to.value;
+    if (!dateFrom || !dateTo) return;
+
+    btn.disabled = true;
+    wrap.classList.remove('d-none');
+    bar.style.width = '5%';
+    statusText.textContent = 'กำลังส่งคำขอ...';
+
+    fetch('/settings/endpoint/request-export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ asset_id: assetId, date_from: dateFrom, date_to: dateTo })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (!data.ok) {
+          statusText.textContent = data.error || 'ส่งคำขอไม่สำเร็จ';
+          btn.disabled = false;
+          return;
+        }
+        statusText.textContent = data.connected
+          ? 'เครื่องกำลังส่งข้อมูล...'
+          : 'เครื่องออฟไลน์ — ระบบจะดึงข้อมูลอัตโนมัติเมื่อเครื่องออนไลน์';
+        pollStatus(data.exportId);
+      })
+      .catch(function () {
+        statusText.textContent = 'ส่งคำขอไม่สำเร็จ';
+        btn.disabled = false;
+      });
+  });
+
+  function pollStatus(exportId) {
+    var pct = 10;
+    var waited = 0;
+    var timer = setInterval(function () {
+      waited += POLL_MS;
+      pct = Math.min(pct + 8, 90);
+      bar.style.width = pct + '%';
+      fetch('/settings/endpoint/export/' + exportId + '/status')
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data.status === 'done') {
+            clearInterval(timer);
+            bar.style.width = '100%';
+            statusText.textContent = 'ดึงข้อมูลสำเร็จ';
+            setTimeout(function () { window.location.reload(); }, 600);
+          } else if (data.status === 'failed') {
+            clearInterval(timer);
+            statusText.textContent = 'ล้มเหลว: ' + (data.error || '');
+            btn.disabled = false;
+          } else if (waited >= MAX_WAIT_MS) {
+            // Still pending after the wait window -- stop animating, but the
+            // export itself is untouched: it stays PENDING and is picked up
+            // automatically the moment this device next connects, same as
+            // if the admin had just navigated away instead of waiting here.
+            clearInterval(timer);
+            statusText.textContent = 'ยังไม่ได้รับข้อมูล — ระบบจะดึงข้อมูลอัตโนมัติเมื่อเครื่องออนไลน์ (ดูสถานะได้จากตารางด้านล่าง)';
+            btn.disabled = false;
+          }
+        })
+        .catch(function () { /* transient fetch error -- next tick retries */ });
+    }, POLL_MS);
+  }
+})();
+</script>
 {% endblock %}

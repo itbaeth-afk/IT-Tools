@@ -3,6 +3,9 @@
 <div class="page-header">
   <h1><i class="bi bi-shield-lock"></i> Endpoint Control</h1>
   <div class="actions">
+    <a href="/endpoint-control" class="btn btn-outline-secondary">
+      <i class="bi bi-arrow-clockwise"></i> รีเฟรช
+    </a>
     <a href="/settings?tab=endpoint" class="btn btn-outline-secondary">
       <i class="bi bi-gear"></i> ตั้งค่ากฎการบล็อก
     </a>
@@ -46,6 +49,15 @@
             {% endif %}
           </div>
           <div class="small text-muted mt-1">{{ a.pc_name or '-' }}</div>
+          <div class="small mt-1">
+            {% if d.process_control_enabled is none %}
+              <span class="text-muted"><i class="bi bi-question-circle"></i> ยังไม่มีรายงานการป้องกัน</span>
+            {% elif d.process_control_enabled %}
+              <span class="text-success"><i class="bi bi-shield-check"></i> เปิดการป้องกัน</span>
+            {% else %}
+              <span class="text-danger"><i class="bi bi-shield-slash"></i> ปิดการป้องกัน</span>
+            {% endif %}
+          </div>
         </div>
       </div>
     </a>
