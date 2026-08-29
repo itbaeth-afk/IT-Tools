@@ -1,27 +1,30 @@
-; Inno Setup script for the ITAssetSync bundle: the collector (ITAssetSync.exe), the
-; process-control-service Windows Service, and the Endpoint Smart Guard dashboard, all in one
-; package -- see CLAUDE.md "Endpoint Control" Phase 5. This REVERSES what this script used to be
-; (a per-user, no-admin-required wrapper around the collector alone, the "explicit user decision
-; (2026-07-30)" CLAUDE.md documents) -- registering a Windows Service needs admin/UAC regardless
-; of anything else, so once the service is bundled in, the whole package needs it too. The raw
-; ITAssetSync.exe is still fine to copy onto a USB stick and run standalone for an org that only
-; wants the collector and has no interest in Endpoint Control -- this installer is specifically
-; for the combined, primary-distribution case, not a replacement for that simpler path.
+; Inno Setup script for the ITAssetSync bundle: the process-control-service Windows Service and
+; the Endpoint Smart Guard dashboard, in one admin-required package -- see CLAUDE.md "Endpoint
+; Control" Phase 5 and "Endpoint Smart Guard: single unified program". The standalone collector
+; (ITAssetSync.exe) was DROPPED from this bundle once the dashboard's System Info page (asset
+; sync) and Windows Setting tab (Windows Config deep-links) gave it full functional coverage --
+; installing both as separate programs with their own icons/launch checkboxes was confusing once
+; "one program" was actually true. The raw ITAssetSync.exe is still fine to build and distribute
+; standalone (client\build.ps1) for an org that specifically wants only the collector with no
+; interest in Endpoint Control at all -- this installer just no longer bundles it alongside the
+; dashboard.
 ;
-; Before compiling, all three components must already be built:
-;   1. Collector:              client\build.ps1              -> client\output\ITAssetSync.exe
-;   2. Dashboard:               (in client\dashboard)  npm run dist:win  -> dist\win-unpacked\
-;   3. process-control-service: (in client\process-control-service)
+; Before compiling, both components must already be built:
+;   1. Dashboard:               (in client\dashboard)  npm run dist:win  -> dist\win-unpacked\
+;   2. process-control-service: (in client\process-control-service)
 ;      dotnet publish -c Release -r win-x64 --self-contained false
 ;      -> bin\Release\net9.0-windows\win-x64\publish\
 ; Then compile this script with ISCC.exe (Inno Setup 6).
 ;
-; Bump AppVersion here alongside $script:APP_VERSION in ITAssetSync.ps1 -- there is no automatic
-; link between the two. This is the whole bundle's version now, not just the collector's.
+; Bump AppVersion here on every real change to this bundle -- there is no automatic version link
+; to the dashboard's own package.json or process-control-service's .csproj.
 
 #define MyAppName "IT Asset Sync"
-#define MyAppVersion "5.0"
+#define MyAppVersion "5.1"
 #define MyAppPublisher "IT Department"
+; No longer bundled -- kept only so upgrade cleanup (InstallDelete below) can remove a leftover
+; copy + its shortcuts from a machine that installed an older, collector-included version of this
+; same installer (same AppId, so Inno treats this as an upgrade, not a fresh install).
 #define MyCollectorExeName "ITAssetSync.exe"
 #define MyCollectorMutex "Global\ITAssetSync_SingleInstance"
 #define MyDashboardName "Endpoint Smart Guard"
@@ -45,7 +48,7 @@ PrivilegesRequired=admin
 OutputDir=output
 OutputBaseFilename=ITAssetSync-Setup-v{#MyAppVersion}
 SetupIconFile=..\settings.ico
-UninstallDisplayIcon={app}\{#MyCollectorExeName}
+UninstallDisplayIcon={app}\Dashboard\{#MyDashboardExeName}
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
@@ -59,20 +62,24 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create desktop icons"; GroupDescription: "Additional icons:"
 
 [Files]
-; Collector -- build.ps1 must be run first (bakes in config.json + the icon). This script does
-; not embed config itself.
-Source: "output\{#MyCollectorExeName}"; DestDir: "{app}"; Flags: ignoreversion
 ; Dashboard -- `npm run dist:win` in client\dashboard must be run first.
 Source: "{#MyDashboardSourceDir}\*"; DestDir: "{app}\Dashboard"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; process-control-service -- `dotnet publish` in client\process-control-service must be run first.
 Source: "{#MyServiceSourceDir}\*"; DestDir: "{app}\Service"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyCollectorExeName}"
 Name: "{group}\{#MyDashboardName}"; Filename: "{app}\Dashboard\{#MyDashboardExeName}"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyCollectorExeName}"; Tasks: desktopicon
 Name: "{autodesktop}\{#MyDashboardName}"; Filename: "{app}\Dashboard\{#MyDashboardExeName}"; Tasks: desktopicon
+
+; Cleans up a leftover collector exe + its shortcuts from a machine that installed an older,
+; collector-included version of this same installer (same AppId => Inno treats this as an
+; upgrade, not a fresh install, so files/icons Inno itself no longer declares don't get removed
+; automatically on their own).
+[InstallDelete]
+Type: files; Name: "{app}\{#MyCollectorExeName}"
+Type: files; Name: "{group}\{#MyAppName}.lnk"
+Type: files; Name: "{autodesktop}\{#MyAppName}.lnk"
 
 [Run]
 ; Register the background enforcement service (Process Control / USB Control / System Monitoring
@@ -90,7 +97,6 @@ Filename: "{sys}\sc.exe"; Parameters: "sdset {#MyServiceName} ""D:(A;;GA;;;SY)(A
 Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/5000/restart/60000"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failureflag {#MyServiceName} 1"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden; StatusMsg: "Starting background service..."
-Filename: "{app}\{#MyCollectorExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\Dashboard\{#MyDashboardExeName}"; Description: "Launch {#MyDashboardName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
@@ -98,11 +104,14 @@ Filename: "{sys}\sc.exe"; Parameters: "stop {#MyServiceName}"; Flags: runhidden;
 Filename: "{sys}\sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidden; RunOnceId: "DeleteITAssetSyncProcessControlService"
 
 [Code]
-// The collector (ps2exe-compiled PowerShell, see ITAssetSync.ps1's "Single-instance guard") has
-// no CLI probe flag the way the dashboard does below -- it's checked via its own named Windows
-// Mutex instead, using Inno's built-in CheckForMutexes(), which works identically at both install
-// and uninstall time (unlike the [Setup] AppMutex directive, which only covers install -- using
-// CheckForMutexes() explicitly here means both paths are covered the same way, on purpose).
+// The collector is no longer bundled by this installer (see the header comment), but a machine
+// upgrading from an older version of this same installer may still have one on disk and running
+// -- InstallDelete above can't remove a running exe's file any more than [Files] could overwrite
+// one, so this check stays purely for that upgrade-cleanup path. Checked via its own named
+// Windows Mutex (see ITAssetSync.ps1's "Single-instance guard") using Inno's built-in
+// CheckForMutexes(), which works identically at both install and uninstall time (unlike the
+// [Setup] AppMutex directive, which only covers install) -- harmless/always False on a machine
+// that never had the collector installed at all.
 function IsCollectorRunning(): Boolean;
 begin
   Result := CheckForMutexes('{#MyCollectorMutex}');

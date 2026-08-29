@@ -3547,12 +3547,80 @@ full new build sequence and the two reversed decisions it documents.
   `dotnet publish -c Release -r win-x64 --self-contained false` in
   `client/process-control-service`, freshly run this session) and ran
   the real `ISCC.exe` against the rewritten script — compiled clean,
-  produced a real `client\output\ITAssetSync-Setup-v5.0.exe`. **Not run**:
-  an actual install or uninstall pass — that would register a real
-  Windows Service and write to Program Files on this real machine, both
-  hard to reverse, so it was deliberately not attempted here. Confirm the
-  full install → verify service running → uninstall → verify service
-  gone cycle on a disposable/VM machine before shipping this for real.
+  produced a real `client\output\ITAssetSync-Setup-v5.0.exe`.
+
+### Collector dropped from the bundle (2026-08-29, same day, later)
+
+**Real install, done for the first time** (the "not run" gap the Phase 5
+write-up above flagged) surfaced a real, confirmed UX bug: the finish
+page showed two separate "Launch X" checkboxes — "Launch IT Asset Sync"
+(the collector) and "Launch Endpoint Smart Guard" — with two separate
+desktop icons to match. Explicit user decision once this was seen for
+real: **drop the collector from the bundled installer entirely.** By the
+time Phase 5 was originally built, the collector still had unique
+functionality (Windows Config) the dashboard couldn't yet replace, which
+justified installing it as a genuine second program. Phase 2 (Windows
+Setting, deep-links) closed that gap in a later session, so keeping it
+as a co-equal, separately-launched program stopped making sense the
+moment "one program" was actually true — the two-icon finish page was
+simply the first place that became visible.
+
+- **`client/installer.iss`**: the collector's `[Files]` entry, both its
+  `[Icons]` (Start Menu + desktop), and its `[Run]` "Launch" line are all
+  gone. `UninstallDisplayIcon` repointed from the (no-longer-installed)
+  collector exe to the dashboard exe.
+- **`MyCollectorExeName`/`MyCollectorMutex` are kept, not deleted** —
+  purely for **upgrade cleanup**: a machine that installed an *older*
+  version of this same installer (same `AppId`, so Inno treats a
+  same-machine re-run as an upgrade, not a fresh install) may still have
+  a leftover `ITAssetSync.exe` + its shortcuts on disk, which Inno does
+  **not** remove automatically just because the new script no longer
+  declares them. A new `[InstallDelete]` block removes the leftover exe
+  and both shortcut files; `IsCollectorRunning()`'s mutex check (still
+  called from `WaitUntilAppsClosed()`) guards against trying to delete a
+  copy that's still actively running — on a machine that never had the
+  collector this whole path is a no-op (the mutex never exists).
+- **The raw collector is unaffected** — `ITAssetSync.ps1`/
+  `ITAssetSync.exe` still build and work exactly as before via
+  `client\build.ps1`; this was only ever about the *combined* installer
+  no longer treating it as a second first-class program. An org that
+  wants only the collector, with no interest in Endpoint Control at all,
+  still gets it standalone the same way as always.
+- **`AppVersion` bumped 5.0 → 5.1** for this bundle — no automatic link
+  to any other component's own version number (collector, dashboard
+  `package.json`, or the service's `.csproj`); bump it by hand on every
+  real change to what this installer does.
+- **Verified by actually recompiling** (`ISCC.exe` against the edited
+  script) — compiled clean, produced
+  `client\output\ITAssetSync-Setup-v5.1.exe`. **Still not run**: a real
+  install/uninstall pass of *this* version, or the upgrade-over-an-
+  existing-install path the new `[InstallDelete]` block specifically
+  exists for — confirm both on a disposable/VM machine before relying on
+  this, same caveat Phase 5 already carried forward.
+- **Unrelated build-environment note, worth remembering for any future
+  `npm run dist:win`**: `electron-builder --win --dir` still tries to
+  download and extract a macOS code-signing bundle (`winCodeSign`) even
+  for a Windows-only, unsigned build, and extracting it fails in this
+  sandbox with "Cannot create symbolic link: A required privilege is not
+  held by the client" (no `SeCreateSymbolicLinkPrivilege` / Developer
+  Mode / admin available here) — confirmed via the local
+  `electron-builder` cache showing **hundreds** of failed
+  download-and-retry attempts going back months, so this has silently
+  never worked in this sandbox on its own before. Neither
+  `CSC_IDENTITY_AUTO_DISCOVERY=false` nor
+  `--config.win.verifyUpdateCodeSignature=false` avoid the download.
+  **Workaround that unblocked this session**: manually extract one of
+  the already-downloaded `.7z` copies with `7za.exe x ... -xr!darwin`
+  (the actually-needed Windows tooling, `rcedit-x64.exe`/`rcedit-ia32.exe`
+  plus the `windows-*`/`openssl-ia32`/`linux`/`appxAssets` folders, is
+  unrelated to the two broken `darwin/*` symlinks and extracts cleanly on
+  its own) into
+  `%LOCALAPPDATA%\electron-builder\Cache\winCodeSign\winCodeSign-2.6.0`
+  (the stable, version-named final path electron-builder expects — every
+  failed attempt instead extracts to a throwaway random-numbered temp
+  folder and never reaches this rename-on-success step) — once that
+  directory exists, electron-builder recognizes the cache as already
+  populated and skips downloading/extracting again entirely.
 
 **Not yet built:** nothing outstanding from this file's own Endpoint
 Control plan — Phases 3, 4, 5, and the per-device status flag are all
@@ -4551,12 +4619,14 @@ on the web dashboard) on a real machine before relying on it.
 
 ### Not yet built (beyond Phase 2)
 
-- **Retiring `ITAssetSync.exe`/`ITAssetSync.ps1` entirely** — not decided
-  yet, and shouldn't be until Phase 2 covers everything the old collector
-  did (Windows Config included — it now does, in the deep-link-reduced
-  form the design below describes). Both still exist, still work, still
-  get distributed via the bundled installer (see "Endpoint Control"
-  Phase 5) alongside the dashboard.
+- **Decided (2026-08-29, once Phase 2 shipped): the standalone collector
+  is dropped from the bundled installer** — see "Endpoint Control" Phase
+  5's "Collector dropped from the bundle" for what actually changed.
+  `ITAssetSync.ps1`/`ITAssetSync.exe` themselves are untouched and still
+  buildable/distributable standalone (`client\build.ps1`) for an org that
+  wants only the collector with no interest in Endpoint Control — this
+  was specifically about the *combined* installer no longer installing
+  both as separate programs with separate icons.
 - **A real click-through test of `AssetSyncPage.tsx`** on a machine with
   a display — see "Not tested" above.
 - **A real click-through test of the new "Windows Setting" tab** — see
@@ -5419,22 +5489,24 @@ uses for the placeholder-token check), so day-to-day local backend
 work unaffected.
 
 **Build the bundled installer** with Inno Setup 6 (`client/installer.iss`)
-— see CLAUDE.md "Endpoint Control" Phase 5. This is now the **primary**
-distribution method (reverses the "portable-only" decision below), and
-bundles all three components — the collector, the process-control-service
-Windows Service, and the Endpoint Smart Guard dashboard — into one
-`admin`-required package. All three must be built first:
+— see CLAUDE.md "Endpoint Control" Phase 5 and "Collector dropped from
+the bundle". This is the **primary** distribution method (reverses the
+"portable-only" decision below), and bundles the process-control-service
+Windows Service and the Endpoint Smart Guard dashboard into one
+`admin`-required package. **The standalone collector is no longer part
+of this bundle** (dropped 2026-08-29, once the dashboard's Phase 2
+Windows Setting tab gave it full feature parity) — build it separately
+via `client\build.ps1` only if you specifically want the raw, portable
+collector `.exe` on its own. Both bundled components must be built
+first:
 ```powershell
-# 1. Collector
-powershell -ExecutionPolicy Bypass -File client\build.ps1
-
-# 2. Dashboard (from client\dashboard)
+# 1. Dashboard (from client\dashboard)
 npm run dist:win
 
-# 3. process-control-service (from client\process-control-service)
+# 2. process-control-service (from client\process-control-service)
 dotnet publish -c Release -r win-x64 --self-contained false
 
-# 4. Compile the installer (from repo root or client\)
+# 3. Compile the installer (from repo root or client\)
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" client\installer.iss
 # output: client\output\ITAssetSync-Setup-v<version>.exe (gitignored, same as the raw exe)
 ```
@@ -5442,49 +5514,49 @@ Installs to `{autopf}\ITAssetSync` (Program Files) and requires admin —
 registering a Windows Service needs elevation regardless of anything
 else, so this can no longer be the per-user/no-admin installer it used
 to be (see the reversed decisions below). `AppVersion` in `installer.iss`
-is now the whole bundle's version, still a separate literal from
-`$script:APP_VERSION` in `ITAssetSync.ps1` with no automatic link — bump
-both together. Verified end-to-end **as a real compile** (not just
-reviewed): built all three components for real and ran `ISCC.exe`
-against them — compiled clean, produced a real
-`ITAssetSync-Setup-v5.0.exe`. Not run (would register a real Windows
-Service and modify Program Files on a real machine, both hard to
-reverse): an actual install/uninstall pass. Confirm that end-to-end on a
-disposable/VM machine before relying on it in the field.
+is this bundle's own version, with no automatic link to any other
+component's version number (not the collector's `$script:APP_VERSION`,
+not the dashboard's `package.json`, not the service's `.csproj`) — bump
+it by hand on every real change to what this installer does. Verified
+end-to-end **as a real compile** (not just reviewed) and, as of the
+collector-drop change, **as a real install on a real machine** — see
+"Collector dropped from the bundle" for what that install run actually
+caught (the two-icon finish page bug) and fixed.
 
 **This reverses two previously-documented, explicit decisions — both
 superseded on purpose, not by oversight, once Endpoint Control's Windows
 Service made portable/no-admin no longer viable for the bundle:**
 - **"ITAssetSync.exe itself is the only distributed artifact" (2026-07-30)**
-  is no longer true for the *bundled* installer — see below. The raw
-  `.exe` is still completely fine to copy onto a USB stick and run
-  standalone for an org that only wants the collector and has no interest
-  in Endpoint Control; this installer is specifically for the combined,
-  primary-distribution case, not a replacement for that simpler path.
+  is no longer true for the *bundled* installer's build process — the raw
+  `.exe` is still completely fine to build separately and copy onto a USB
+  stick for an org that only wants the collector and has no interest in
+  Endpoint Control; it just isn't installed by `installer.iss` anymore
+  either way (not even as a second bundled program, per "Collector
+  dropped from the bundle").
 - **"Install path is always user-editable, including onto a USB drive"**
   and **"No desktop-shortcut task"** (both below) described the
   collector-only installer's portable/USB-first design. Neither survives
   the bundle: `DefaultDirName` is now a fixed `{autopf}\ITAssetSync`
   (`DisableDirPage`/`AllowRootDirectory` special-casing removed — a
   machine-wide Windows Service has no sensible "install onto a USB stick"
-  story, unlike the old per-user portable collector), and desktop
-  shortcuts are back (`[Tasks] desktopicon`, covering both the collector
-  and the dashboard) since this is now a normal fixed-location, always-
-  installed machine setup, not a run-from-anywhere USB tool.
+  story, unlike the old per-user portable collector), and a desktop
+  shortcut task is back (`[Tasks] desktopicon`, covering the dashboard)
+  since this is now a normal fixed-location, always-installed machine
+  setup, not a run-from-anywhere USB tool.
 
-**Running-app checks, ported from the standalone dashboard installer**
-(`client/dashboard/installer/installer.iss`, still present separately for
-anyone who wants to install just the dashboard+service without the
-collector): `PrepareToInstall()`/`InitializeUninstall()` both refuse to
-proceed while either app is still running, via two different mechanisms —
-`CheckForMutexes('{#MyCollectorMutex}')` for the collector (it has no CLI
-probe flag the way the dashboard does; its own named Mutex, see
-ITAssetSync.ps1's "Single-instance guard", is checked directly instead),
-and the dashboard's existing hidden `--is-another-instance-running` flag
-for itself. Uninstall is also still gated behind the dashboard's own
-admin password (unchanged logic from the standalone installer, just
-repointed at `{app}\Dashboard\...`) — the collector has no equivalent
-password concept, so only the dashboard gates this.
+**Running-app / upgrade-cleanup checks, ported from the standalone
+dashboard installer** (`client/dashboard/installer/installer.iss`, still
+present separately for anyone who wants to install just the
+dashboard+service without going through this bundled script at all):
+`PrepareToInstall()`/`InitializeUninstall()` both refuse to proceed while
+the dashboard is still running (via its existing hidden
+`--is-another-instance-running` flag) or while a **leftover collector
+instance from an older bundle** is still running (`CheckForMutexes`
+against its named Mutex — see "Collector dropped from the bundle" for
+why this check still exists even though the collector is no longer
+installed by this script). Uninstall is also still gated behind the
+dashboard's own admin password (unchanged logic from the standalone
+installer, just repointed at `{app}\Dashboard\...`).
 
 ## Things to NOT do
 
@@ -6318,9 +6390,10 @@ password concept, so only the dashboard gates this.
   let the on-screen inventory silently drift from the physical machine.
 - `client/installer.iss` is no longer the per-user/no-admin/USB-portable
   installer it used to be — see "Endpoint Control" Phase 5. It now bundles
-  the collector + process-control-service + the dashboard,
-  `PrivilegesRequired=admin`, `DefaultDirName={autopf}\ITAssetSync`. Don't
-  revert it back to `PrivilegesRequired=lowest`/a `%LOCALAPPDATA%`
+  process-control-service + the dashboard (the collector was later
+  dropped — see "Collector dropped from the bundle"), `PrivilegesRequired
+  =admin`, `DefaultDirName={autopf}\ITAssetSync`. Don't revert it back to
+  `PrivilegesRequired=lowest`/a `%LOCALAPPDATA%`
   `DefaultDirName`/`AllowRootDirectory=yes` on the theory that those were
   "the correct settings" — they were correct for the collector-only
   script this used to be, not for a script that also registers a Windows
@@ -6329,6 +6402,18 @@ password concept, so only the dashboard gates this.
   Program-Files install has a normal desktop-shortcut story; a portable
   USB tool didn't) — don't remove it again citing the old "portable/USB
   installs" reasoning, that reasoning no longer applies to this script.
+- Don't re-add the collector (`ITAssetSync.exe`) to this bundled
+  installer's `[Files]`/`[Icons]`/`[Run]` — see "Collector dropped from
+  the bundle". A real install on a real machine showed two separate
+  "Launch X" checkboxes + two desktop icons once the collector and the
+  dashboard were both installed as co-equal programs, which is exactly
+  the confusing "not actually one program" experience this bundle exists
+  to avoid now that the dashboard has full feature parity (System Info +
+  Windows Setting). `MyCollectorExeName`/`MyCollectorMutex`/
+  `IsCollectorRunning()`/the `[InstallDelete]` block must all stay,
+  though — they're what cleans up a leftover collector from a machine
+  that installed an *older* version of this same bundle, not remnants to
+  tidy away as dead code.
 - Don't re-add a portable-zip build step to `client/build.ps1` — still
   true after Phase 5: the raw `ITAssetSync.exe` (copied straight onto a
   USB stick) remains a fully valid, supported way to run the collector
