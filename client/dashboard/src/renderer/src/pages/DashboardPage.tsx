@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next'
 import { ShieldBan, Layers, AppWindow, Wifi, WifiOff } from 'lucide-react'
 import type { AppUsageSummary, LogEvent, SystemStatus } from '@shared/monitoring'
 import { StatCard } from '../components/common/StatCard'
-import { DeviceInfoPanel } from '../components/dashboard/DeviceInfoPanel'
 import { formatDateTime, formatDuration } from '../utils/format'
 
 export default function DashboardPage(): JSX.Element {
@@ -57,8 +56,6 @@ export default function DashboardPage(): JSX.Element {
         />
         <StatCard label={t('dashboard.blockedEvents')} value="0" icon={ShieldBan} accent="pink" />
       </div>
-
-      <DeviceInfoPanel />
 
       <div className="glass-panel flex-1 p-5">
         <h2 className="mb-2 text-sm font-semibold text-ink-900">{t('dashboard.recentActivity')}</h2>

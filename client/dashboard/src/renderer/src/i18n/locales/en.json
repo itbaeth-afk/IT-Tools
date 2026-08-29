@@ -13,7 +13,6 @@
     "settings": "Settings"
   },
   "topbar": {
-    "search": "Search devices, users, or logs...",
     "admin": "Administrator",
     "resumeProtection": "Reaffirm protection and log out (ends any active pause, re-scans installed apps)",
     "resumeProtectionDisabledHint": "Only usable while Process Control is on or paused",
@@ -58,6 +57,14 @@
     "confirmButton": "Exit",
     "cancelButton": "Cancel"
   },
+  "apiKeyGate": {
+    "title": "Connect this device",
+    "subtitle": "Import the Api Key file an IT Manager generated for you from the web dashboard's Settings page.",
+    "importButton": "Import Api Key file...",
+    "importing": "Importing...",
+    "invalidFile": "That file isn't a valid Api Key file.",
+    "hint": "Ask an IT Manager for this file if you don't have one yet."
+  },
   "dashboard": {
     "title": "Overview",
     "subtitle": "Live status of this machine",
@@ -74,19 +81,6 @@
       "connected": "USB device connected: {{name}}",
       "disconnected": "USB device disconnected: {{name}}"
     }
-  },
-  "deviceInfo": {
-    "title": "Device Information",
-    "loading": "Loading...",
-    "unavailable": "Could not read device information.",
-    "serialNumber": "Serial Number",
-    "model": "Manufacturer / Model",
-    "os": "Operating System",
-    "cpu": "Processor",
-    "ram": "Memory",
-    "slots": "modules",
-    "gpu": "Graphics",
-    "storage": "Storage"
   },
   "monitoring": {
     "networkStatus": "Network status",
@@ -302,11 +296,13 @@
     "displayNameEmpty": "Enter a name before saving.",
     "displayNameTooLong": "That name is too long.",
     "endpointBridgeTitle": "Central server",
-    "endpointBridgeSubtitle": "Used to register this machine's asset info and to report install-blocking activity / answer on-demand activity-log pulls from IT. Leave blank to keep this device fully local.",
+    "endpointBridgeSubtitle": "Used to register this machine's asset info and to report install-blocking activity / answer on-demand activity-log pulls from IT. Import the Api Key file from an IT Manager to connect.",
     "endpointBridgeUrlLabel": "Server URL",
-    "endpointBridgeUrlPlaceholder": "https://your-server.example.com",
-    "endpointBridgeTokenLabel": "API token",
-    "endpointBridgeSaved": "Saved"
+    "endpointBridgeNotConfigured": "Not configured yet",
+    "endpointBridgeImportButton": "Import Api Key file",
+    "endpointBridgeImporting": "Importing...",
+    "endpointBridgeImported": "Imported",
+    "endpointBridgeInvalidFile": "That file isn't a valid Api Key file."
   },
   "assetSync": {
     "title": "System Info",
@@ -317,7 +313,10 @@
       "serialNumber": "Serial number",
       "pcName": "Computer name",
       "model": "Brand / Model",
+      "mainboard": "Mainboard",
+      "bios": "BIOS",
       "cpu": "CPU",
+      "gpu": "GPU",
       "ram": "RAM",
       "storage": "Storage",
       "os": "Operating system",

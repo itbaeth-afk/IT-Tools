@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { KeyRound, Archive, Trash2, Save, Tag, RefreshCw, Server, SlidersHorizontal, MonitorCog } from 'lucide-react'
+import { KeyRound, Archive, Trash2, Save, Tag, RefreshCw, Server, Upload, SlidersHorizontal, MonitorCog } from 'lucide-react'
 import type { LogStorageInfo, RetentionSettings, RetentionUnit } from '@shared/monitoring'
+import type { EndpointBridgeConfigView } from '@shared/api'
 import { formatCountdown, formatBytes } from '../utils/format'
 import { PasswordField } from '../components/common/PasswordField'
 import { RecoveryCodeDisplay } from '../components/lock/RecoveryCodeDisplay'
@@ -39,27 +40,34 @@ export default function SettingsPage(): JSX.Element {
   }
 
   // --- Central server (endpoint bridge) ---------------------------------------------------
-  const [bridgeUrlInput, setBridgeUrlInput] = useState('')
-  const [bridgeTokenInput, setBridgeTokenInput] = useState('')
-  const [bridgeSaved, setBridgeSaved] = useState(false)
+  // Read-only status + a re-import button -- there is no manual URL/token entry form. The only
+  // way this ever gets populated is importing the .itkey file a Manager downloads from the web
+  // Settings page's "Generate Api Key" card (see CLAUDE.md "Endpoint Smart Guard: single unified
+  // program"). Re-importing here covers the case where a Manager regenerated the key (which
+  // invalidates the previous one for every device at once) and this machine needs the new file.
+  const [bridgeStatus, setBridgeStatus] = useState<EndpointBridgeConfigView | null>(null)
+  const [bridgeImporting, setBridgeImporting] = useState(false)
+  const [bridgeImportError, setBridgeImportError] = useState<string | null>(null)
+  const [bridgeImported, setBridgeImported] = useState(false)
 
-  useEffect(() => {
-    window.api.endpointBridge.getConfig().then((config) => {
-      setBridgeUrlInput(config.apiBaseUrl)
-      setBridgeTokenInput(config.apiToken)
-    })
-  }, [])
+  const loadBridgeStatus = (): void => {
+    window.api.endpointBridge.getStatus().then(setBridgeStatus)
+  }
 
-  const handleSaveBridgeConfig = async (e: FormEvent): Promise<void> => {
-    e.preventDefault()
-    const saved = await window.api.endpointBridge.setConfig({
-      apiBaseUrl: bridgeUrlInput,
-      apiToken: bridgeTokenInput
-    })
-    setBridgeUrlInput(saved.apiBaseUrl)
-    setBridgeTokenInput(saved.apiToken)
-    setBridgeSaved(true)
-    setTimeout(() => setBridgeSaved(false), 2500)
+  useEffect(loadBridgeStatus, [])
+
+  const handleImportApiKeyFile = async (): Promise<void> => {
+    setBridgeImporting(true)
+    setBridgeImportError(null)
+    const result = await window.api.endpointBridge.importApiKeyFile()
+    setBridgeImporting(false)
+    if (result.ok) {
+      loadBridgeStatus()
+      setBridgeImported(true)
+      setTimeout(() => setBridgeImported(false), 2500)
+    } else if (!result.canceled) {
+      setBridgeImportError(t('settings.endpointBridgeInvalidFile'))
+    }
   }
 
   // --- Change admin password --------------------------------------------------------------
@@ -161,7 +169,7 @@ export default function SettingsPage(): JSX.Element {
 
   // --- Log retention (moved here from the old standalone page) ---------------------------
   const [hasPassword, setHasPassword] = useState(false)
-  const [retention, setRetention] = useState<RetentionSettings>({ value: 30, unit: 'days' })
+  const [retention, setRetention] = useState<RetentionSettings>({ value: 3, unit: 'years' })
   const [storageInfo, setStorageInfo] = useState<LogStorageInfo | null>(null)
   const [retentionSaved, setRetentionSaved] = useState(false)
   const [confirmingClear, setConfirmingClear] = useState(false)
@@ -504,38 +512,30 @@ export default function SettingsPage(): JSX.Element {
         </h2>
         <p className="mb-3 text-sm text-ink-500">{t('settings.endpointBridgeSubtitle')}</p>
 
-        <form onSubmit={handleSaveBridgeConfig} className="flex max-w-sm flex-col gap-3">
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium text-ink-500">{t('settings.endpointBridgeUrlLabel')}</span>
-            <input
-              type="text"
-              placeholder={t('settings.endpointBridgeUrlPlaceholder') ?? ''}
-              value={bridgeUrlInput}
-              onChange={(e) => setBridgeUrlInput(e.target.value)}
-              className="rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium text-ink-500">{t('settings.endpointBridgeTokenLabel')}</span>
-            <PasswordField
-              value={bridgeTokenInput}
-              onChange={(e) => setBridgeTokenInput(e.target.value)}
-              className="rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none"
-            />
-          </label>
-          <div className="flex items-center gap-3">
-            <button
-              type="submit"
-              className="flex items-center gap-2 rounded-2xl bg-ink-900 px-4 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90"
-            >
-              <Save size={16} />
-              {t('retention.save')}
-            </button>
-            {bridgeSaved && (
-              <span className="text-xs font-medium text-emerald-600">{t('settings.endpointBridgeSaved')}</span>
-            )}
-          </div>
-        </form>
+        <div className="mb-3 flex items-center gap-2 text-sm text-ink-700">
+          <span className="text-xs font-medium text-ink-500">{t('settings.endpointBridgeUrlLabel')}:</span>
+          {bridgeStatus?.apiBaseUrl ? (
+            <span className="font-medium text-ink-900">{bridgeStatus.apiBaseUrl}</span>
+          ) : (
+            <span className="text-ink-500">{t('settings.endpointBridgeNotConfigured')}</span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => void handleImportApiKeyFile()}
+            disabled={bridgeImporting}
+            className="flex items-center gap-2 rounded-2xl bg-ink-900 px-4 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+          >
+            <Upload size={16} />
+            {bridgeImporting ? t('settings.endpointBridgeImporting') : t('settings.endpointBridgeImportButton')}
+          </button>
+          {bridgeImported && (
+            <span className="text-xs font-medium text-emerald-600">{t('settings.endpointBridgeImported')}</span>
+          )}
+          {bridgeImportError && <p className="text-xs font-medium text-red-600">{bridgeImportError}</p>}
+        </div>
       </div>
         </>
       )}

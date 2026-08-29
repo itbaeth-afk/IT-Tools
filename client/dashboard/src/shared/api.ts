@@ -120,9 +120,32 @@ export interface EndpointBridgeConfig {
   apiToken: string
 }
 
+// What the renderer is ever allowed to see -- never the real token, only whether one is already
+// imported. The real value never round-trips out of the main process once saved (not just
+// hidden by CSS/an input type) -- see endpointBridgeConfig.ts's own doc comment for why: this
+// token is a real access-control credential, and "reveal on click" still leaves it sitting in
+// the renderer's memory/DevTools regardless of whether an eye button was ever pressed. There is
+// no manual URL/token entry form any more either -- see CLAUDE.md "Endpoint Smart Guard: single
+// unified program" -> "Generate Api Key" -- the only way in is importing the .itkey file a
+// Manager downloads from the web Settings page.
+export interface EndpointBridgeConfigView {
+  apiBaseUrl: string
+  hasApiToken: boolean
+}
+
+export interface ImportApiKeyFileResult {
+  ok: boolean
+  canceled?: boolean
+  error?: string
+  config?: EndpointBridgeConfigView
+}
+
 export interface EndpointBridgeApi {
-  getConfig: () => Promise<EndpointBridgeConfig>
-  setConfig: (config: EndpointBridgeConfig) => Promise<EndpointBridgeConfig>
+  getStatus: () => Promise<EndpointBridgeConfigView>
+  /** Opens a native file picker for the .itkey file downloaded from the web Settings page's
+   * "Generate Api Key" card, parses + validates it, and saves the result. This is the ONLY way
+   * this app ever learns the server URL/token -- there is no manual entry form. */
+  importApiKeyFile: () => Promise<ImportApiKeyFileResult>
 }
 
 export interface AppApi {

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, shell } from 'electron'
-import type { AppApi, EndpointBridgeConfig, LockStatus } from '@shared/api'
+import type { AppApi, ImportApiKeyFileResult, LockStatus } from '@shared/api'
 import type { ClearLogsResult, ExportLogsRequest, LogEvent, RetentionSettings } from '@shared/monitoring'
 import type {
   LearningSessionStatus,
@@ -154,8 +154,9 @@ const api: AppApi = {
     }
   },
   endpointBridge: {
-    getConfig: () => ipcRenderer.invoke('endpointBridge:get-config'),
-    setConfig: (config: EndpointBridgeConfig) => ipcRenderer.invoke('endpointBridge:set-config', config)
+    getStatus: () => ipcRenderer.invoke('endpointBridge:get-status'),
+    importApiKeyFile: (): Promise<ImportApiKeyFileResult> =>
+      ipcRenderer.invoke('endpointBridge:import-api-key-file')
   },
   assetSync: {
     getSystemInfo: () => ipcRenderer.invoke('assetSync:get-system-info'),

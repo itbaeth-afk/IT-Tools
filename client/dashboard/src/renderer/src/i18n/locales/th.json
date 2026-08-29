@@ -13,7 +13,6 @@
     "settings": "ตั้งค่า"
   },
   "topbar": {
-    "search": "ค้นหาอุปกรณ์ ผู้ใช้งาน หรือ Log...",
     "admin": "ผู้ดูแลระบบ",
     "resumeProtection": "ยืนยันการป้องกันและออกจากระบบทันที (ยกเลิกการหยุดชั่วคราว สแกนโปรแกรมที่ติดตั้งใหม่)",
     "resumeProtectionDisabledHint": "ปุ่มนี้ใช้ได้เฉพาะตอนที่เปิด Process Control อยู่ หรือหยุดชั่วคราวอยู่",
@@ -58,6 +57,14 @@
     "confirmButton": "ปิดโปรแกรม",
     "cancelButton": "ยกเลิก"
   },
+  "apiKeyGate": {
+    "title": "เชื่อมต่อเครื่องนี้",
+    "subtitle": "นำเข้าไฟล์ Api Key ที่ผู้ดูแลระบบ (Manager) สร้างให้จากหน้าเว็บ Settings",
+    "importButton": "นำเข้าไฟล์ Api Key...",
+    "importing": "กำลังนำเข้า...",
+    "invalidFile": "ไฟล์นี้ไม่ใช่ไฟล์ Api Key ที่ถูกต้อง",
+    "hint": "ถ้ายังไม่มีไฟล์นี้ ให้ติดต่อผู้ดูแลระบบเพื่อขอไฟล์"
+  },
   "dashboard": {
     "title": "ภาพรวมระบบ",
     "subtitle": "สถานะล่าสุดของเครื่องนี้",
@@ -74,19 +81,6 @@
       "connected": "เสียบอุปกรณ์ USB: {{name}}",
       "disconnected": "ถอดอุปกรณ์ USB: {{name}}"
     }
-  },
-  "deviceInfo": {
-    "title": "ข้อมูลเครื่อง",
-    "loading": "กำลังโหลด...",
-    "unavailable": "ไม่สามารถอ่านข้อมูลเครื่องได้",
-    "serialNumber": "หมายเลขซีเรียล",
-    "model": "ผู้ผลิต / รุ่น",
-    "os": "ระบบปฏิบัติการ",
-    "cpu": "หน่วยประมวลผล",
-    "ram": "หน่วยความจำ",
-    "slots": "แถว",
-    "gpu": "การ์ดจอ",
-    "storage": "หน่วยเก็บข้อมูล"
   },
   "monitoring": {
     "networkStatus": "สถานะเน็ตเวิร์ก",
@@ -302,11 +296,13 @@
     "displayNameEmpty": "กรุณากรอกชื่อก่อนบันทึก",
     "displayNameTooLong": "ชื่อนี้ยาวเกินไป",
     "endpointBridgeTitle": "เซิร์ฟเวอร์กลาง",
-    "endpointBridgeSubtitle": "ใช้สำหรับลงทะเบียนข้อมูลเครื่องนี้ (ลงทะเบียนเครื่อง) รวมถึงรายงานการบล็อกการติดตั้งโปรแกรม และตอบรับคำขอดึงข้อมูล Log จากฝ่าย IT เว้นว่างไว้เพื่อให้เครื่องนี้ทำงานแบบ local เท่านั้น",
+    "endpointBridgeSubtitle": "ใช้สำหรับลงทะเบียนข้อมูลเครื่องนี้ รวมถึงรายงานการบล็อกการติดตั้งโปรแกรม และตอบรับคำขอดึงข้อมูล Log จากฝ่าย IT นำเข้าไฟล์ Api Key จากผู้ดูแลระบบ (Manager) เพื่อเชื่อมต่อ",
     "endpointBridgeUrlLabel": "URL เซิร์ฟเวอร์",
-    "endpointBridgeUrlPlaceholder": "https://your-server.example.com",
-    "endpointBridgeTokenLabel": "API token",
-    "endpointBridgeSaved": "บันทึกแล้ว"
+    "endpointBridgeNotConfigured": "ยังไม่ได้ตั้งค่า",
+    "endpointBridgeImportButton": "นำเข้าไฟล์ Api Key",
+    "endpointBridgeImporting": "กำลังนำเข้า...",
+    "endpointBridgeImported": "นำเข้าแล้ว",
+    "endpointBridgeInvalidFile": "ไฟล์นี้ไม่ใช่ไฟล์ Api Key ที่ถูกต้อง"
   },
   "assetSync": {
     "title": "System Info",
@@ -317,7 +313,10 @@
       "serialNumber": "หมายเลขเครื่อง (Serial)",
       "pcName": "ชื่อเครื่อง",
       "model": "ยี่ห้อ / รุ่น",
+      "mainboard": "เมนบอร์ด",
+      "bios": "BIOS",
       "cpu": "CPU",
+      "gpu": "การ์ดจอ",
       "ram": "RAM",
       "storage": "พื้นที่จัดเก็บข้อมูล",
       "os": "ระบบปฏิบัติการ",

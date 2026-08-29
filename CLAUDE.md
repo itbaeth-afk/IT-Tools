@@ -4718,6 +4718,199 @@ sidebar order (for reference, unaffected by this Phase 2 work):
 `Dashboard → System Info → App & Web Tracking → Process Control → USB
 Control → Logs → Settings`.
 
+### Device Information moved off Dashboard onto System Info (2026-08-29, later)
+
+Real user feedback: the Dashboard page's "Device Information" card
+(`DeviceInfoPanel.tsx`, backed by `systemInfo.getHardwareInfo()` —
+serial number, brand/model, OS, CPU, RAM, GPU, storage) was redundant
+next to the System Info page's own, more detailed hardware card (backed
+by `assetSync.getSystemInfo()` — the near-verbatim port of the old
+collector's `Get-SystemInfo`), and the user specifically didn't want two
+different hardware summaries on two different pages.
+
+- **`DeviceInfoPanel.tsx` deleted outright**, its usage removed from
+  `DashboardPage.tsx`, and its now-unused `deviceInfo.*` i18n keys
+  removed from both locale files. **`systemInfo.getHardwareInfo()` and
+  its IPC channel are NOT dead code** and must stay — `EndpointBridge`
+  still calls it for this machine's serial number (device identity for
+  the websocket connection), and `getInstalledPrograms()` (the sibling
+  API on the same `SystemInfoApi`) still backs `LogsPage.tsx`'s
+  "Installed Programs" tab. Only the Dashboard-page *display* of this
+  data was removed, not the underlying service.
+- **System Info's own hardware card was missing 3 fields the old
+  collector's PC Info panel always showed** — confirmed by grepping
+  `ITAssetSync.ps1`'s `Add-WpfReadOnlyRow` calls directly: **Mainboard**,
+  **BIOS** (version), and **GPU**. All three were already being *fetched*
+  (`AssetSystemInfo.Mainboard`/`.BIOSVersion`/`.GPU`, already submitted
+  to the server on save) but never actually *rendered* on this page — a
+  real, confirmed gap, not a hypothetical one. Added as three more
+  `InfoRow`s (`CircuitBoard`/`Microchip`/`Monitor` icons respectively).
+  Conversely, System Info already shows `MacAddress`/`OSBuild`, which the
+  old collector's panel never displayed at all — the two field sets were
+  never a strict superset of each other in either direction; don't
+  assume "port everything from the old collector" is a one-way street.
+  `CurrentUser` was deliberately **not** added as a display row — the
+  old collector never showed it as a labeled field either, only used it
+  internally as a default value candidate (see `ITAssetSync.ps1` line
+  ~1584); adding a UI row for it would be new scope, not parity.
+
+### Log retention default changed 30 days → 3 years (2026-08-29, later)
+
+`DEFAULT_RETENTION_SETTINGS` in `shared/monitoring.ts` (the fallback a
+fresh install's `settingsStore.ts` uses when no local retention-settings
+file exists yet, and `SettingsPage.tsx`'s own initial `useState` before
+the real value loads) changed from `{ value: 30, unit: 'days' }` to
+`{ value: 3, unit: 'years' }` — explicit user decision. Sizing context
+that came up in the same conversation, worth keeping in mind for any
+future default-retention discussion: this monitoring data (app-session/
+system/process-blocked/file-opened/usb-device events) is stored
+**per-machine only**, never centrally aggregated (only pulled on-demand
+via Endpoint Control) — a real machine's own "Log storage used" reading
+was 109.7 KB across 8 days at the time this was decided, so even a heavy
+user's 3-year local footprint should land in the tens-of-MB range per
+machine, not a real disk-space concern.
+
+### Non-functional search box removed from Topbar (2026-08-29, later)
+
+`Topbar.tsx`'s "Search devices, users, or logs..." input had no `value`/
+`onChange`/state binding at all — a leftover from the original BrokenHart
+UI design that was never actually wired up. Typing into it silently did
+nothing, which read as a real bug to a user who tried it. Removed
+outright (replaced with a plain `flex-1` spacer to keep the other topbar
+controls right-aligned as before) rather than left in place or built out
+— building real cross-page search (devices/logs/etc.) was explicitly
+deferred, not requested. The unused `topbar.search` i18n key was removed
+from both locale files too.
+
+## Endpoint Smart Guard device enrollment: "Generate Api Key" (2026-08-29)
+
+Replaces the original Phase 3 design's manual "Central server" entry
+form (a free-typed Server URL + API token pair in Settings) with a
+Manager-driven, file-based enrollment flow — explicit user decision,
+reached after a real security question ("if someone copies this token,
+what does the RSA server-authenticity check actually protect against?"
+— answer: it stops the client trusting a *fake server*, it does nothing
+to stop a *valid* token being reused against the *real* server; that's
+what this feature is actually for).
+
+**Confirmed design, after two rounds of narrowing with the user:**
+- **One shared token for every device, not per-device.** A per-device,
+  individually-revocable token scheme (reusing the existing `ApiToken`
+  Bearer-token model built for Phase B collector logins) was proposed
+  first, but explicitly rejected — the user wants exactly one value
+  across the whole fleet, where **regenerating immediately invalidates
+  whatever was there before, everywhere at once** (an org-wide kill
+  switch if a device's key file ever leaks — "generate a new one, the
+  old one already stopped working, so it doesn't matter if whoever had
+  it left"). This is deliberately simpler than `ApiToken`, and doesn't
+  reuse it — `ApiToken` remains exactly what it was (per-user Bearer
+  tokens for Phase B collector logins), untouched by this feature.
+- **Stored as a plain DB-backed `Setting` value**
+  (`runtime_config.KEY_ENDPOINT_API_TOKEN`, via the same
+  `get_value()`/`set_value()` pattern as the Telegram bot token / SMTP
+  password), compared directly (`token == runtime_config
+  .endpoint_api_token(db)`) wherever device auth already happens — same
+  as the static `.env` `API_TOKEN` it sits alongside. **Not hashed** —
+  consistent with how the static token and other DB-stored secrets
+  (SMTP password, TOTP secrets) already work in this app; see
+  `runtime_config.py`'s own module docstring on the DB already being
+  inside the trust boundary.
+- **Checked ALONGSIDE the static `.env` `API_TOKEN`, never replacing
+  it**, in all three device-auth checkpoints: `legacy.exec_endpoint()`,
+  `routers/endpoint.py`'s `require_device_auth()`, and the `/api/endpoint
+  /ws` websocket handshake. This keeps every already-deployed PowerShell
+  collector `.exe` (built with the static token baked into
+  `config.json`) working untouched — this feature is additive, not a
+  migration.
+- **Web UI**: a new "Generate Api Key" card inside the existing
+  Settings → Endpoint Control tab (`?tab=endpoint`, already
+  supervisor-only end to end, so no new gating needed) —
+  `POST /settings/endpoint/api-key/generate` (`require_supervisor()`)
+  generates a fresh `secrets.token_urlsafe(32)`, overwrites the DB
+  value, and re-renders the settings page with the raw token shown/
+  downloadable **exactly once, in that one response only** — same
+  "shown once, never retrievable again" convention as the recovery
+  code / TOTP setup secret elsewhere in this app. A plain `confirm()`
+  fires before generating whenever a key already exists (regenerating
+  is disruptive — every device on the old file needs a new one — but
+  reversible-by-redo, not a typed-word-modal-tier action).
+- **Download file format**: base64-encoded JSON
+  (`{"serverUrl": ..., "token": ...}`), built and downloaded
+  client-side via a `data:` URI (`<a download>`, matching this app's
+  other client-side "download a generated value" patterns), extension
+  `.itkey`. This is **obfuscation, not real cryptography** — deliberate,
+  discussed tradeoff: a passphrase-based encryption scheme was
+  considered and rejected as adding friction with no real gain here,
+  since the actual security boundary is "only a Manager can generate
+  it" + "old values die immediately on regenerate", not keeping the
+  file's *contents* secret from a sophisticated attacker who already
+  has the file.
+
+**Dashboard side (`client/dashboard/`) — this REPLACES the "Central
+server" manual entry form, not a mode alongside it:**
+- `EndpointBridgeConfigService` (`main/endpointBridge/
+  endpointBridgeConfig.ts`) rewritten: the stored config file
+  (`endpoint-bridge-config.bin`, renamed from the old plaintext `.json`
+  — a fresh file, not migrated, since the old plaintext config held at
+  most a URL with no real secret in any deployment so far) is now
+  **encrypted at rest via `safeStorage`** (Windows DPAPI, tied to this
+  Windows user account) — same mechanism `LockManager`/`LogStore`
+  already use for the lock password / log encryption key. This stops a
+  plain copy of the config file (backup, USB stick, another machine)
+  from handing over a readable token; it does **not** protect against
+  something with a live, decryption-capable session on this exact
+  machine/user account — a different threat this can't address, same
+  caveat as every other `safeStorage` use in this app.
+- **The real token never round-trips to the renderer, ever, not even to
+  redisplay it** — `getView()` returns only `{apiBaseUrl, hasApiToken}`
+  (`EndpointBridgeConfigView`), never the actual value; only `get()`
+  (main-process consumers — `assetSyncClient.ts`, `EndpointBridge`'s
+  websocket connection) sees the real config. This was itself a
+  standalone bug fix along the way: the OLD manual-entry form fetched
+  and displayed the real token in a `PasswordField` with a hold-to-
+  reveal eye button — the eye button only hid it visually; the real
+  value was already sitting in the renderer's React state/DevTools
+  regardless of whether it was ever pressed. Removing the manual-entry
+  form entirely (see below) made this moot, but the principle — a real
+  access-control credential must never be sent to the renderer just to
+  redisplay it — applies to any future secret this app manages too.
+- **`setConfig`/`getConfig` IPC replaced with `getStatus`/
+  `importApiKeyFile`.** `importApiKeyFile()` opens a native
+  `dialog.showOpenDialog` file picker (filtered to `.itkey`), reads +
+  base64-decodes + JSON-parses the file, validates the
+  `{serverUrl, token}` shape, and saves via
+  `EndpointBridgeConfigService.setFromKeyFile()`. There is no manual
+  URL/token text-entry anywhere in this app any more.
+- **New first-run gate, `ApiKeyGate.tsx`** — shown in `App.tsx` right
+  after the existing `LockScreen` password/recovery-code setup
+  completes (`status.state === 'unlocked'`), for as long as
+  `endpointBridge.getStatus().hasApiToken` is false. Deliberately no
+  skip/cancel path — "without a real server URL + token this app has
+  nothing to talk to, so there is nothing useful it could do in the
+  meantime anyway" was the reasoning; matches the user's explicit
+  requirement that the app must be unusable until a valid file is
+  imported. Once imported, the app proceeds to the normal `HashRouter`
+  and never asks again (same persistence model as `LockScreen`'s
+  password).
+- **Settings page's old "Central server" card replaced** with a
+  read-only status line (current `apiBaseUrl`, or "not configured") plus
+  an "Import Api Key file" button — for the case a Manager regenerates
+  the key later and this device needs the new file. No way to type a
+  URL/token by hand exists anywhere in the UI.
+
+**Tested (backend only, via a real `fastapi.testclient.TestClient` run
+against a temp SQLite DB)**: generate → raw token appears in that one
+response and persists in the `Setting` row; the static `.env` token
+still authenticates `/exec`; the newly generated token authenticates
+both `/exec` and the `/api/endpoint/ws` websocket; a bogus token is
+rejected on both; regenerating immediately invalidates the previous
+token everywhere while the new one works; a non-supervisor (Admin role)
+gets a 403 attempting to generate. **Not tested**: the dashboard side
+end-to-end (no GUI display this session) — confirm the real click-through
+(Generate on the web → download `.itkey` → fresh install's `ApiKeyGate`
+→ import → app proceeds → asset sync / websocket actually connect) on a
+real machine before relying on it.
+
 ## Employee self-service login (QR)
 
 Lets a regular employee (no `User` account, no password) log in from
@@ -6523,6 +6716,24 @@ installer, just repointed at `{app}\Dashboard\...`).
   key runtime-editable would also defeat its purpose — a fake server
   could just tell a user to paste in a different key that matches its
   own private key.
+- Don't reintroduce a manual Server URL / API token text-entry form
+  anywhere in the Endpoint Smart Guard dashboard — see "Endpoint Smart
+  Guard device enrollment: 'Generate Api Key'". The only way this app
+  ever learns the server URL/token is importing the `.itkey` file a
+  Manager downloads from the web Settings page; don't add `setConfig`/a
+  free-typed input back for "convenience."
+- Don't make the "Generate Api Key" web feature issue per-device or
+  per-user tokens (e.g. by reusing the `ApiToken` Bearer-token table) —
+  see the same section. Explicitly rejected by the user in favor of one
+  shared value for the whole fleet that regenerating invalidates
+  everywhere at once. `ApiToken` stays scoped to Phase B collector
+  logins only, untouched by this feature.
+- Don't let the Endpoint Smart Guard dashboard round-trip the real
+  `apiToken` value back to the renderer for any reason, including to
+  redisplay it — see the same section's write-up of the eye-button bug
+  this replaced. `getStatus()`/`EndpointBridgeConfigView` must stay
+  `{apiBaseUrl, hasApiToken}` only; only main-process code (`get()`)
+  ever sees the real value.
 - Don't merge `assetSync/assetInfoService.ts`'s `getAssetSystemInfo()`
   into `systemInfo/systemInfoService.ts`'s `getHardwareInfo()` — see
   "Endpoint Smart Guard: single unified program". They serve different

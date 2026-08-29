@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Search, UserCircle, ShieldCheck, LogOut } from 'lucide-react'
+import { UserCircle, ShieldCheck, LogOut } from 'lucide-react'
 import type { ProcessControlStatus } from '@shared/processControl'
 import { LanguageSwitcher } from '../common/LanguageSwitcher'
 
@@ -33,14 +33,10 @@ export function Topbar(): JSX.Element {
 
   return (
     <header className="glass-panel mx-4 mt-4 flex items-center gap-4 px-5 py-3">
-      <div className="flex flex-1 items-center gap-2 rounded-full border border-white/40 bg-white/40 px-4 py-2">
-        <Search size={16} className="text-ink-500" />
-        <input
-          type="text"
-          placeholder={t('topbar.search') ?? ''}
-          className="w-full bg-transparent text-sm text-ink-900 placeholder:text-ink-500 focus:outline-none"
-        />
-      </div>
+      {/* Non-functional search box removed -- it had no state/handler wired up at all, so
+          typing into it silently did nothing. See CLAUDE.md for the removal note. Replaced
+          with a plain spacer to keep the controls below right-aligned as before. */}
+      <div className="flex-1" />
 
       <LanguageSwitcher />
 

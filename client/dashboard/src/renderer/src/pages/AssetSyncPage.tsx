@@ -7,6 +7,9 @@ import {
   MemoryStick,
   HardDrive,
   MonitorSmartphone,
+  Monitor,
+  CircuitBoard,
+  Microchip,
   Wifi,
   ShieldCheck,
   Send,
@@ -310,11 +313,14 @@ export default function AssetSyncPage(): JSX.Element {
             value={`${systemInfo.Brand} ${systemInfo.Model}`.trim()}
           />
           <InfoRow icon={Laptop} label={t('assetSync.fields.pcName')} value={systemInfo.PCName} />
+          <InfoRow icon={CircuitBoard} label={t('assetSync.fields.mainboard')} value={systemInfo.Mainboard} />
+          <InfoRow icon={Microchip} label={t('assetSync.fields.bios')} value={systemInfo.BIOSVersion} />
           <InfoRow
             icon={Cpu}
             label={t('assetSync.fields.cpu')}
             value={[systemInfo.CPU, systemInfo.CPUGen].filter(Boolean).join(' - ')}
           />
+          <InfoRow icon={Monitor} label={t('assetSync.fields.gpu')} value={systemInfo.GPU} />
           <InfoRow icon={MemoryStick} label={t('assetSync.fields.ram')} value={`${systemInfo.RAM} (${systemInfo.RAMSlots})`} />
           <InfoRow icon={HardDrive} label={t('assetSync.fields.storage')} value={systemInfo.Storage} />
           <InfoRow icon={MonitorSmartphone} label={t('assetSync.fields.os')} value={`${systemInfo.OS} (Build ${systemInfo.OSBuild})`} />

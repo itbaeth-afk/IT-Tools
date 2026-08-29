@@ -664,10 +664,39 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('appSettings:get-display-name', () => appSettingsService.getDisplayName())
     ipcMain.handle('appSettings:set-display-name', (_e, name: string) => appSettingsService.setDisplayName(name))
 
-    ipcMain.handle('endpointBridge:get-config', () => endpointBridgeConfigService.get())
-    ipcMain.handle('endpointBridge:set-config', (_e, config: { apiBaseUrl: string; apiToken: string }) =>
-      endpointBridgeConfigService.set(config)
-    )
+    ipcMain.handle('endpointBridge:get-status', () => endpointBridgeConfigService.getView())
+    // The ONLY way this app ever learns the server URL/token -- see CLAUDE.md "Endpoint Smart
+    // Guard: single unified program" -> "Generate Api Key". No manual entry form exists.
+    ipcMain.handle('endpointBridge:import-api-key-file', async () => {
+      const dialogOptions = {
+        filters: [{ name: 'Api Key', extensions: ['itkey'] }],
+        properties: ['openFile' as const]
+      }
+      const result = mainWindow
+        ? await dialog.showOpenDialog(mainWindow, dialogOptions)
+        : await dialog.showOpenDialog(dialogOptions)
+      if (result.canceled || !result.filePaths[0]) {
+        return { ok: false, canceled: true }
+      }
+      try {
+        const raw = readFileSync(result.filePaths[0], 'utf-8').trim()
+        const decoded = Buffer.from(raw, 'base64').toString('utf-8')
+        const parsed = JSON.parse(decoded)
+        if (
+          typeof parsed.serverUrl !== 'string' || !parsed.serverUrl ||
+          typeof parsed.token !== 'string' || !parsed.token
+        ) {
+          return { ok: false, error: 'invalid_file' }
+        }
+        const config = endpointBridgeConfigService.setFromKeyFile({
+          apiBaseUrl: parsed.serverUrl,
+          apiToken: parsed.token
+        })
+        return { ok: true, config }
+      } catch {
+        return { ok: false, error: 'invalid_file' }
+      }
+    })
 
     ipcMain.handle('assetSync:get-system-info', () => getAssetSystemInfo())
     ipcMain.handle('assetSync:get-options', () => assetSyncClient.getOptions())

@@ -68,7 +68,7 @@ export interface RetentionSettings {
   unit: RetentionUnit
 }
 
-export const DEFAULT_RETENTION_SETTINGS: RetentionSettings = { value: 30, unit: 'days' }
+export const DEFAULT_RETENTION_SETTINGS: RetentionSettings = { value: 3, unit: 'years' }
 
 export interface SystemStatus {
   appStartedAt: number
