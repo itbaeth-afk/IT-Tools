@@ -1,0 +1,33 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-app-gradient bg-fixed text-ink-900 antialiased;
+  }
+}
+
+@layer components {
+  .glass-panel {
+    @apply rounded-glass border border-white/40 bg-white/30 shadow-glass shadow-glass-inset backdrop-blur-glass;
+  }
+
+  .glass-nav-item {
+    @apply flex items-center gap-3 rounded-2xl px-4 py-2.5 text-sm font-medium text-ink-700 transition-colors;
+  }
+
+  .glass-nav-item--active {
+    @apply bg-white/50 text-ink-900 shadow-glass-inset;
+  }
+
+  .glass-nav-item--inactive:hover {
+    @apply bg-white/25;
+  }
+}

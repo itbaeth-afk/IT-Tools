@@ -1,0 +1,407 @@
+{
+  "app": {
+    "tagline": "Endpoint Monitoring & Control"
+  },
+  "nav": {
+    "dashboard": "Dashboard",
+    "assetSync": "System Info",
+    "appWebTracking": "Application & Web Tracking",
+    "processControl": "Process Control",
+    "usbControl": "USB & Hardware Control",
+    "logs": "Logs",
+    "logRetention": "Log Retention",
+    "settings": "Settings"
+  },
+  "topbar": {
+    "search": "Search devices, users, or logs...",
+    "admin": "Administrator",
+    "resumeProtection": "Reaffirm protection and log out (ends any active pause, re-scans installed apps)",
+    "resumeProtectionDisabledHint": "Only usable while Process Control is on or paused",
+    "logout": "Logout"
+  },
+  "lock": {
+    "title": "{{appName}} is locked",
+    "subtitle": "Enter the admin password to continue",
+    "setupTitle": "Set up your admin password",
+    "passwordPlaceholder": "Admin password",
+    "newPassword": "New admin password",
+    "confirmPassword": "Confirm password",
+    "unlockButton": "Unlock",
+    "createPasswordButton": "Create password & continue",
+    "back": "Back",
+    "forgotPassword": "Forgot password?",
+    "recoveryTitle": "Reset with recovery code",
+    "recoveryCodeHint": "Enter the recovery code you saved when you first set up your password, or upload the file you downloaded.",
+    "uploadRecoveryFile": "Upload recovery code file...",
+    "recoveryFileReadFailed": "Couldn't read a recovery code from that file.",
+    "continueButton": "Continue",
+    "setNewPasswordHint": "Choose a new admin password. A new recovery code will be generated for you to save again.",
+    "recoveryInvalidCode": "That recovery code isn't valid.",
+    "recoveryCodeTitle": "Save your recovery code",
+    "recoveryCodeMessage": "If you ever forget your password, this code is the only way back in. Copy it somewhere safe or download it - it won't be shown again.",
+    "copyCode": "Copy code",
+    "codeCopied": "Copied",
+    "downloadCode": "Download file",
+    "downloadCodeFailed": "Couldn't save the file.",
+    "recoveryCodeContinue": "I've saved it, continue",
+    "errors": {
+      "wrongPassword": "Incorrect password. Please try again.",
+      "tooShort": "Password must be at least 6 characters.",
+      "mismatch": "Passwords don't match.",
+      "generic": "Something went wrong. Please try again.",
+      "lockedOut": "Too many attempts. Try again in {{time}}."
+    }
+  },
+  "exitConfirm": {
+    "title": "Confirm exit",
+    "message": "Enter the admin password to close {{appName}} completely.",
+    "confirmButton": "Exit",
+    "cancelButton": "Cancel"
+  },
+  "dashboard": {
+    "title": "Overview",
+    "subtitle": "Live status of this machine",
+    "sessionsToday": "Sessions Today",
+    "topAppToday": "Top App Today",
+    "blockedEvents": "Blocked Events",
+    "storageUsed": "Log Storage Used",
+    "recentActivity": "Recent Activity",
+    "noActivity": "No activity recorded yet.",
+    "appSessionActivity": "Used {{app}} for {{duration}}",
+    "processBlockedActivity": "Blocked {{name}}",
+    "fileOpenedActivity": "Opened file {{name}}",
+    "usbDevice": {
+      "connected": "USB device connected: {{name}}",
+      "disconnected": "USB device disconnected: {{name}}"
+    }
+  },
+  "deviceInfo": {
+    "title": "Device Information",
+    "loading": "Loading...",
+    "unavailable": "Could not read device information.",
+    "serialNumber": "Serial Number",
+    "model": "Manufacturer / Model",
+    "os": "Operating System",
+    "cpu": "Processor",
+    "ram": "Memory",
+    "slots": "modules",
+    "gpu": "Graphics",
+    "storage": "Storage"
+  },
+  "monitoring": {
+    "networkStatus": "Network status",
+    "lastSuspend": "Last suspended",
+    "never": "Never",
+    "events": {
+      "app-start": "Dashboard started",
+      "app-quit": "Dashboard closed",
+      "suspend": "System went to sleep",
+      "resume": "System woke up",
+      "lock-screen": "Windows screen locked",
+      "unlock-screen": "Windows screen unlocked",
+      "network-online": "Network connection restored",
+      "network-offline": "Network connection lost",
+      "system-startup": "System started up",
+      "system-shutdown": "System shut down"
+    }
+  },
+  "appTracking": {
+    "subtitle": "Applications used, for how long, and machine state (online/asleep)",
+    "todayUsage": "Today's usage by application",
+    "noUsageYet": "No usage recorded yet.",
+    "sessionCount": "{{count}} sessions",
+    "timelineTitle": "Usage & system timeline",
+    "noTimelineEvents": "No events recorded yet."
+  },
+  "logs": {
+    "tabs": {
+      "activity": "Activity Log",
+      "programs": "Installed Programs"
+    },
+    "from": "From",
+    "to": "To",
+    "apply": "Apply",
+    "searchPlaceholder": "Search logs...",
+    "categories": {
+      "system": "System",
+      "app-session": "App Usage",
+      "process-blocked": "Blocked",
+      "file-opened": "Files Opened",
+      "usb-device": "USB Devices"
+    },
+    "resultCount": "{{count}} results",
+    "noResults": "No log entries match these filters.",
+    "prevPage": "Previous",
+    "nextPage": "Next",
+    "exportSuccess": "Exported to {{path}}",
+    "exportFailed": "Export failed.",
+    "includeInstalledPrograms": "Include installed programs"
+  },
+  "installedPrograms": {
+    "searchPlaceholder": "Search installed programs...",
+    "resultCount": "{{count}} programs",
+    "noResults": "No installed programs found.",
+    "exportHint": "Exported together with the Activity Log - see the export options there.",
+    "columns": {
+      "name": "Name",
+      "version": "Version",
+      "publisher": "Publisher",
+      "installDate": "Install date"
+    }
+  },
+  "retention": {
+    "subtitle": "Control how long collected logs are kept on this machine",
+    "keepLogsFor": "Keep logs for",
+    "units": {
+      "days": "days",
+      "months": "months",
+      "years": "years"
+    },
+    "save": "Save",
+    "saved": "Saved",
+    "storageUsed": "Log storage used",
+    "storageSummary": "{{size}} across {{count}} log file(s)",
+    "clearAll": "Clear all logs now",
+    "clearAllConfirm": "This permanently deletes all collected logs on this machine. Are you sure?",
+    "clearAllButton": "Delete all logs"
+  },
+  "usbControl": {
+    "subtitle": "Control USB storage device access on this machine",
+    "status": {
+      "inactive": "Not active",
+      "active": "Active",
+      "failed": "The ITAssetSyncProcessControl background service isn't running"
+    },
+    "policyLabel": "USB policy",
+    "modes": {
+      "allow": "Allow",
+      "read-only": "Read-only",
+      "block": "Block"
+    }
+  },
+  "processControl": {
+    "subtitle": "Block risky installers and script-download commands in near real time",
+    "status": {
+      "inactive": "Not active",
+      "pending": "Starting...",
+      "active": "Active - watching for blocked processes",
+      "failed": "The ITAssetSyncProcessControl background service isn't running - reinstall or restart it to use this feature"
+    },
+    "enableButton": "Enable Process Control",
+    "disableButton": "Disable",
+    "disableConfirm": {
+      "title": "Confirm disabling Process Control",
+      "message": "Enter the admin password to turn off Process Control.",
+      "confirmButton": "Disable",
+      "cancelButton": "Cancel"
+    },
+    "pauseOptions": {
+      "10m": "10 minutes",
+      "30m": "30 minutes",
+      "1h": "1 hour",
+      "4h": "4 hours",
+      "restart": "until restart"
+    },
+    "pauseConfirm": {
+      "title": "Confirm pausing Process Control",
+      "message": "Enter the admin password to pause Process Control for {{duration}} - it'll resume automatically and log you out immediately once the time is up.",
+      "messageRestart": "Enter the admin password to pause Process Control until the next restart - it'll resume automatically as soon as the machine reboots.",
+      "confirmButton": "Pause",
+      "cancelButton": "Cancel"
+    },
+    "rulesTitle": "Block rules",
+    "baselineLabel": "Last scanned {{date}} - see Approved Applications below for what's trusted. A new install still needs Pause Protection, a rescan, or a manual entry.",
+    "blockedExtensionsLabel": "Blocked file types",
+    "trustedFoldersLabel": "Trusted folders",
+    "addFolderPlaceholder": "e.g. C:\\CompanyApps",
+    "allowedAppsLabel": "Allowed applications",
+    "allowedAppsHint": "Manual exceptions only - for an app the installed-applications scan below doesn't pick up (e.g. a portable app with no registry entry). Most software doesn't need an entry here.",
+    "allowedAppsManualLabel": "Not listed above? Add it manually",
+    "allowedAppsBrowseButton": "Browse...",
+    "approvedApps": {
+      "title": "Approved Applications",
+      "hint": "Applications Windows already reports as installed - found via a registry scan, not by when their files were last written. Installers and unregistered programs are never trusted just because they're old.",
+      "rescanButton": "Rescan now",
+      "countLabel": "{{count}} approved",
+      "emptyState": "No approved applications yet - rescan, or enable/resume protection to take a snapshot.",
+      "pendingReview": "No install location found",
+      "inCatalog": "In imported catalog",
+      "exportButton": "Export JSON",
+      "importButton": "Import JSON",
+      "excluded": "Removed",
+      "removeButton": "Remove",
+      "restoreButton": "Approve again"
+    },
+    "components": {
+      "pendingTitle": "Modified files awaiting review",
+      "pendingHint": "These approved apps' files changed and didn't auto-qualify as a safe update (different or missing signature) - review before trusting the replacement.",
+      "signerChanged": "Signer changed from {{from}} to {{to}}",
+      "unsigned": "unsigned",
+      "approveButton": "Approve for use",
+      "approveSelectedButton": "Approve selected ({{count}})",
+      "approveAllButton": "Approve all",
+      "selectAll": "Select all"
+    },
+    "learningMode": {
+      "startButton": "Start Learning Mode",
+      "stopButton": "Stop",
+      "activeLabel": "Learning: {{path}}",
+      "discoveredCount": "{{count}} file(s) discovered so far - use the app normally, then Stop",
+      "reviewTitle": "Review discovered files",
+      "discardButton": "Discard",
+      "approveSelectedButton": "Approve selected ({{count}})"
+    },
+    "pauseReview": {
+      "title": "What changed during the pause",
+      "message": "Protection just resumed - here's what's different in the installed-programs list compared to before the pause. This is informational only; everything below is already allowed to run.",
+      "addedLabel": "Added ({{count}})",
+      "removedLabel": "Removed ({{count}})",
+      "dismissButton": "Got it"
+    },
+    "blockedFilenamesLabel": "Blocked filenames or paths",
+    "addFilenamePlaceholder": "e.g. suspicious-tool.exe",
+    "commandPatternsLabel": "Blocked command-line patterns (cmd/PowerShell)",
+    "addPatternPlaceholder": "e.g. raw.githubusercontent.com",
+    "recentBlockedTitle": "Recently blocked",
+    "noBlockedEvents": "Nothing has been blocked yet.",
+    "recentBlockedApproveSelected": "Approve selected ({{count}})",
+    "recentBlockedApproveAll": "Approve all",
+    "blockedNotification": {
+      "title": "Process blocked",
+      "message": "{{name}} was blocked by a policy rule.",
+      "addButton": "Approve",
+      "denyButton": "Block"
+    },
+    "nag": {
+      "title": "Process Control isn't enabled",
+      "message": "For full protection, turn on Process Control. Enable it from the Settings page.",
+      "dontShowAgain": "Don't show this again today",
+      "ok": "OK"
+    }
+  },
+  "status": {
+    "online": "Online",
+    "offline": "Offline",
+    "blocked": "Blocked",
+    "allowed": "Allowed"
+  },
+  "settings": {
+    "tabs": {
+      "general": "General",
+      "windowsSetting": "Windows Setting"
+    },
+    "changePassword": "Change admin password",
+    "currentPassword": "Current password",
+    "wrongCurrentPassword": "Current password is incorrect.",
+    "recoveryCodeTitle": "Recovery code",
+    "recoveryCodeSubtitle": "Used to reset your password if you ever forget it. Generate a new one if you lost the copy you saved.",
+    "generateRecoveryCode": "Generate new recovery code",
+    "displayNameTitle": "Displayed name",
+    "displayNameSubtitle": "Shown in the title bar, tray icon, and sidebar. Doesn't affect the installed program's file name.",
+    "displayNameSaved": "Saved",
+    "displayNameEmpty": "Enter a name before saving.",
+    "displayNameTooLong": "That name is too long.",
+    "endpointBridgeTitle": "Central server",
+    "endpointBridgeSubtitle": "Used to register this machine's asset info and to report install-blocking activity / answer on-demand activity-log pulls from IT. Leave blank to keep this device fully local.",
+    "endpointBridgeUrlLabel": "Server URL",
+    "endpointBridgeUrlPlaceholder": "https://your-server.example.com",
+    "endpointBridgeTokenLabel": "API token",
+    "endpointBridgeSaved": "Saved"
+  },
+  "assetSync": {
+    "title": "System Info",
+    "subtitle": "Register this machine's hardware and owner with the central IT Asset system.",
+    "loading": "Reading hardware information...",
+    "hardwareTitle": "Hardware information",
+    "fields": {
+      "serialNumber": "Serial number",
+      "pcName": "Computer name",
+      "model": "Brand / Model",
+      "cpu": "CPU",
+      "ram": "RAM",
+      "storage": "Storage",
+      "os": "Operating system",
+      "activation": "Windows activation",
+      "mac": "MAC address",
+      "employee": "Employee",
+      "department": "Department",
+      "branch": "Branch",
+      "email": "Email",
+      "phone": "Phone",
+      "telegramId": "Telegram ID",
+      "antivirus": "Antivirus",
+      "avExpiry": "Antivirus expiry"
+    },
+    "ownerTitle": "Owner",
+    "stockOnly": "Register as stock (no owner yet)",
+    "antivirusTitle": "Antivirus",
+    "noExpiry": "No expiry date",
+    "lockedTitle": "This machine already has an owner",
+    "lockedBody": "Registered to {{name}} ({{department}}). Ask an administrator to transfer or release this machine first.",
+    "submit": "Send to server",
+    "submitting": "Sending...",
+    "submitSuccess": "Sent successfully",
+    "sync": "Sync latest",
+    "syncing": "Syncing...",
+    "syncSuccess": "Synced",
+    "errors": {
+      "noSerial": "Could not read this machine's serial number.",
+      "serverUnreachable": "Could not reach the server. Check the Central server settings.",
+      "notConfigured": "Central server is not configured yet. Set it up in Settings first.",
+      "ownershipConflict": "This machine is already registered to someone else.",
+      "generic": "Something went wrong. Please try again."
+    }
+  },
+  "windowsSetting": {
+    "title": "Windows Setting",
+    "subtitle": "Opens the relevant Windows Settings page for each item - Windows handles its own admin prompts and restarts.",
+    "openButton": "Open",
+    "openFailed": "Could not open this.",
+    "items": {
+      "rename": {
+        "title": "Rename this PC",
+        "description": "Opens Settings > System > About."
+      },
+      "deliveryOptimization": {
+        "title": "Delivery Optimization",
+        "description": "Opens Settings > Windows Update > Delivery Optimization."
+      },
+      "systemLocale": {
+        "title": "System locale",
+        "description": "Opens the Region dialog - go to Administrative > Change system locale."
+      },
+      "displayLanguage": {
+        "title": "Display language",
+        "description": "Opens Settings > Time & language > Language & region."
+      },
+      "inputHotkey": {
+        "title": "Switch input language hotkey",
+        "description": "Opens Settings > Time & language > Typing > Advanced keyboard settings."
+      },
+      "timeZone": {
+        "title": "Time zone",
+        "description": "Opens Settings > Time & language > Date & time."
+      },
+      "localAccountPassword": {
+        "title": "Local account password",
+        "description": "Opens the local accounts tool - pick any account and reset its password."
+      }
+    },
+    "winget": {
+      "title": "Update all programs",
+      "subtitle": "Runs winget upgrade --all in the background and streams the output below.",
+      "unavailable": "winget isn't available on this machine.",
+      "run": "Update all",
+      "running": "Updating...",
+      "done": "Done",
+      "doneWithErrors": "Finished with errors - see the output above."
+    },
+    "smartClean": {
+      "title": "SmartCleanAI",
+      "subtitle": "Downloads and runs Win11Debloat in a new console window.",
+      "run": "Run SmartCleanAI",
+      "confirm": "This downloads and runs third-party code with admin rights. Continue?",
+      "confirmButton": "Run anyway"
+    }
+  }
+}

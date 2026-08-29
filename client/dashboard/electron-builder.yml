@@ -1,0 +1,18 @@
+appId: app.bitsoft.endpointsmartguard
+productName: Endpoint Smart Guard
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**/*
+  - package.json
+  - build/icon.ico
+  - build/tray-locked.png
+  - build/tray-locked@2x.png
+  - build/tray-unlocked.png
+  - build/tray-unlocked@2x.png
+win:
+  target:
+    - target: dir
+  icon: build/icon.ico
+asar: true

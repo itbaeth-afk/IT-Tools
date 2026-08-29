@@ -1,0 +1,205 @@
+import { execFile } from 'child_process'
+import { hostname, userInfo } from 'os'
+import type { AssetSystemInfo } from '@shared/assetSync'
+
+// Merged from ITAssetSync.ps1's Get-SystemInfo -- see CLAUDE.md "Endpoint Smart Guard: single
+// unified program". Richer than systemInfoService.ts's getHardwareInfo() (which stays as-is for
+// the dashboard's own "device info" panel) -- CPU generation, per-disk serial numbers, MAC
+// addresses, and Windows activation status are asset-inventory-specific fields that panel never
+// needed. See @shared/assetSync for why the field names are PascalCase.
+
+// Ported near-verbatim from Get-SystemInfo in ITAssetSync.ps1 -- same WMI classes, same
+// CPU-generation regex heuristics (Intel "Nth Gen" string, i3/5/7/9 model-number fallback, AMD
+// Ryzen 4-digit model), same brand/model fallback chain (Win32_ComputerSystemProduct.Version for
+// Lenovo-style human-readable models, Win32_BaseBoard as a last resort), same combined
+// "type size [SN: serial]" storage string. Kept as one script (not per-field CIM calls from Node)
+// so a single powershell.exe process pays the WMI provider startup cost once, matching
+// systemInfoService.ts's own reasoning for its scripts.
+const ASSET_SYSTEM_INFO_SCRIPT = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$os   = Get-CimInstance Win32_OperatingSystem
+$bios = Get-CimInstance Win32_BIOS
+$cpu  = Get-CimInstance Win32_Processor | Select-Object -First 1
+
+$ramBytes = (Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -Sum).Sum
+$ramGB = if ($ramBytes) { [math]::Round($ramBytes / 1GB, 0) } else { 0 }
+
+$diskDesc = ''
+try {
+  $diskList = @()
+  Get-PhysicalDisk -ErrorAction Stop | Sort-Object DeviceId | ForEach-Object {
+    $sizeGB = [math]::Round($_.Size / 1GB, 0)
+    if ($sizeGB -le 0) { return }
+    $media = if ($_.MediaType -and $_.MediaType -ne 'Unspecified') { $_.MediaType } else { 'Disk' }
+    $bus = if ($_.BusType) { [string]$_.BusType } else { '' }
+    $type = if ($media -eq 'SSD' -and $bus -eq 'NVMe') { 'NVMe SSD' } else { $media }
+    $sn = if ($_.SerialNumber) { ($_.SerialNumber).Trim() } else { '' }
+    $entry = "$type $sizeGB GB"
+    if ($sn) { $entry += " [SN: $sn]" }
+    $diskList += $entry
+  }
+  if ($diskList.Count -gt 0) { $diskDesc = ($diskList -join ' | ') }
+} catch {}
+if (-not $diskDesc) {
+  $logical = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($os.SystemDrive)'"
+  if ($logical) { $diskDesc = "Disk $([math]::Round($logical.Size / 1GB, 0)) GB" }
+}
+
+$brand = ''
+$model = ''
+try {
+  $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+  $csp = Get-CimInstance Win32_ComputerSystemProduct -ErrorAction Stop
+  $brand = if ($cs.Manufacturer) { ($cs.Manufacturer).Trim() } else { '' }
+  $version = if ($csp.Version) { ($csp.Version).Trim() } else { '' }
+  $isPlaceholder = ($version -eq '' -or $version -match '^(SystemProductName|To Be Filled By O\\.E\\.M\\.|Default string|None|N/A)$')
+  $model = if (-not $isPlaceholder) { $version } else { if ($cs.Model) { ($cs.Model).Trim() } else { '' } }
+} catch {}
+
+$cpuName = ($cpu.Name -replace '\\s+', ' ').Trim()
+$cpuGen = ''
+if ($cpuName -match '(\\d+)(st|nd|rd|th)\\s+Gen') {
+  $cpuGen = "GEN $($matches[1])"
+} elseif ($cpuName -match 'i[3579][- ](\\d{4,5})') {
+  $modelNum = $matches[1]
+  $genDigits = if ($modelNum.Length -ge 5) { $modelNum.Substring(0, 2) } else { $modelNum.Substring(0, 1) }
+  if ($genDigits -match '^\\d+$') { $cpuGen = "GEN $genDigits" }
+} elseif ($cpuName -match 'Ryzen\\s+\\d+\\s+(\\d)(\\d{3})') {
+  $cpuGen = "Ryzen $($matches[1])000"
+}
+
+$mainboard = ''
+try {
+  $mb = Get-CimInstance Win32_BaseBoard -ErrorAction Stop
+  $mainboard = ("{0} {1}" -f $mb.Manufacturer, $mb.Product) -replace '\\s+', ' '
+  $mainboard = $mainboard.Trim()
+} catch {}
+
+$gpuStr = ''
+try {
+  $gpuStr = ((Get-CimInstance Win32_VideoController -ErrorAction Stop |
+    Where-Object { $_.Name -and $_.Name -notmatch 'Basic Display' } |
+    Select-Object -ExpandProperty Name -Unique) -join ', ')
+} catch {}
+
+$biosVer = ''
+try {
+  $biosVer = $bios.SMBIOSBIOSVersion
+  if ($bios.ReleaseDate) {
+    $biosDate = $bios.ReleaseDate.ToString('yyyy-MM-dd')
+    $biosVer = "$biosVer ($biosDate)"
+  }
+} catch {}
+
+$windowsActivation = 'Unknown'
+try {
+  $slp = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" -ErrorAction Stop | Select-Object -First 1
+  if ($slp) {
+    $windowsActivation = switch ($slp.LicenseStatus) {
+      0 { 'Unlicensed' }
+      1 { 'Activated' }
+      2 { 'OOB Grace' }
+      3 { 'OOT Grace' }
+      4 { 'Non-Genuine' }
+      5 { 'Notification' }
+      6 { 'Extended Grace' }
+      default { "Status $($slp.LicenseStatus)" }
+    }
+  }
+} catch {}
+
+$slotsUsed = 0; $slotsMax = 0
+try {
+  $slotsUsed = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop).Count
+  $slotsMax = (Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction Stop | Measure-Object -Property MemoryDevices -Sum).Sum
+} catch {}
+$ramSlots = "$slotsUsed / $slotsMax"
+
+$macStr = ''
+try {
+  $macs = Get-NetAdapter -ErrorAction Stop | Where-Object { $_.HardwareInterface -eq $true -and $_.Status -ne 'Not Present' } | Sort-Object InterfaceIndex | Select-Object -ExpandProperty MacAddress
+  if ($macs) { $macStr = ($macs | ForEach-Object { $_ -replace '-', ':' }) -join ', ' }
+} catch {
+  try {
+    $macs = Get-CimInstance Win32_NetworkAdapterConfiguration -ErrorAction Stop | Where-Object { $_.MACAddress -and $_.IPEnabled } | Select-Object -ExpandProperty MACAddress
+    if ($macs) { $macStr = $macs -join ', ' }
+  } catch {}
+}
+
+$serial = if ($bios.SerialNumber) { ($bios.SerialNumber).Trim() } else { '' }
+if (-not $serial -or $serial -match '^(To be filled|Default string|System Serial Number|None)$') {
+  $cs2 = Get-CimInstance Win32_ComputerSystemProduct
+  if ($cs2 -and $cs2.UUID) { $serial = $cs2.UUID }
+}
+
+if (-not $brand -and $mainboard) {
+  $parts = $mainboard -split ' ', 2
+  if ($parts.Length -ge 1) { $brand = $parts[0] }
+  if ($parts.Length -ge 2 -and -not $model) { $model = $parts[1] }
+}
+
+$result = [PSCustomObject]@{
+  PCName            = $env:COMPUTERNAME
+  SerialNumber      = $serial
+  Brand             = $brand
+  Model             = $model
+  Mainboard         = $mainboard
+  BIOSVersion       = $biosVer
+  CPU               = $cpuName
+  CPUGen            = $cpuGen
+  GPU               = $gpuStr
+  RAM               = "$ramGB GB"
+  RAMSlots          = $ramSlots
+  Storage           = $diskDesc
+  OS                = "$($os.Caption) $($os.OSArchitecture)".Trim()
+  OSBuild           = $os.BuildNumber
+  WindowsActivation = $windowsActivation
+  MacAddress        = $macStr
+  CurrentUser       = $env:USERNAME
+}
+ConvertTo-Json -InputObject $result -Compress
+`
+
+export function getAssetSystemInfo(): Promise<AssetSystemInfo | null> {
+  return new Promise((resolve) => {
+    const env = { ...process.env }
+    delete env.ELECTRON_RUN_AS_NODE
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', ASSET_SYSTEM_INFO_SCRIPT],
+      { env, timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
+      (error, stdout) => {
+        if (error) {
+          resolve(null)
+          return
+        }
+        try {
+          resolve(JSON.parse(stdout.trim()) as AssetSystemInfo)
+        } catch {
+          resolve(null)
+        }
+      }
+    )
+  })
+}
+
+// Cheap synchronous fallback (no WMI round-trip) for the rare case getAssetSystemInfo() fails
+// entirely (locked-down machine, WMI service down) -- lets the form still show *something*
+// identifying the machine rather than a blank screen. Not used for SerialNumber, which has no
+// safe non-WMI equivalent and must stay empty (never fabricated) if WMI is unavailable.
+export function getFallbackPcName(): string {
+  try {
+    return hostname()
+  } catch {
+    return ''
+  }
+}
+
+export function getFallbackCurrentUser(): string {
+  try {
+    return userInfo().username
+  } catch {
+    return ''
+  }
+}

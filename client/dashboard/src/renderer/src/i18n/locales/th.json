@@ -1,0 +1,407 @@
+{
+  "app": {
+    "tagline": "ระบบตรวจสอบและควบคุมเครื่องปลายทาง"
+  },
+  "nav": {
+    "dashboard": "แดชบอร์ด",
+    "assetSync": "System Info",
+    "appWebTracking": "การใช้งานแอปพลิเคชันและเว็บไซต์",
+    "processControl": "ควบคุมโปรเซสและโปรแกรม",
+    "usbControl": "ควบคุม USB และอุปกรณ์ฮาร์ดแวร์",
+    "logs": "บันทึกกิจกรรม",
+    "logRetention": "การเก็บรักษาข้อมูลย้อนหลัง",
+    "settings": "ตั้งค่า"
+  },
+  "topbar": {
+    "search": "ค้นหาอุปกรณ์ ผู้ใช้งาน หรือ Log...",
+    "admin": "ผู้ดูแลระบบ",
+    "resumeProtection": "ยืนยันการป้องกันและออกจากระบบทันที (ยกเลิกการหยุดชั่วคราว สแกนโปรแกรมที่ติดตั้งใหม่)",
+    "resumeProtectionDisabledHint": "ปุ่มนี้ใช้ได้เฉพาะตอนที่เปิด Process Control อยู่ หรือหยุดชั่วคราวอยู่",
+    "logout": "ออกจากระบบ"
+  },
+  "lock": {
+    "title": "{{appName}} ถูกล็อกอยู่",
+    "subtitle": "กรุณาใส่รหัสผ่านผู้ดูแลระบบเพื่อดำเนินการต่อ",
+    "setupTitle": "ตั้งค่ารหัสผ่านผู้ดูแลระบบ",
+    "passwordPlaceholder": "รหัสผ่านผู้ดูแลระบบ",
+    "newPassword": "รหัสผ่านผู้ดูแลระบบใหม่",
+    "confirmPassword": "ยืนยันรหัสผ่าน",
+    "unlockButton": "ปลดล็อก",
+    "createPasswordButton": "สร้างรหัสผ่านและดำเนินการต่อ",
+    "back": "ย้อนกลับ",
+    "forgotPassword": "ลืมรหัสผ่าน?",
+    "recoveryTitle": "รีเซ็ตด้วยรหัสกู้คืน",
+    "recoveryCodeHint": "ใส่รหัสกู้คืนที่บันทึกไว้ตอนตั้งรหัสผ่านครั้งแรก หรืออัปโหลดไฟล์ที่ดาวน์โหลดไว้",
+    "uploadRecoveryFile": "อัปโหลดไฟล์รหัสกู้คืน...",
+    "recoveryFileReadFailed": "อ่านรหัสกู้คืนจากไฟล์นี้ไม่ได้",
+    "continueButton": "ดำเนินการต่อ",
+    "setNewPasswordHint": "ตั้งรหัสผ่านผู้ดูแลระบบใหม่ ระบบจะสร้างรหัสกู้คืนใหม่ให้บันทึกอีกครั้ง",
+    "recoveryInvalidCode": "รหัสกู้คืนนี้ไม่ถูกต้อง",
+    "recoveryCodeTitle": "บันทึกรหัสกู้คืนของคุณ",
+    "recoveryCodeMessage": "หากลืมรหัสผ่านในอนาคต รหัสนี้คือทางเดียวที่จะกลับเข้าใช้งานได้ คัดลอกเก็บไว้ในที่ปลอดภัยหรือดาวน์โหลดไฟล์ไว้ - จะไม่แสดงให้เห็นอีกแล้ว",
+    "copyCode": "คัดลอกรหัส",
+    "codeCopied": "คัดลอกแล้ว",
+    "downloadCode": "ดาวน์โหลดไฟล์",
+    "downloadCodeFailed": "บันทึกไฟล์ไม่สำเร็จ",
+    "recoveryCodeContinue": "บันทึกแล้ว ดำเนินการต่อ",
+    "errors": {
+      "wrongPassword": "รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง",
+      "tooShort": "รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร",
+      "mismatch": "รหัสผ่านไม่ตรงกัน",
+      "generic": "เกิดข้อผิดพลาด กรุณาลองใหม่อีกครั้ง",
+      "lockedOut": "ลองผิดหลายครั้งเกินไป กรุณาลองใหม่ใน {{time}}"
+    }
+  },
+  "exitConfirm": {
+    "title": "ยืนยันการปิดโปรแกรม",
+    "message": "ใส่รหัสผ่านผู้ดูแลระบบเพื่อปิด {{appName}} ทั้งหมด",
+    "confirmButton": "ปิดโปรแกรม",
+    "cancelButton": "ยกเลิก"
+  },
+  "dashboard": {
+    "title": "ภาพรวมระบบ",
+    "subtitle": "สถานะล่าสุดของเครื่องนี้",
+    "sessionsToday": "จำนวนเซสชันวันนี้",
+    "topAppToday": "แอปที่ใช้มากที่สุดวันนี้",
+    "blockedEvents": "เหตุการณ์ที่ถูกบล็อก",
+    "storageUsed": "พื้นที่จัดเก็บ Log ที่ใช้ไป",
+    "recentActivity": "กิจกรรมล่าสุด",
+    "noActivity": "ยังไม่มีข้อมูลกิจกรรม",
+    "appSessionActivity": "ใช้งาน {{app}} เป็นเวลา {{duration}}",
+    "processBlockedActivity": "บล็อก {{name}}",
+    "fileOpenedActivity": "เปิดไฟล์ {{name}}",
+    "usbDevice": {
+      "connected": "เสียบอุปกรณ์ USB: {{name}}",
+      "disconnected": "ถอดอุปกรณ์ USB: {{name}}"
+    }
+  },
+  "deviceInfo": {
+    "title": "ข้อมูลเครื่อง",
+    "loading": "กำลังโหลด...",
+    "unavailable": "ไม่สามารถอ่านข้อมูลเครื่องได้",
+    "serialNumber": "หมายเลขซีเรียล",
+    "model": "ผู้ผลิต / รุ่น",
+    "os": "ระบบปฏิบัติการ",
+    "cpu": "หน่วยประมวลผล",
+    "ram": "หน่วยความจำ",
+    "slots": "แถว",
+    "gpu": "การ์ดจอ",
+    "storage": "หน่วยเก็บข้อมูล"
+  },
+  "monitoring": {
+    "networkStatus": "สถานะเน็ตเวิร์ก",
+    "lastSuspend": "หลับล่าสุดเมื่อ",
+    "never": "ยังไม่เคย",
+    "events": {
+      "app-start": "เปิดแดชบอร์ด",
+      "app-quit": "ปิดแดชบอร์ด",
+      "suspend": "เครื่องเข้าสู่โหมดพัก (Sleep)",
+      "resume": "เครื่องตื่นจากโหมดพัก",
+      "lock-screen": "ล็อกหน้าจอ Windows",
+      "unlock-screen": "ปลดล็อกหน้าจอ Windows",
+      "network-online": "การเชื่อมต่อเน็ตเวิร์กกลับมาใช้งานได้",
+      "network-offline": "การเชื่อมต่อเน็ตเวิร์กขาดหาย",
+      "system-startup": "เปิดเครื่อง",
+      "system-shutdown": "ปิดเครื่อง"
+    }
+  },
+  "appTracking": {
+    "subtitle": "แอปพลิเคชันที่ถูกใช้งาน ระยะเวลา และสถานะเครื่อง (ออนไลน์/พัก)",
+    "todayUsage": "การใช้งานวันนี้แยกตามแอปพลิเคชัน",
+    "noUsageYet": "ยังไม่มีข้อมูลการใช้งาน",
+    "sessionCount": "{{count}} เซสชัน",
+    "timelineTitle": "ไทม์ไลน์การใช้งานและสถานะเครื่อง",
+    "noTimelineEvents": "ยังไม่มีเหตุการณ์ที่บันทึกไว้"
+  },
+  "logs": {
+    "tabs": {
+      "activity": "บันทึกกิจกรรม",
+      "programs": "โปรแกรมที่ติดตั้ง"
+    },
+    "from": "จากวันที่",
+    "to": "ถึงวันที่",
+    "apply": "ค้นหา",
+    "searchPlaceholder": "ค้นหาบันทึกกิจกรรม...",
+    "categories": {
+      "system": "ระบบ",
+      "app-session": "การใช้แอป",
+      "process-blocked": "ถูกบล็อก",
+      "file-opened": "ไฟล์ที่เปิด",
+      "usb-device": "อุปกรณ์ USB"
+    },
+    "resultCount": "พบ {{count}} รายการ",
+    "noResults": "ไม่พบบันทึกกิจกรรมตามเงื่อนไขนี้",
+    "prevPage": "ก่อนหน้า",
+    "nextPage": "ถัดไป",
+    "exportSuccess": "Export ไปที่ {{path}} แล้ว",
+    "exportFailed": "Export ไม่สำเร็จ",
+    "includeInstalledPrograms": "รวมรายชื่อโปรแกรมที่ติดตั้งด้วย"
+  },
+  "installedPrograms": {
+    "searchPlaceholder": "ค้นหาโปรแกรมที่ติดตั้ง...",
+    "resultCount": "{{count}} โปรแกรม",
+    "noResults": "ไม่พบโปรแกรมที่ติดตั้งไว้",
+    "exportHint": "ดึงข้อมูลออกพร้อมกับบันทึกกิจกรรม ดูตัวเลือก export ได้ที่แท็บนั้น",
+    "columns": {
+      "name": "ชื่อโปรแกรม",
+      "version": "เวอร์ชัน",
+      "publisher": "ผู้พัฒนา",
+      "installDate": "วันที่ติดตั้ง"
+    }
+  },
+  "retention": {
+    "subtitle": "กำหนดระยะเวลาการเก็บ Log ที่รวบรวมไว้บนเครื่องนี้",
+    "keepLogsFor": "เก็บ Log ไว้เป็นเวลา",
+    "units": {
+      "days": "วัน",
+      "months": "เดือน",
+      "years": "ปี"
+    },
+    "save": "บันทึก",
+    "saved": "บันทึกแล้ว",
+    "storageUsed": "พื้นที่จัดเก็บ Log ที่ใช้ไป",
+    "storageSummary": "{{size}} จากทั้งหมด {{count}} ไฟล์",
+    "clearAll": "ลบ Log ทั้งหมดตอนนี้",
+    "clearAllConfirm": "การดำเนินการนี้จะลบ Log ทั้งหมดบนเครื่องนี้อย่างถาวร คุณแน่ใจหรือไม่?",
+    "clearAllButton": "ลบ Log ทั้งหมด"
+  },
+  "usbControl": {
+    "subtitle": "ควบคุมการเข้าถึงอุปกรณ์ USB Storage บนเครื่องนี้",
+    "status": {
+      "inactive": "ยังไม่ทำงาน",
+      "active": "กำลังทำงาน",
+      "failed": "Background Service (ITAssetSyncProcessControl) ไม่ได้ทำงานอยู่"
+    },
+    "policyLabel": "นโยบาย USB",
+    "modes": {
+      "allow": "อนุญาต",
+      "read-only": "อ่านได้อย่างเดียว",
+      "block": "บล็อกทั้งหมด"
+    }
+  },
+  "processControl": {
+    "subtitle": "บล็อกตัวติดตั้งที่มีความเสี่ยงและคำสั่งดาวน์โหลดสคริปต์แบบเกือบเรียลไทม์",
+    "status": {
+      "inactive": "ยังไม่ทำงาน",
+      "pending": "กำลังเริ่มทำงาน...",
+      "active": "กำลังทำงาน - เฝ้าระวังโปรเซสที่ถูกบล็อก",
+      "failed": "Background Service (ITAssetSyncProcessControl) ไม่ได้ทำงานอยู่ - ลองติดตั้งใหม่หรือรีสตาร์ท Service"
+    },
+    "enableButton": "เปิดใช้งาน Process Control",
+    "disableButton": "ปิดใช้งาน",
+    "disableConfirm": {
+      "title": "ยืนยันการปิด Process Control",
+      "message": "ใส่รหัสผ่านผู้ดูแลระบบเพื่อปิดใช้งานการควบคุมโปรเซสและโปรแกรม",
+      "confirmButton": "ปิดใช้งาน",
+      "cancelButton": "ยกเลิก"
+    },
+    "pauseOptions": {
+      "10m": "10 นาที",
+      "30m": "30 นาที",
+      "1h": "1 ชั่วโมง",
+      "4h": "4 ชั่วโมง",
+      "restart": "จนกว่าจะรีสตาร์ทเครื่อง"
+    },
+    "pauseConfirm": {
+      "title": "ยืนยันการหยุด Process Control ชั่วคราว",
+      "message": "ใส่รหัสผ่านผู้ดูแลระบบเพื่อหยุด Process Control ชั่วคราวเป็นเวลา {{duration}} — จะเปิดกลับมาทำงานเองและออกจากระบบทันทีเมื่อครบเวลา",
+      "messageRestart": "ใส่รหัสผ่านผู้ดูแลระบบเพื่อหยุด Process Control ชั่วคราวจนกว่าจะรีสตาร์ทเครื่อง — จะเปิดกลับมาทำงานเองทันทีที่เครื่องรีสตาร์ท",
+      "confirmButton": "หยุดชั่วคราว",
+      "cancelButton": "ยกเลิก"
+    },
+    "rulesTitle": "กฎการบล็อก",
+    "baselineLabel": "สแกนล่าสุดเมื่อ {{date}} - ดูรายการ \"โปรแกรมที่ได้รับอนุมัติ\" ด้านล่างว่าอะไรถูกเชื่อถือ โปรแกรมที่ติดตั้งใหม่ยังต้องใช้ Pause Protection, สแกนใหม่, หรือเพิ่มเองในรายการ",
+    "blockedExtensionsLabel": "ประเภทไฟล์ที่บล็อก",
+    "trustedFoldersLabel": "โฟลเดอร์ที่เชื่อถือได้",
+    "addFolderPlaceholder": "เช่น C:\\CompanyApps",
+    "allowedAppsLabel": "แอปที่อนุญาตแบบเจาะจง",
+    "allowedAppsHint": "สำหรับกรณีเฉพาะที่การสแกนโปรแกรมที่ติดตั้งด้านล่างตรวจไม่พบ (เช่น โปรแกรม Portable ที่ไม่มีข้อมูลใน Registry) - โปรแกรมทั่วไปไม่จำเป็นต้องเพิ่มที่นี่",
+    "allowedAppsManualLabel": "ไม่เจอในรายการด้านบน? เพิ่มเอง",
+    "allowedAppsBrowseButton": "เลือกไฟล์...",
+    "approvedApps": {
+      "title": "โปรแกรมที่ได้รับอนุมัติ",
+      "hint": "โปรแกรมที่ Windows รายงานว่าติดตั้งอยู่แล้ว ตรวจจากการสแกน Registry ไม่ใช่จากวันที่ไฟล์ถูกเขียนล่าสุด ตัวติดตั้งและโปรแกรมที่ไม่ได้ลงทะเบียนจะไม่ถูกเชื่อถือเพียงเพราะมีอยู่ในเครื่องมานานแล้ว",
+      "rescanButton": "สแกนใหม่ตอนนี้",
+      "countLabel": "อนุมัติแล้ว {{count}} รายการ",
+      "emptyState": "ยังไม่มีโปรแกรมที่ได้รับอนุมัติ - กดสแกนใหม่ หรือเปิด/เปิดกลับมาใช้งานการป้องกันเพื่อสร้าง Snapshot",
+      "pendingReview": "ไม่พบตำแหน่งที่ติดตั้ง",
+      "inCatalog": "อยู่ใน catalog ที่นำเข้า",
+      "exportButton": "ส่งออก JSON",
+      "importButton": "นำเข้า JSON",
+      "excluded": "ลบออกแล้ว",
+      "removeButton": "ลบออก",
+      "restoreButton": "อนุมัติอีกครั้ง"
+    },
+    "components": {
+      "pendingTitle": "ไฟล์ที่เปลี่ยนแปลงรอตรวจสอบ",
+      "pendingHint": "ไฟล์ของโปรแกรมที่อนุมัติแล้วมีการเปลี่ยนแปลง และไม่ผ่านเกณฑ์อัปเดตแบบปลอดภัยอัตโนมัติ (ลายเซ็นดิจิทัลเปลี่ยนไปหรือไม่มี) - ตรวจสอบก่อนเชื่อถือไฟล์ใหม่",
+      "signerChanged": "ผู้ลงลายเซ็นเปลี่ยนจาก {{from}} เป็น {{to}}",
+      "unsigned": "ไม่มีลายเซ็น",
+      "approveButton": "อนุมัติใช้งาน",
+      "approveSelectedButton": "อนุมัติที่เลือก ({{count}})",
+      "approveAllButton": "อนุมัติทั้งหมด",
+      "selectAll": "เลือกทั้งหมด"
+    },
+    "learningMode": {
+      "startButton": "เริ่ม Learning Mode",
+      "stopButton": "หยุด",
+      "activeLabel": "กำลังเรียนรู้: {{path}}",
+      "discoveredCount": "พบไฟล์แล้ว {{count}} รายการ - ใช้งานโปรแกรมตามปกติ แล้วกดหยุด",
+      "reviewTitle": "ตรวจสอบไฟล์ที่พบ",
+      "discardButton": "ยกเลิก",
+      "approveSelectedButton": "อนุมัติที่เลือก ({{count}})"
+    },
+    "pauseReview": {
+      "title": "มีอะไรเปลี่ยนแปลงระหว่างที่หยุดชั่วคราว",
+      "message": "การป้องกันกลับมาทำงานแล้ว - นี่คือสิ่งที่เปลี่ยนไปในรายการโปรแกรมที่ติดตั้ง เทียบกับก่อนหยุดชั่วคราว เป็นการแจ้งให้ทราบเท่านั้น ทุกอย่างด้านล่างนี้ทำงานได้อยู่แล้ว",
+      "addedLabel": "เพิ่มมาใหม่ ({{count}})",
+      "removedLabel": "หายไป ({{count}})",
+      "dismissButton": "รับทราบ"
+    },
+    "blockedFilenamesLabel": "ชื่อไฟล์หรือ Path ที่บล็อก",
+    "addFilenamePlaceholder": "เช่น suspicious-tool.exe",
+    "commandPatternsLabel": "รูปแบบคำสั่ง cmd/PowerShell ที่บล็อก",
+    "addPatternPlaceholder": "เช่น raw.githubusercontent.com",
+    "recentBlockedTitle": "รายการที่ถูกบล็อกล่าสุด",
+    "noBlockedEvents": "ยังไม่มีรายการที่ถูกบล็อก",
+    "recentBlockedApproveSelected": "อนุมัติที่เลือก ({{count}})",
+    "recentBlockedApproveAll": "อนุมัติทั้งหมด",
+    "blockedNotification": {
+      "title": "โปรเซสถูกบล็อก",
+      "message": "{{name}} ถูกบล็อกตามกฎที่ตั้งไว้",
+      "addButton": "อนุมัติ",
+      "denyButton": "บล็อก"
+    },
+    "nag": {
+      "title": "ยังไม่ได้เปิดใช้งานควบคุมโปรเซสและโปรแกรม",
+      "message": "แนะนำให้เปิดใช้งานฟีเจอร์ควบคุมโปรเซสและโปรแกรมเพื่อการป้องกันที่สมบูรณ์ เปิดใช้งานได้ที่หน้าตั้งค่า",
+      "dontShowAgain": "วันนี้ไม่ต้องแสดงแจ้งเตือนอีก",
+      "ok": "ตกลง"
+    }
+  },
+  "status": {
+    "online": "ออนไลน์",
+    "offline": "ออฟไลน์",
+    "blocked": "ถูกบล็อก",
+    "allowed": "อนุญาต"
+  },
+  "settings": {
+    "tabs": {
+      "general": "ทั่วไป",
+      "windowsSetting": "Windows Setting"
+    },
+    "changePassword": "เปลี่ยนรหัสผ่านผู้ดูแลระบบ",
+    "currentPassword": "รหัสผ่านปัจจุบัน",
+    "wrongCurrentPassword": "รหัสผ่านปัจจุบันไม่ถูกต้อง",
+    "recoveryCodeTitle": "รหัสกู้คืน",
+    "recoveryCodeSubtitle": "ใช้สำหรับรีเซ็ตรหัสผ่านหากลืมในอนาคต สร้างรหัสใหม่ได้หากทำสำเนาที่บันทึกไว้หาย",
+    "generateRecoveryCode": "สร้างรหัสกู้คืนใหม่",
+    "displayNameTitle": "ชื่อที่แสดง",
+    "displayNameSubtitle": "แสดงที่แถบชื่อหน้าต่าง ไอคอนถาดระบบ และแถบด้านข้าง ไม่มีผลต่อชื่อไฟล์ของโปรแกรมที่ติดตั้ง",
+    "displayNameSaved": "บันทึกแล้ว",
+    "displayNameEmpty": "กรุณากรอกชื่อก่อนบันทึก",
+    "displayNameTooLong": "ชื่อนี้ยาวเกินไป",
+    "endpointBridgeTitle": "เซิร์ฟเวอร์กลาง",
+    "endpointBridgeSubtitle": "ใช้สำหรับลงทะเบียนข้อมูลเครื่องนี้ (ลงทะเบียนเครื่อง) รวมถึงรายงานการบล็อกการติดตั้งโปรแกรม และตอบรับคำขอดึงข้อมูล Log จากฝ่าย IT เว้นว่างไว้เพื่อให้เครื่องนี้ทำงานแบบ local เท่านั้น",
+    "endpointBridgeUrlLabel": "URL เซิร์ฟเวอร์",
+    "endpointBridgeUrlPlaceholder": "https://your-server.example.com",
+    "endpointBridgeTokenLabel": "API token",
+    "endpointBridgeSaved": "บันทึกแล้ว"
+  },
+  "assetSync": {
+    "title": "System Info",
+    "subtitle": "ส่งข้อมูลฮาร์ดแวร์และผู้ใช้งานเครื่องนี้ไปยังระบบ IT Asset ส่วนกลาง",
+    "loading": "กำลังอ่านข้อมูลฮาร์ดแวร์...",
+    "hardwareTitle": "ข้อมูลฮาร์ดแวร์",
+    "fields": {
+      "serialNumber": "หมายเลขเครื่อง (Serial)",
+      "pcName": "ชื่อเครื่อง",
+      "model": "ยี่ห้อ / รุ่น",
+      "cpu": "CPU",
+      "ram": "RAM",
+      "storage": "พื้นที่จัดเก็บข้อมูล",
+      "os": "ระบบปฏิบัติการ",
+      "activation": "สถานะ Activate Windows",
+      "mac": "MAC Address",
+      "employee": "พนักงาน",
+      "department": "แผนก",
+      "branch": "สาขา",
+      "email": "อีเมล",
+      "phone": "เบอร์โทร",
+      "telegramId": "Telegram ID",
+      "antivirus": "โปรแกรมแอนตี้ไวรัส",
+      "avExpiry": "วันหมดอายุแอนตี้ไวรัส"
+    },
+    "ownerTitle": "ผู้ใช้งาน",
+    "stockOnly": "เก็บเข้าสต็อก (ยังไม่มีผู้ใช้งาน)",
+    "antivirusTitle": "แอนตี้ไวรัส",
+    "noExpiry": "ไม่มีวันหมดอายุ",
+    "lockedTitle": "เครื่องนี้มีผู้ใช้งานอยู่แล้ว",
+    "lockedBody": "ลงทะเบียนไว้กับ {{name}} ({{department}}) กรุณาแจ้งแอดมินให้ย้ายหรือปลดเครื่องนี้ก่อน",
+    "submit": "ส่งข้อมูลไปเซิร์ฟเวอร์",
+    "submitting": "กำลังส่ง...",
+    "submitSuccess": "ส่งข้อมูลสำเร็จ",
+    "sync": "ซิงค์ล่าสุด",
+    "syncing": "กำลังซิงค์...",
+    "syncSuccess": "ซิงค์ข้อมูลล่าสุดแล้ว",
+    "errors": {
+      "noSerial": "ไม่สามารถอ่านหมายเลขเครื่อง (Serial) ของเครื่องนี้ได้",
+      "serverUnreachable": "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาตรวจสอบการตั้งค่า Central server",
+      "notConfigured": "ยังไม่ได้ตั้งค่าเซิร์ฟเวอร์กลาง กรุณาตั้งค่าที่หน้า Settings ก่อน",
+      "ownershipConflict": "เครื่องนี้มีเจ้าของอยู่แล้วในระบบ",
+      "generic": "เกิดข้อผิดพลาด กรุณาลองใหม่อีกครั้ง"
+    }
+  },
+  "windowsSetting": {
+    "title": "Windows Setting",
+    "subtitle": "เปิดหน้าตั้งค่าของ Windows ให้ตรงกับแต่ละรายการ - Windows จะจัดการเรื่องสิทธิ์แอดมินและการรีสตาร์ทเอง",
+    "openButton": "เปิด",
+    "openFailed": "ไม่สามารถเปิดได้",
+    "items": {
+      "rename": {
+        "title": "เปลี่ยนชื่อเครื่อง",
+        "description": "เปิดหน้า Settings > System > About"
+      },
+      "deliveryOptimization": {
+        "title": "Delivery Optimization",
+        "description": "เปิดหน้า Settings > Windows Update > Delivery Optimization"
+      },
+      "systemLocale": {
+        "title": "System locale",
+        "description": "เปิดหน้าต่าง Region - ไปที่แท็บ Administrative > Change system locale"
+      },
+      "displayLanguage": {
+        "title": "ภาษาที่แสดงผล",
+        "description": "เปิดหน้า Settings > Time & language > Language & region"
+      },
+      "inputHotkey": {
+        "title": "คีย์ลัดสลับภาษา",
+        "description": "เปิดหน้า Settings > Time & language > Typing > Advanced keyboard settings"
+      },
+      "timeZone": {
+        "title": "เขตเวลา",
+        "description": "เปิดหน้า Settings > Time & language > Date & time"
+      },
+      "localAccountPassword": {
+        "title": "รหัสผ่านบัญชี Windows",
+        "description": "เปิดเครื่องมือจัดการบัญชีในเครื่อง - เลือกบัญชีใดก็ได้เพื่อรีเซ็ตรหัสผ่าน"
+      }
+    },
+    "winget": {
+      "title": "อัปเดตโปรแกรมทั้งหมด",
+      "subtitle": "รันคำสั่ง winget upgrade --all ในเบื้องหลัง และแสดงผลลัพธ์ด้านล่างนี้",
+      "unavailable": "เครื่องนี้ไม่มี winget",
+      "run": "อัปเดตทั้งหมด",
+      "running": "กำลังอัปเดต...",
+      "done": "เสร็จสิ้น",
+      "doneWithErrors": "เสร็จสิ้นพร้อมข้อผิดพลาด - ดูรายละเอียดด้านบน"
+    },
+    "smartClean": {
+      "title": "SmartCleanAI",
+      "subtitle": "ดาวน์โหลดและรัน Win11Debloat ในหน้าต่าง console ใหม่",
+      "run": "รัน SmartCleanAI",
+      "confirm": "การทำงานนี้จะดาวน์โหลดและรันโค้ดจากบุคคลภายนอกด้วยสิทธิ์แอดมิน ต้องการดำเนินการต่อหรือไม่?",
+      "confirmButton": "ยืนยันรัน"
+    }
+  }
+}

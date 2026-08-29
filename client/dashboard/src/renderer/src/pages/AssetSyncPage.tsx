@@ -1,0 +1,503 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useTranslation } from 'react-i18next'
+import {
+  Laptop,
+  Fingerprint,
+  Cpu,
+  MemoryStick,
+  HardDrive,
+  MonitorSmartphone,
+  Wifi,
+  ShieldCheck,
+  Send,
+  Lock,
+  CheckCircle2,
+  AlertTriangle,
+  RefreshCw
+} from 'lucide-react'
+import type { AssetSystemInfo, AssetSyncOptions, ExistingAssetRecord } from '@shared/assetSync'
+
+// Ported from ITAssetSync.ps1's Show-MainWindow -- see CLAUDE.md "Endpoint Smart Guard: single
+// unified program". Deliberately no per-user backend login here: this app's entry gate is its
+// own local admin password (LockScreen), and this page's own submission is secured by the
+// server-authenticity RSA check (see main/assetSync/serverAuth.ts) plus the shared static API
+// token configured in Settings, not a human credential -- see assetSyncClient.ts's doc comment.
+
+interface InfoRowProps {
+  icon: typeof Cpu
+  label: string
+  value: string
+}
+
+function InfoRow({ icon: Icon, label, value }: InfoRowProps): JSX.Element {
+  return (
+    <div className="flex items-start gap-3 rounded-xl border border-white/40 bg-white/30 px-3 py-2.5">
+      <Icon size={16} className="mt-0.5 shrink-0 text-ink-700" />
+      <div className="min-w-0">
+        <p className="text-xs text-ink-500">{label}</p>
+        <p className="truncate text-sm font-medium text-ink-900">{value || '-'}</p>
+      </div>
+    </div>
+  )
+}
+
+interface FormState {
+  employeeName: string
+  department: string
+  branch: string
+  email: string
+  phone: string
+  telegramChatId: string
+  antivirus: string
+  avExpireDate: string
+  noExpiry: boolean
+  stockOnly: boolean
+}
+
+const EMPTY_FORM: FormState = {
+  employeeName: '',
+  department: '',
+  branch: '',
+  email: '',
+  phone: '',
+  telegramChatId: '',
+  antivirus: '',
+  avExpireDate: '',
+  noExpiry: false,
+  stockOnly: false
+}
+
+type SubmitState =
+  | { phase: 'idle' }
+  | { phase: 'submitting' }
+  | { phase: 'success' }
+  | { phase: 'error'; message: string }
+
+type SyncState = { phase: 'idle' } | { phase: 'syncing' } | { phase: 'error'; message: string }
+
+export default function AssetSyncPage(): JSX.Element {
+  const { t } = useTranslation()
+  const [systemInfo, setSystemInfo] = useState<AssetSystemInfo | null>(null)
+  const [options, setOptions] = useState<AssetSyncOptions | null>(null)
+  const [existingAsset, setExistingAsset] = useState<ExistingAssetRecord | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [form, setForm] = useState<FormState>(EMPTY_FORM)
+  const [submitState, setSubmitState] = useState<SubmitState>({ phase: 'idle' })
+  const [syncState, setSyncState] = useState<SyncState>({ phase: 'idle' })
+  const [syncedFlag, setSyncedFlag] = useState(false)
+
+  // Shared by the initial load and the manual "Sync latest" button -- always applies whatever
+  // the server's own getAsset() reply says, discarding anything stale (or, for the sync button,
+  // anything locally unsaved-but-typed) rather than merging it in. This is what makes the sync
+  // button correctly reflect BOTH directions a web-side admin change can take this machine: an
+  // owner getting released back to available (existingAsset.User goes from set to empty, which
+  // un-locks the page via hasOwner/isLocked below), and antivirus name/expiry being edited on an
+  // asset that still has an owner (picked up by the locked view's own read of existingAsset).
+  const applyAssetResult = (asset: ExistingAssetRecord | null): void => {
+    setExistingAsset(asset)
+    setForm(
+      asset
+        ? {
+            ...EMPTY_FORM,
+            employeeName: asset.User,
+            department: asset.Department,
+            branch: asset.Branch,
+            email: asset.Email,
+            phone: asset.Phone,
+            telegramChatId: asset.TelegramChatId,
+            antivirus: asset.Antivirus,
+            avExpireDate: asset.AVExpireDate,
+            noExpiry: !asset.AVExpireDate && !!asset.Antivirus
+          }
+        : EMPTY_FORM
+    )
+  }
+
+  useEffect(() => {
+    let cancelled = false
+    async function load(): Promise<void> {
+      setLoading(true)
+      setLoadError(null)
+      const [info, optionsResult] = await Promise.all([
+        window.api.assetSync.getSystemInfo(),
+        window.api.assetSync.getOptions()
+      ])
+      if (cancelled) return
+      if (!info || !info.SerialNumber) {
+        setLoadError(t('assetSync.errors.noSerial'))
+        setLoading(false)
+        return
+      }
+      setSystemInfo(info)
+      if (optionsResult.ok) {
+        setOptions(optionsResult)
+      } else {
+        setLoadError(t('assetSync.errors.serverUnreachable'))
+        setLoading(false)
+        return
+      }
+      const assetResult = await window.api.assetSync.getAsset(info.SerialNumber)
+      if (cancelled) return
+      if (assetResult.ok) {
+        applyAssetResult(assetResult.asset)
+      }
+      setLoading(false)
+    }
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [t])
+
+  const hasOwner = !!existingAsset?.User
+  const isLocked = hasOwner
+
+  // Manual, on-demand only -- no polling/interval. See CLAUDE.md-adjacent bug report: an admin
+  // renewing antivirus info or releasing ownership from the web dashboard doesn't reach a
+  // technician's already-open System Info page until they explicitly ask for the latest state.
+  const handleSync = async (): Promise<void> => {
+    if (!systemInfo) return
+    setSyncState({ phase: 'syncing' })
+    const result = await window.api.assetSync.getAsset(systemInfo.SerialNumber)
+    if (result.ok) {
+      applyAssetResult(result.asset)
+      setSyncState({ phase: 'idle' })
+      setSyncedFlag(true)
+      setTimeout(() => setSyncedFlag(false), 2500)
+    } else if (result.error === 'server_not_authentic') {
+      setSyncState({ phase: 'error', message: t('assetSync.errors.serverUnreachable') })
+    } else if (result.error === 'not_configured') {
+      setSyncState({ phase: 'error', message: t('assetSync.errors.notConfigured') })
+    } else {
+      setSyncState({ phase: 'error', message: result.message ?? t('assetSync.errors.generic') })
+    }
+  }
+
+  // Employee auto-fill: overwrites Department/Branch/Email/Phone/TelegramChatId with whatever
+  // the matched employee has on file -- including CLEARING a field the employee doesn't have,
+  // never leaving a previous selection's stale value in place. This is a deliberate anti-bug
+  // fix ported from ITAssetSync.ps1 (see CLAUDE.md "PowerShell quirks" -> the
+  // Sync-SelectedEmployee bug write-up): a bare "if employee has a value, fill it" with no
+  // clearing branch let a stale Telegram ID leak onto the wrong Employee row server-side.
+  const handleEmployeeBlur = (): void => {
+    const match = options?.employees.find(
+      (e) => e.name.trim().toLowerCase() === form.employeeName.trim().toLowerCase()
+    )
+    if (!match) return
+    setForm((prev) => ({
+      ...prev,
+      department: match.department,
+      branch: match.branch,
+      email: match.email,
+      phone: match.phone,
+      telegramChatId: match.telegram_chat_id
+    }))
+  }
+
+  const canSubmit = useMemo(() => {
+    if (isLocked) return false
+    if (form.stockOnly) return true
+    return form.employeeName.trim().length > 0
+  }, [isLocked, form.stockOnly, form.employeeName])
+
+  const handleSubmit = async (e: FormEvent): Promise<void> => {
+    e.preventDefault()
+    if (!systemInfo || !canSubmit) return
+    setSubmitState({ phase: 'submitting' })
+    const result = await window.api.assetSync.submit({
+      PCName: systemInfo.PCName,
+      SerialNumber: systemInfo.SerialNumber,
+      Brand: systemInfo.Brand,
+      Model: systemInfo.Model,
+      Mainboard: systemInfo.Mainboard,
+      BIOSVersion: systemInfo.BIOSVersion,
+      CPU: systemInfo.CPU,
+      CPUGen: systemInfo.CPUGen,
+      GPU: systemInfo.GPU,
+      RAM: systemInfo.RAM,
+      RAMSlots: systemInfo.RAMSlots,
+      Storage: systemInfo.Storage,
+      OS: systemInfo.OS,
+      OSBuild: systemInfo.OSBuild,
+      WindowsActivation: systemInfo.WindowsActivation,
+      MacAddress: systemInfo.MacAddress,
+      User: form.stockOnly ? '' : form.employeeName.trim(),
+      Department: form.stockOnly ? '' : form.department,
+      Branch: form.stockOnly ? '' : form.branch,
+      Email: form.stockOnly ? '' : form.email,
+      Phone: form.stockOnly ? '' : form.phone,
+      TelegramChatId: form.stockOnly ? '' : form.telegramChatId,
+      Antivirus: form.antivirus,
+      AVExpireDate: form.noExpiry ? '' : form.avExpireDate,
+      StockOnly: form.stockOnly
+    })
+    if (result.ok) {
+      setSubmitState({ phase: 'success' })
+      const refreshed = await window.api.assetSync.getAsset(systemInfo.SerialNumber)
+      if (refreshed.ok) applyAssetResult(refreshed.asset)
+    } else if (result.error === 'ownership_conflict') {
+      setSubmitState({ phase: 'error', message: result.message ?? t('assetSync.errors.ownershipConflict') })
+    } else if (result.error === 'not_configured') {
+      setSubmitState({ phase: 'error', message: t('assetSync.errors.notConfigured') })
+    } else if (result.error === 'server_not_authentic') {
+      setSubmitState({ phase: 'error', message: t('assetSync.errors.serverUnreachable') })
+    } else {
+      setSubmitState({ phase: 'error', message: result.message ?? t('assetSync.errors.generic') })
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="glass-panel flex h-40 items-center justify-center p-5 text-sm text-ink-500">
+        {t('assetSync.loading')}
+      </div>
+    )
+  }
+
+  if (loadError || !systemInfo) {
+    return (
+      <div className="glass-panel flex h-40 flex-col items-center justify-center gap-2 p-5 text-sm text-ink-500">
+        <AlertTriangle size={20} className="text-amber-600" />
+        {loadError}
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-xl font-semibold text-ink-900">
+            <Laptop size={20} />
+            {t('assetSync.title')}
+          </h1>
+          <p className="text-sm text-ink-500">{t('assetSync.subtitle')}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleSync()}
+            disabled={syncState.phase === 'syncing'}
+            className="flex items-center gap-2 rounded-2xl border border-white/50 bg-white/60 px-3.5 py-2 text-sm font-medium text-ink-900 transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            <RefreshCw size={15} className={syncState.phase === 'syncing' ? 'animate-spin' : ''} />
+            {syncState.phase === 'syncing' ? t('assetSync.syncing') : t('assetSync.sync')}
+          </button>
+          {syncedFlag && (
+            <span className="flex items-center gap-1 text-sm font-medium text-emerald-600">
+              <CheckCircle2 size={16} />
+              {t('assetSync.syncSuccess')}
+            </span>
+          )}
+          {syncState.phase === 'error' && (
+            <span className="text-sm font-medium text-red-600">{syncState.message}</span>
+          )}
+        </div>
+      </div>
+
+      <div className="glass-panel p-5">
+        <h2 className="mb-3 text-sm font-semibold text-ink-900">{t('assetSync.hardwareTitle')}</h2>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+          <InfoRow icon={Fingerprint} label={t('assetSync.fields.serialNumber')} value={systemInfo.SerialNumber} />
+          <InfoRow
+            icon={MonitorSmartphone}
+            label={t('assetSync.fields.model')}
+            value={`${systemInfo.Brand} ${systemInfo.Model}`.trim()}
+          />
+          <InfoRow icon={Laptop} label={t('assetSync.fields.pcName')} value={systemInfo.PCName} />
+          <InfoRow
+            icon={Cpu}
+            label={t('assetSync.fields.cpu')}
+            value={[systemInfo.CPU, systemInfo.CPUGen].filter(Boolean).join(' - ')}
+          />
+          <InfoRow icon={MemoryStick} label={t('assetSync.fields.ram')} value={`${systemInfo.RAM} (${systemInfo.RAMSlots})`} />
+          <InfoRow icon={HardDrive} label={t('assetSync.fields.storage')} value={systemInfo.Storage} />
+          <InfoRow icon={MonitorSmartphone} label={t('assetSync.fields.os')} value={`${systemInfo.OS} (Build ${systemInfo.OSBuild})`} />
+          <InfoRow icon={ShieldCheck} label={t('assetSync.fields.activation')} value={systemInfo.WindowsActivation} />
+          <InfoRow icon={Wifi} label={t('assetSync.fields.mac')} value={systemInfo.MacAddress} />
+        </div>
+      </div>
+
+      {isLocked ? (
+        <div className="glass-panel flex flex-col gap-4 p-5">
+          <div className="flex items-start gap-3">
+            <Lock size={20} className="mt-0.5 shrink-0 text-amber-600" />
+            <div>
+              <h2 className="text-sm font-semibold text-ink-900">{t('assetSync.lockedTitle')}</h2>
+              <p className="mt-1 text-sm text-ink-500">
+                {t('assetSync.lockedBody', {
+                  name: existingAsset?.User,
+                  department: existingAsset?.Department || '-'
+                })}
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <InfoRow icon={ShieldCheck} label={t('assetSync.fields.antivirus')} value={existingAsset?.Antivirus ?? ''} />
+            <InfoRow icon={ShieldCheck} label={t('assetSync.fields.avExpiry')} value={existingAsset?.AVExpireDate ?? ''} />
+          </div>
+        </div>
+      ) : (
+        <form onSubmit={handleSubmit} className="glass-panel flex flex-col gap-4 p-5">
+          <h2 className="text-sm font-semibold text-ink-900">{t('assetSync.ownerTitle')}</h2>
+
+          <label className="flex items-center gap-2 text-sm text-ink-700">
+            <input
+              type="checkbox"
+              checked={form.stockOnly}
+              onChange={(e) => setForm((prev) => ({ ...prev, stockOnly: e.target.checked }))}
+            />
+            {t('assetSync.stockOnly')}
+          </label>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-ink-500">{t('assetSync.fields.employee')}</span>
+              <input
+                type="text"
+                list="asset-sync-employee-list"
+                disabled={form.stockOnly}
+                value={form.employeeName}
+                onChange={(e) => setForm((prev) => ({ ...prev, employeeName: e.target.value }))}
+                onBlur={handleEmployeeBlur}
+                className="rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none disabled:opacity-50"
+              />
+              <datalist id="asset-sync-employee-list">
+                {options?.employees.map((emp) => (
+                  <option key={emp.name} value={emp.name} />
+                ))}
+              </datalist>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-ink-500">{t('assetSync.fields.department')}</span>
+              <select
+                disabled={form.stockOnly}
+                value={form.department}
+                onChange={(e) => setForm((prev) => ({ ...prev, department: e.target.value }))}
+                className="rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none disabled:opacity-50"
+              >
+                <option value=""></option>
+                {options?.departments.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-ink-500">{t('assetSync.fields.branch')}</span>
+              <select
+                disabled={form.stockOnly}
+                value={form.branch}
+                onChange={(e) => setForm((prev) => ({ ...prev, branch: e.target.value }))}
+                className="rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none disabled:opacity-50"
+              >
+                <option value=""></option>
+                {options?.branches.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-ink-500">{t('assetSync.fields.email')}</span>
+              <input
+                type="text"
+                disabled={form.stockOnly}
+                value={form.email}
+                onChange={(e) => setForm((prev) => ({ ...prev, email: e.target.value }))}
+                className="rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none disabled:opacity-50"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-ink-500">{t('assetSync.fields.phone')}</span>
+              <input
+                type="text"
+                disabled={form.stockOnly}
+                value={form.phone}
+                onChange={(e) => setForm((prev) => ({ ...prev, phone: e.target.value }))}
+                className="rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none disabled:opacity-50"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-ink-500">{t('assetSync.fields.telegramId')}</span>
+              <input
+                type="text"
+                disabled={form.stockOnly}
+                value={form.telegramChatId}
+                onChange={(e) => setForm((prev) => ({ ...prev, telegramChatId: e.target.value }))}
+                className="rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none disabled:opacity-50"
+              />
+            </label>
+          </div>
+
+          <h2 className="mt-2 text-sm font-semibold text-ink-900">{t('assetSync.antivirusTitle')}</h2>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-ink-500">{t('assetSync.fields.antivirus')}</span>
+              <select
+                value={form.antivirus}
+                onChange={(e) => setForm((prev) => ({ ...prev, antivirus: e.target.value }))}
+                className="rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none"
+              >
+                <option value=""></option>
+                {options?.antiviruses.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-ink-500">{t('assetSync.fields.avExpiry')}</span>
+              <input
+                type="date"
+                disabled={form.noExpiry}
+                value={form.avExpireDate}
+                onChange={(e) => setForm((prev) => ({ ...prev, avExpireDate: e.target.value }))}
+                className="rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none disabled:opacity-50"
+              />
+            </label>
+
+            <label className="mt-6 flex items-center gap-2 text-sm text-ink-700">
+              <input
+                type="checkbox"
+                checked={form.noExpiry}
+                onChange={(e) => setForm((prev) => ({ ...prev, noExpiry: e.target.checked }))}
+              />
+              {t('assetSync.noExpiry')}
+            </label>
+          </div>
+
+          <div className="flex items-center gap-3 pt-2">
+            <button
+              type="submit"
+              disabled={!canSubmit || submitState.phase === 'submitting'}
+              className="flex items-center gap-2 rounded-2xl bg-ink-900 px-4 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+            >
+              <Send size={16} />
+              {submitState.phase === 'submitting' ? t('assetSync.submitting') : t('assetSync.submit')}
+            </button>
+            {submitState.phase === 'success' && (
+              <span className="flex items-center gap-1 text-sm font-medium text-emerald-600">
+                <CheckCircle2 size={16} />
+                {t('assetSync.submitSuccess')}
+              </span>
+            )}
+            {submitState.phase === 'error' && (
+              <span className="text-sm font-medium text-red-600">{submitState.message}</span>
+            )}
+          </div>
+        </form>
+      )}
+    </div>
+  )
+}
