@@ -4706,6 +4706,8 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
             "endpoint_notify_enabled": endpoint_control.notify_enabled(db),
             "endpoint_export_ttl_hours": endpoint_control.get_export_ttl_hours(db),
             "endpoint_api_key_set": bool(runtime_config.endpoint_api_token(db)),
+            "endpoint_api_key_generated_at": runtime_config.endpoint_api_token_generated_at(db),
+            "endpoint_api_key_generated_by": runtime_config.endpoint_api_token_generated_by(db),
         }
 
     return dict(
@@ -4817,6 +4819,10 @@ def settings_endpoint_api_key_generate(request: Request, db: Session = Depends(g
     require_supervisor(request, db)
     raw_token = secrets.token_urlsafe(32)
     runtime_config.set_value(db, runtime_config.KEY_ENDPOINT_API_TOKEN, raw_token)
+    runtime_config.set_value(
+        db, runtime_config.KEY_ENDPOINT_API_TOKEN_GENERATED_AT, datetime.utcnow().isoformat())
+    runtime_config.set_value(
+        db, runtime_config.KEY_ENDPOINT_API_TOKEN_GENERATED_BY, request.session.get("user") or "")
     db.commit()
     return templates.TemplateResponse(
         "settings.html",

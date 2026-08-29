@@ -1461,12 +1461,15 @@
                     token: {{ generated_api_key | tojson }}
                   };
                   var encoded = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
+                  var blob = new Blob([encoded], { type: 'application/octet-stream' });
+                  var url = URL.createObjectURL(blob);
                   var a = document.createElement('a');
-                  a.href = 'data:application/octet-stream;base64,' + encoded;
+                  a.href = url;
                   a.download = 'endpoint-smart-guard.itkey';
                   document.body.appendChild(a);
                   a.click();
                   document.body.removeChild(a);
+                  URL.revokeObjectURL(url);
                 });
               })();
             </script>
@@ -1476,6 +1479,11 @@
               สถานะ:
               {% if endpoint_api_key_set %}
                 <span class="badge bg-success">ตั้งค่าไว้แล้ว</span>
+                {% if endpoint_api_key_generated_at %}
+                  <span class="text-muted">
+                    (สร้างล่าสุด: {{ endpoint_api_key_generated_at.strftime('%d/%m/%Y %H:%M') }}{% if endpoint_api_key_generated_by %} โดย {{ endpoint_api_key_generated_by }}{% endif %})
+                  </span>
+                {% endif %}
               {% else %}
                 <span class="badge bg-secondary">ยังไม่ได้ตั้งค่า</span>
               {% endif %}

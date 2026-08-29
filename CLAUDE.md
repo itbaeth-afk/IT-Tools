@@ -4911,6 +4911,71 @@ end-to-end (no GUI display this session) — confirm the real click-through
 → import → app proceeds → asset sync / websocket actually connect) on a
 real machine before relying on it.
 
+### Real production bug (2026-08-29, later): downloaded `.itkey` file always failed to import
+
+**Reported by the user**: imported a freshly-downloaded `.itkey` file into
+`ApiKeyGate.tsx` and got "That file isn't a valid Api Key file." every
+time, on the very first real attempt to use this feature end-to-end (the
+"Not tested" gap flagged directly above this section — confirmed to have
+actually been broken, not just untested).
+
+**Root cause: a `data:...;base64,<encoded>` URI does not save the base64
+*text* to disk — it saves the *decoded* bytes.** `settings.html`'s
+download script built the file this way on purpose (see "Download file
+format" above — the intent was an obfuscated, not-plaintext-at-a-glance
+file), but a `data:` URI's `;base64,` marker tells the browser "this
+payload is base64-encoded", so when `<a download>` saves it, the browser
+decodes it first — the actual downloaded `.itkey` file therefore
+contained the **plain JSON text** (`{"serverUrl":...,"token":...}`), not
+the base64 string the filename/design intended. Meanwhile
+`main/index.ts`'s `endpointBridge:import-api-key-file` handler reads the
+file's raw text and unconditionally `Buffer.from(raw, 'base64')`s it,
+expecting *that* to be the base64 layer — base64-decoding plain JSON text
+produces garbage, `JSON.parse` throws, and the importer reports
+`invalid_file`. Every `.itkey` ever downloaded before this fix is
+affected; there was no scenario where this worked.
+
+**Fixed** in `settings.html`'s download script: build a `Blob` from the
+base64 string and download it via `URL.createObjectURL(blob)` instead of
+a base64 `data:` URI — a Blob's bytes are saved exactly as given, with no
+implicit decode step. `main/index.ts`'s import side was already correct
+and needed no change. **Requires a backend redeploy
+(`docker compose up -d --build app`) and a fresh "Generate Api Key" —
+any `.itkey` file downloaded before this fix is unrecoverably broken and
+must be regenerated, not just re-downloaded.**
+
+**Lesson for any future "download a generated value as an obfuscated
+file" feature in this app**: a base64 `data:` URI is for embedding
+already-base64-encoded *binary content* (an image, a PDF) so the browser
+renders/saves the *decoded* result — it is the wrong tool whenever the
+goal is a file whose saved bytes must literally *be* the base64 string.
+Use a `Blob([theString])` + `URL.createObjectURL()` for that case instead.
+
+### `endpoint_api_token_generated_at` / `_generated_by` (2026-08-29, later)
+
+Added at the user's request, right after the bug above was fixed — the
+"Generate Api Key" card had no way to tell whether the currently-active
+key was generated five minutes ago or a year ago, or by whom.
+
+- Two new flat `Setting` keys, same `get_value()`/`set_value()` pattern as
+  every other runtime config value: `KEY_ENDPOINT_API_TOKEN_GENERATED_AT`
+  (an ISO datetime string) and `KEY_ENDPOINT_API_TOKEN_GENERATED_BY` (the
+  generating user's `username`, read from `request.session.get("user")`
+  at the moment `/settings/endpoint/api-key/generate` runs). Both are
+  stamped alongside `KEY_ENDPOINT_API_TOKEN` in the same request/commit —
+  **purely informational**, never read by any auth/expiry check.
+  `runtime_config.endpoint_api_token_generated_at(db)` parses the stored
+  string back to a `datetime` (returns `None` if empty/unparseable, e.g. a
+  key generated before this existed).
+- Rendered on `/settings?tab=endpoint` next to the "ตั้งค่าไว้แล้ว" badge
+  as "(สร้างล่าสุด: dd/mm/yyyy HH:MM โดย \<username\>)" — same
+  `strftime('%d/%m/%Y %H:%M')` convention every other timestamp display in
+  this app already uses (see `endpoint_control_detail.html`). Only
+  rendered when present, so a pre-existing key from before this change
+  just shows the bare badge with no parenthetical, no error.
+- No DB migration — both are plain new rows in the existing `settings`
+  key/value table, not new columns.
+
 ## Employee self-service login (QR)
 
 Lets a regular employee (no `User` account, no password) log in from
@@ -6734,6 +6799,19 @@ installer, just repointed at `{app}\Dashboard\...`).
   this replaced. `getStatus()`/`EndpointBridgeConfigView` must stay
   `{apiBaseUrl, hasApiToken}` only; only main-process code (`get()`)
   ever sees the real value.
+- Don't build a "download this generated string as an obfuscated file"
+  feature using a base64 `data:` URI (`data:...;base64,<encoded>` +
+  `<a download>`) when the goal is a file whose saved bytes must
+  literally *be* the base64 text — see "Real production bug (2026-08-29,
+  later): downloaded `.itkey` file always failed to import" under
+  "Endpoint Smart Guard device enrollment". A base64 `data:` URI tells
+  the browser to *decode* the payload before saving it, which is correct
+  for embedding pre-encoded binary content (an image/PDF) but silently
+  produces a file containing the *decoded* plaintext instead of the
+  base64 string — exactly the bug that made every "Generate Api Key"
+  download unusable on the very first real attempt. Use
+  `new Blob([theString])` + `URL.createObjectURL()` instead whenever the
+  saved file's bytes must match a string exactly.
 - Don't merge `assetSync/assetInfoService.ts`'s `getAssetSystemInfo()`
   into `systemInfo/systemInfoService.ts`'s `getHardwareInfo()` — see
   "Endpoint Smart Guard: single unified program". They serve different

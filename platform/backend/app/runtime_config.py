@@ -20,6 +20,7 @@ Hot-swap policy:
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -52,6 +53,11 @@ KEY_APP_URL = "app_url"
 # instead of) the static .env API_TOKEN wherever device auth happens, so already-deployed
 # PowerShell collector .exe builds (which only know the static token) keep working untouched.
 KEY_ENDPOINT_API_TOKEN = "endpoint_api_token"
+# ISO datetime string + username, stamped every time KEY_ENDPOINT_API_TOKEN is (re)generated --
+# purely informational (lets a Manager see "generated ... by ... " on the settings page),
+# never read for any auth/expiry decision.
+KEY_ENDPOINT_API_TOKEN_GENERATED_AT = "endpoint_api_token_generated_at"
+KEY_ENDPOINT_API_TOKEN_GENERATED_BY = "endpoint_api_token_generated_by"
 KEY_APP_NAME = "app_name"
 
 # Look-and-feel of the app name shown in the sidebar / login / QR pages.
@@ -144,6 +150,24 @@ def endpoint_api_token(db: Session) -> str:
     fallback here, since this value only ever exists as a Manager-generated
     DB row (see KEY_ENDPOINT_API_TOKEN's own doc comment)."""
     return get_value(db, KEY_ENDPOINT_API_TOKEN)
+
+
+def endpoint_api_token_generated_at(db: Session) -> datetime | None:
+    """When the current key was (re)generated, or None if never set /
+    unparseable (e.g. a pre-existing token from before this column existed)."""
+    raw = get_value(db, KEY_ENDPOINT_API_TOKEN_GENERATED_AT)
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def endpoint_api_token_generated_by(db: Session) -> str:
+    """Username of whoever last generated the key, or '' if never set (e.g.
+    a pre-existing token from before this was tracked)."""
+    return get_value(db, KEY_ENDPOINT_API_TOKEN_GENERATED_BY)
 
 
 def telegram_bot_username(db: Session) -> str:
