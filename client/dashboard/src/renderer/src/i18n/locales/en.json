@@ -376,7 +376,7 @@
       },
       "inputHotkey": {
         "title": "Switch input language hotkey",
-        "description": "Opens Settings > Time & language > Typing > Advanced keyboard settings."
+        "description": "Opens Settings > Time & language > Typing - click \"Advanced keyboard settings\" there."
       },
       "timeZone": {
         "title": "Time zone",

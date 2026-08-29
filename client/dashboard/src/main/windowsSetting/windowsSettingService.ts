@@ -6,10 +6,14 @@ const DEEP_LINK_URIS: Record<WindowsSettingDeepLink, string> = {
   rename: 'ms-settings:about',
   'delivery-optimization': 'ms-settings:delivery-optimization',
   'display-language': 'ms-settings:regionlanguage',
-  // ms-settings:typing-advanced, not the classic rundll32 shell32.dll,Control_RunDLL input.dll
-  // route -- confirmed broken (process launches, no window ever appears) on the real target
-  // Windows 11 build this was tested against. See CLAUDE.md's Phase 2 design table.
-  'input-hotkey': 'ms-settings:typing-advanced',
+  // ms-settings:typing-advanced (the original Phase 2 design pick) was tested for real on a
+  // second machine and confirmed to fall back to the Settings Home page -- not a valid page ID
+  // on that Windows build. ms-settings:typing (the general Typing page, which has an "Advanced
+  // keyboard settings" link at the bottom -- one extra click, same shape as the System Locale
+  // item's own "opens Region, admin clicks through" design) was confirmed working there instead.
+  // The classic rundll32 shell32.dll,Control_RunDLL input.dll route was ruled out earlier still
+  // (confirmed broken -- process launches, no window ever appears -- on a different machine).
+  'input-hotkey': 'ms-settings:typing',
   'time-zone': 'ms-settings:dateandtime'
 }
 

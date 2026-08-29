@@ -376,7 +376,7 @@
       },
       "inputHotkey": {
         "title": "คีย์ลัดสลับภาษา",
-        "description": "เปิดหน้า Settings > Time & language > Typing > Advanced keyboard settings"
+        "description": "เปิดหน้า Settings > Time & language > Typing - กดลิงก์ \"Advanced keyboard settings\" ต่อ"
       },
       "timeZone": {
         "title": "เขตเวลา",

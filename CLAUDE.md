@@ -4386,7 +4386,10 @@ from the old PowerShell code):
   `DEEP_LINK_URIS` map (`ms-settings:about` /
   `ms-settings:delivery-optimization` / `ms-settings:regionlanguage` /
   `ms-settings:typing-advanced` / `ms-settings:dateandtime`) — no
-  admin/elevation code in this app for any of them. Item 3 (`control.exe
+  admin/elevation code in this app for any of them. **Item 5's URI was
+  later corrected to `ms-settings:typing`** after a real user reported it
+  broken on a different real machine — see "Things to NOT do" for the
+  full story; don't revert to `typing-advanced`. Item 3 (`control.exe
   intl.cpl`) and item 7 (`netplwiz.exe`) go through `execFile()` instead,
   since neither is a `ms-settings:` URI. Item 8 (winget) uses
   `child_process.spawn()` (not `execFile`, since this needs incremental
@@ -6549,14 +6552,23 @@ installer, just repointed at `{app}\Dashboard\...`).
   didn't, once each item became a deep link into Windows' own UI.
 - Don't use `rundll32.exe shell32.dll,Control_RunDLL input.dll` for item
   5's Input Hotkey deep link (Phase 2 design) — confirmed broken by
-  actually running it on the real target Windows 11 machine: the process
-  launches but no window ever appears. Use `ms-settings:typing-advanced`
-  instead (Settings → Time & language → Typing → Advanced keyboard
-  settings) — confirmed working, screenshot-verified, on the same
-  machine. This is the same "verify with `Get-Command`/by actually
-  running it, don't assume a remembered command still works" lesson as
-  the `Set-DOConfig` bug under "PowerShell quirks", just for a Settings
-  URI instead of a cmdlet.
+  actually running it on a real Windows 11 machine: the process launches
+  but no window ever appears.
+- **Don't use `ms-settings:typing-advanced` for item 5 either** — this
+  file previously (wrongly) documented it as confirmed-working; a real
+  user on a *different* real Windows 11 machine reported the item 5
+  button doing nothing, and both `shell.openExternal()` in the app and a
+  raw Win+R of the exact same URI fell back to the Settings Home page —
+  not an Electron bug, the page ID itself isn't valid on that build. Use
+  **`ms-settings:typing`** instead (Settings → Time & language → Typing
+  — confirmed opening the correct page on that same real machine), then
+  the admin clicks "Advanced keyboard settings" from there themselves —
+  same one-extra-click shape as the System Locale item. This is the same
+  "verify by actually running it on a real machine, don't assume a
+  remembered command/URI still works" lesson as the `Set-DOConfig` bug
+  under "PowerShell quirks" — twice over now for this exact item, since
+  the first fix attempt turned out to be version/build-dependent and
+  wasn't actually universally verified the first time either.
 
 ## Useful one-liners
 
