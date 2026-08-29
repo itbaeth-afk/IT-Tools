@@ -38,7 +38,8 @@
         <label class="form-label">ประเภทอุปกรณ์ *</label>
         <select class="form-select" name="asset_type" required>
           {% for t in ASSET_TYPES %}
-          <option value="{{ t }}" {% if a and a.asset_type==t %}selected{% endif %}>{{ t }}</option>
+          <option value="{{ t }}"
+                  {% if (a and a.asset_type==t) or (not a and default_asset_type==t) %}selected{% endif %}>{{ t }}</option>
           {% endfor %}
         </select>
       </div>

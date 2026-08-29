@@ -150,7 +150,8 @@ for local dev. The dialect-branching spots:
 | `client/test-syssettings.ps1` | Read-only headless smoke test for the "Windows Config" dialog's `Get-*` helpers (see "Windows Config dialog") — never calls a `Set-*` |
 | `client/launch-admin.cmd` | Double-click launcher that relaunches `ITAssetSync.ps1` elevated (UAC prompt) for testing admin-only Windows Config items without building the `.exe` |
 | `server/AppsScript.gs` | Legacy Apps Script source (reference only, NOT embedded in .exe) |
-| `client/process-control-service/` | .NET 9 Windows Service, ported from an earlier local-only BrokenHart prototype — WMI `Win32_ProcessStartTrace` install blocking. Not yet network-enabled or wired into the installer (see "Endpoint Control") |
+| `client/process-control-service/` | .NET 9 Windows Service, ported from an earlier local-only BrokenHart prototype — WMI `Win32_ProcessStartTrace` install blocking, USB policy, system monitor, plus `EndpointNetworkWorker` reporting block alerts/log-pulls to the FastAPI backend. Not yet wired into the installer (see "Endpoint Control") |
+| `client/dashboard/` | Electron + React local admin dashboard ("Endpoint Smart Guard"), also ported from BrokenHart — password-locked UI for process-control-service's block rules, USB control, activity logs. Talks to the Windows Service only via local files under `%ProgramData%\ITAssetSync\...`, no HTTP yet (see "Endpoint Control") |
 
 ## Authentication model
 
@@ -381,6 +382,26 @@ collector submits ──► PENDING ──► admin approves in /assets/inbox �
   (`assets_inbox_action()` in `web.py`) is unchanged — it already required
   non-empty `ids[]` and already skips any row whose status isn't PENDING
   anymore (stale-page protection, not something to remove).
+- **`assets_inbox.html`'s row-level approve/reject fire via
+  `rowForm.requestSubmit()`, not `.submit()`** — `HTMLFormElement.submit()`
+  does not dispatch a real `submit` event, so `base.html`'s double-submit
+  guard (which listens for that event to disable buttons mid-request)
+  never saw these row actions at all. In practice the `confirm()` dialog
+  each row action already goes through makes a genuine double-fire rare,
+  but `.requestSubmit()` is the spec-correct call and costs nothing —
+  found during an audit for a different, unrelated reported bug (see
+  "Modal validation UX" for the `data-confirm-flag`/`data-action-value`
+  bugs this same guard has caused before).
+- **`/assets/new`'s "ประเภทอุปกรณ์" `<select>` defaults to whichever type
+  was added most recently system-wide** (`db.query(Asset.asset_type)
+  .order_by(Asset.id.desc()).first()`, computed in `asset_new_form()`),
+  not a hardcoded "PC" — bulk-entering a batch of the same equipment
+  (e.g. 20 new monitors) is the common case this saves a redundant
+  dropdown click on every single row. Falls back to `AssetType.PC` only
+  when the `assets` table is empty. This is a **global**, not per-admin,
+  default — deliberately a DB query, not a `localStorage` "remember what
+  I picked" preference, since the point is reflecting what's actually
+  being entered into the system right now, not one admin's habit.
 
 ## Employee linkage
 
@@ -2266,6 +2287,28 @@ ALTER TABLE tickets
 "
 ```
 
+## Ticket creation form (web `/tickets/new`) — one save button
+
+The admin/dispatcher view of `ticket_new.html` (the `{% else %}` branch,
+i.e. not an `employee_session`) used to offer two submit buttons —
+"บันทึกข้อมูล" (`action=save`, → `/tickets/{id}`) and "บันทึก + เปิดใบใหม่"
+(`action=save_and_new`, → a fresh blank `/tickets/new`), both posting the
+same `name="action"` field. **Removed the second button and the
+`action`/`save_and_new` handling in `ticket_new_submit()` entirely** —
+now always one blue "บันทึกข้อมูล" button, always redirecting to
+`/tickets/{id}`. This was also flagged independently during an audit for
+a "clicked save, something felt like it double-fired" report: two
+same-form submit buttons carrying a server-meaningful `name`/`value`
+pair is exactly the shape that has bitten this app before (see "Modal
+validation UX" → `data-confirm-flag`/`data-action-value`) — the
+double-submit guard in `base.html` disabling a button mid-click can
+silently drop that button's value, so a "บันทึก + เปิดใบใหม่" click could
+in principle have submitted as plain `action=save` instead and landed on
+the wrong page. Removing the second button removes the bug class here
+entirely, rather than reworking it into the `data-action-value` pattern.
+The `employee_session` branch (QR/Staff self-service, "ส่งเรื่องแจ้งซ่อม")
+was never affected — it always only had the one button.
+
 ## Ticket result types (`TicketResult`)
 
 `TicketResult` in `models.py` is a string-constant class (not an enum):
@@ -3175,6 +3218,349 @@ different existing paper forms.
 
 ## Endpoint Control (install blocking + activity-log pull)
 
+### Status checkpoint (2026-08-29) — Phase 3 (WebSocket redesign) shipped, read this first
+
+**Supersedes the "Phase 3, redesigned" design-only section further below**
+— that section's "concrete shape agreed on so far" and "open, unresolved
+for next session" lists are now history (mostly implemented as sketched;
+a few points were deliberately resolved differently once actually
+building them surfaced a better shape). Not committed yet — review the
+diff before committing.
+
+**Done this session, in order:**
+
+1. **Reverted the Phase 3 first-attempt networking** (see "Phase 3, first
+   attempt (superseded)" below) for real, not just in prose:
+   `client/process-control-service/EndpointNetworkWorker.cs` deleted
+   (backed up outside the repo, not committed anywhere — it was never
+   committed to begin with) and `Program.cs` /
+   `ProcessControlService.csproj` / `appsettings.json` /
+   `appsettings.Development.json` reverted via `git checkout --` back to
+   their last-committed state. `client/process-control-service/` is back
+   to zero network code, exactly as the redesign called for.
+2. **Backend: the persistent-connection design, built and end-to-end
+   tested** — `platform/backend/app/routers/endpoint.py` gained
+   `@router.websocket("/ws")` (full path `/api/endpoint/ws`), and
+   `endpoint_control.py` gained the in-process connection registry
+   (`register_connection`/`unregister_connection`/`is_connected`/
+   `connected_serials` — a plain `dict[str, WebSocket]`, safe because
+   `platform/backend/Dockerfile`'s CMD is bare `uvicorn app.main:app`
+   with no `--workers`, confirmed still true) plus `push_export_request()`
+   and a new alert function, `fire_install_activity_alert()`. Message
+   protocol, as actually implemented:
+   - Auth is the query-param static secret only (`?serial=...&token=...`)
+     — a background dashboard process has no browser session/Bearer
+     token to present. A bad token or unknown serial closes the socket
+     immediately (`4401`/`4404`).
+   - On connect: stamps `EndpointDeviceStatus.last_seen_at` (kept as a
+     passive last-seen audit trail, see below) and immediately pushes any
+     already-PENDING `EndpointLogExport` for that asset — this, not a
+     poll loop, is what makes "catch up after being offline" work.
+   - Device → server: `export_result` (`{exportId, csv}` or `{exportId,
+     error}`), `install_activity` (`{added, removed}` — the dashboard's
+     own Pause Review diff), `ping` (replied `pong`).
+   - Server → device: `export_request` (`{exportId, dateFrom, dateTo}`),
+     pushed either immediately on connect (pending export) or the moment
+     a Manager requests one while the device is already connected.
+3. **Dropped the `asyncio.Future`/await-for-reply design** that the
+   "concrete shape" section below had sketched for
+   `settings_endpoint_request_export()` — building the "must not block
+   navigation" UI/UX requirement (also below) made it clear that design
+   was self-contradictory: awaiting the device's reply *inside* the HTTP
+   handler, even on a background asyncio Future, still makes that HTTP
+   response (and therefore the browser tab, for a normal `fetch` await)
+   wait up to the timeout. The route that actually shipped is simpler and
+   correct instead: `POST /settings/endpoint/request-export` creates the
+   `EndpointLogExport` row, pushes it immediately if the device is
+   connected (fire-and-forget from the route's own point of view), and
+   returns right away with `{ok, exportId, connected}` — no waiting, no
+   `asyncio.Future`/`_pending_export_replies` map. The websocket handler
+   updates the DB row the moment `export_result` actually arrives,
+   *independent* of whether any HTTP request is still around to care. A
+   new `GET /settings/endpoint/export/{export_id}/status` route lets the
+   browser poll for that completion instead.
+4. **"Online" is now genuinely live, not a last-poll timestamp** — both
+   `endpoint_control_list()` and `endpoint_control_detail()` in `web.py`
+   now compute the online badge via `endpoint_control.is_connected(asset
+   .serial_number)`. Resolves the "retire vs. keep `EndpointDeviceStatus`"
+   open question from before: **kept**, as a passive last-seen audit
+   trail (`touch_device_status()` still stamps it on every connect), just
+   no longer what drives the badge. `/endpoint-control`'s list page needed
+   no progress UI at all for this, as predicted — it's a plain "รีเฟรช"
+   link, since a reload already reflects live registry state.
+5. **`endpoint_control_detail.html`'s export-request form is now
+   `fetch`-driven with a simulated progress bar** — posts via `fetch`
+   (not a normal form submit, so the tab is never frozen), then polls the
+   new status route every 1.5s, filling toward 90% and jumping to 100% on
+   completion (same "no real byte-level progress exists, so simulate and
+   snap to 100%" pattern the PowerShell collector's item 4/8 progress
+   bars already use). Gives up animating after a 20s window if the device
+   hasn't replied yet — the export itself stays PENDING regardless (untouched,
+   not cancelled) and will complete automatically the moment that device
+   next connects, same as if the admin had simply navigated away.
+6. **New `WebNotificationKind.ENDPOINT_INSTALL_ACTIVITY`** +
+   `endpoint_control.fire_install_activity_alert(db, asset, added,
+   removed)` — fired from the websocket handler's `install_activity`
+   branch. Same Manager-only / `notifyEnabled` gate as `fire_block_alert()`,
+   but a **separate** notification kind (this is a diff report, not a
+   single blocked attempt) and explicitly no-ops on an empty diff (the
+   "just turned protection on" report carries no diff at all — see next
+   point).
+7. **Dashboard-side (`client/dashboard/`), new
+   `src/main/endpointBridge/{endpointBridgeConfig.ts,endpointBridge.ts}`**:
+   - `EndpointBridgeConfigService` — same "plain JSON file under
+     `app.getPath('userData')`, live-editable, no reinstall" pattern as
+     `appSettings.ts` (see "UI redesign" → design-system precedent
+     elsewhere in this file, and Phase 2's own `AppSettingsService`).
+     Resolves the "where does config live" open question: **runtime file,
+     not a build-time bake** — this dashboard has no per-org build
+     pipeline the way the PowerShell collector's `client/config.json`
+     does, so baking it in wasn't actually available as an option. Empty
+     by default (`apiBaseUrl: '', apiToken: ''`) — the bridge is inert
+     until an admin fills this in.
+   - `EndpointBridge` — the actual persistent client, using the `ws`
+     npm package (added as a real dependency, `^8.18.0`, plus
+     `@types/ws` — Electron 31's bundled Node has no stable global
+     `WebSocket` client). Exponential-backoff reconnect (3s doubling to a
+     60s ceiling) and a 25s keepalive `ping`. Device identity reuses
+     `systemInfoService.getHardwareInfo().serialNumber` — no new WMI
+     call. `reportInstallActivity(added, removed)` is the one method
+     `main/index.ts` calls into; everything else (connect lifecycle,
+     `export_request` → CSV reply) is internal.
+   - Export replies are built from `monitoringService.getEventsInRange()`
+     + `eventsToCsv()` — **all** LogStore categories (app-session, system,
+     process-blocked, file-opened, USB), not just process-blocked events,
+     per the redesign's own instruction. This is simpler than the
+     reverted `EndpointNetworkWorker.cs`'s two-section CSV (which had to
+     stitch together two separate `.jsonl` files) precisely because
+     `LogStore` already unifies every category in one place.
+   - Wired into `main/index.ts`: starts/stops alongside
+     `monitoringService`/`processControlService`/`usbControlService`.
+     `processControlService.onPauseReviewReady` now also calls
+     `endpointBridge.reportInstallActivity(diff.added, diff.removed)`
+     (the real, possibly-non-empty diff). The `processControl:enable`
+     IPC handler checks `processControlService.getStatus().rules.enabled`
+     **before** calling `.enable()` and, only on a genuine
+     disabled→enabled transition, reports an *empty*-diff
+     `install_activity` right there — deliberately **not** wired via a
+     generic `onStatusChanged` listener, because `resumeNow()`/
+     `resumeFromPause()` also flip `rules.enabled` true and already
+     report their own (possibly real) diff via `onPauseReviewReady`; a
+     generic edge-trigger would have double-reported that same
+     transition.
+   - A "Central server" card was added to the dashboard's own
+     `SettingsPage.tsx` (apiBaseUrl + apiToken, same save-card shape as
+     the Displayed Name card right above it) so this is actually
+     configurable without editing a JSON file by hand. New i18n keys in
+     both `en.json`/`th.json`. `npm run typecheck` and `npm run build`
+     both pass clean.
+8. **`/api/endpoint/rules`, `/api/endpoint/alert`, `/api/endpoint/log-upload`
+   (the original REST routes) were left in place, not deleted.** Nothing
+   currently calls them — `process-control-service`'s `Worker.cs` still
+   has zero network code by design (stays purely local; see the
+   architecture pivot below) — but deleting working code on a guess about
+   future need wasn't judged worth the risk this session. Revisit only as
+   part of the Phase 4 Settings-tab simplification below, not casually.
+
+**A real bug was caught by writing the end-to-end test, not by code
+review** — same lesson the 2026-08-19 checkpoint already learned once for
+a different mistake (missing `db.commit()`): the first draft of the
+websocket handler carried the loaded `Asset` ORM object itself across
+every subsequent `with SessionLocal() as db:` block for the connection's
+entire lifetime (which can be hours). `fire_install_activity_alert()`
+accesses `asset.employee` — a lazy-loaded relationship — and the
+`Asset` was detached the instant the `with` block that first loaded it
+exited, so this would have raised `DetachedInstanceError` the first time
+a real `install_activity` message arrived on a connection that had been
+open for more than one `with` block. Fixed by carrying only `asset_id`
+(a plain int, safe across sessions) for the life of the connection and
+re-querying a fresh `Asset` inside the one short-lived session block that
+actually needs `.employee` (`db.get(Asset, asset_id)` right there, not a
+detached reference from connect time).
+
+**Tested**: end-to-end via `fastapi.testclient.TestClient` against a real
+temp SQLite DB (same convention the 2026-08-19 checkpoint set) — bad
+token / unknown serial both close the socket; a valid connect registers
+in `is_connected()`; `ping`/`pong`; an `install_activity` message with a
+real diff fans out one `Notification` per active supervisor (correctly
+zero for an empty diff); disconnect unregisters; an export requested
+while the device is offline stays `pending` and is pushed the instant
+that device's next connection arrives; an export requested while already
+connected pushes immediately. All passed. **Not tested**: the actual
+Electron dashboard's `ws` client against a real backend (only `tsc`
+`--noEmit` and a full `electron-vite build` were run — both clean, which
+confirms every import/type resolves and the bundle produces output, not
+that a real connection round-trips) — confirm the full loop (dashboard
+launches → connects → shows up in `/endpoint-control` as online → a
+requested export completes) on a real machine with a real
+`apiBaseUrl`/`apiToken` configured before relying on this.
+
+### Phase 4 (2026-08-29, same day) — Settings tab simplified, done
+
+Done as its own follow-up in the same session, once Phase 3 above had
+already shipped and been tested. Implements exactly what the "Not yet
+built" list right below used to say, and **does** decide the
+`/api/endpoint/rules` question it deferred: deleted.
+
+- **`endpoint_control.py`'s `get_rules()`/`set_rules()`/`DEFAULT_RULES`/
+  `KEY_RULES` are gone entirely** — replaced with two flat functions,
+  `notify_enabled(db)` / `set_notify_enabled(db, enabled)`, storing a
+  plain `"1"`/`"0"` string under a new `Setting` key
+  (`endpoint_notify_enabled`), the same style as the sibling
+  `get_export_ttl_hours()`/`set_export_ttl_hours()` right next to them —
+  not a JSON blob for a single boolean. Confirmed via grep before
+  removing anything that `rules["enabled"]` (the org-wide enforcement
+  toggle) and `trustedFolders`/`blockedFilenames`/`commandPatterns` were
+  read by **nothing** except the settings-tab UI and the now-deleted
+  `GET /api/endpoint/rules` route — no enforcement logic anywhere
+  (dashboard-side or Worker.cs) ever consulted the central copy, which is
+  exactly what "no longer authoritative anywhere" meant. `fire_block_alert()`
+  and `fire_install_activity_alert()` both switched from
+  `get_rules(db).get("notifyEnabled", True)` to `notify_enabled(db)`.
+- **`GET /api/endpoint/rules` deleted from `routers/endpoint.py`** — the
+  poll-based rules/pending-export discovery route, fully superseded by
+  `/ws`'s on-connect push (see the Phase 3 checkpoint above). `/alert`
+  and `/log-upload` were **not** touched — left in place for the same
+  reason documented at Phase 3 (a plausible future tier-2 real-time block
+  alert from `Worker.cs`, a genuinely different concern from `/ws`'s
+  `install_activity` diff), not an oversight.
+- **`POST /settings/endpoint/rules` renamed to `POST
+  /settings/endpoint/notify`** and trimmed to a single `notify_enabled`
+  form field (was `enabled`/`notify_enabled`/`trusted_folders`/
+  `blocked_filenames`/`command_patterns`). `settings.html`'s Endpoint
+  Control tab lost the entire "กฎการบล็อกการติดตั้งโปรแกรม" card's
+  enabled-toggle + three textareas, replaced by one smaller "การแจ้งเตือน"
+  card holding just the notify switch, with a one-line note that block
+  rules now live on each device's own dashboard. The "อายุไฟล์ที่ดึงมา"
+  (export TTL) card is untouched.
+- **`_settings_page_ctx()`'s `endpoint_ctx` trimmed** to
+  `endpoint_notify_enabled` + `endpoint_export_ttl_hours` only.
+- **End-to-end tested** via `TestClient` against a real temp SQLite DB:
+  `GET /api/endpoint/rules` now 404s; `/settings?tab=endpoint` renders
+  with the old `enabled`/`trusted_folders` fields verifiably absent from
+  the HTML; `POST /settings/endpoint/notify` flips `notify_enabled(db)`
+  both directions; the old `POST /settings/endpoint/rules` path 404s. Also
+  re-ran the full Phase 3 websocket smoke test unchanged as a regression
+  check (bad token/unknown serial reject, connect/registry, ping-pong,
+  install_activity notification fan-out, offline/online export flow) —
+  all still passed, confirming this refactor didn't disturb Phase 3.
+
+### Per-device enforcement status (2026-08-29, same day) — read-only, done
+
+Confirmed with the user explicitly: the central backend gets **read-only
+visibility** into each device's local Process Control on/off state, not
+remote control — Phase 3's local-primary pivot already made each device's
+own dashboard the sole place enforcement is actually toggled, and that
+stays true. This only adds *reporting*.
+
+- **`EndpointDeviceStatus` gained a new nullable column,
+  `process_control_enabled`** (`Boolean`, `None` = "never reported").
+  Needs a real `ALTER TABLE` on any deployment that already has this
+  table from before this column existed (see the DB migration note next
+  to the model) — unlike the table itself, `create_all()` won't add a
+  missing column to an existing table.
+- **New websocket message, device → server: `{"type": "status",
+  "enabled": bool}`** — handled in `routers/endpoint.py`'s `/ws` handler
+  by calling the new `endpoint_control.set_enforcement_status(db,
+  asset_id, enabled)`. Never writes anything back to the device; purely
+  records what it reported.
+- **`endpoint_control.device_statuses()` now returns the whole
+  `EndpointDeviceStatus` row** per asset id instead of just
+  `last_seen_at` — both call sites in `web.py`
+  (`endpoint_control_list()`/`endpoint_control_detail()`) updated to read
+  `.last_seen_at`/`.process_control_enabled` off it.
+- **UI**: `/endpoint-control`'s device cards and `/endpoint-control/{id}`'s
+  status card both show a three-state badge — "เปิดการป้องกัน" (green),
+  "ปิดการป้องกัน" (red), or "ยังไม่มีรายงาน"/"ยังไม่มีรายงาน" (grey, `None`)
+  — with a one-line note on the detail page that this is status *only*,
+  control still lives on the device's own dashboard.
+- **Dashboard-side**: `EndpointBridge.reportEnforcementStatus(enabled)`
+  is called from `main/index.ts`'s existing
+  `processControlService.onStatusChanged` listener for live updates, and
+  the constructor also takes a `getEnforcementStatus: () => boolean`
+  getter (`() => processControlService.getStatus().rules.enabled`) that
+  fires once on every successful `ws.on('open')` — so a fresh or
+  reconnected connection always reports current truth immediately,
+  without needing a message queue for anything sent while disconnected
+  (same "best-effort, no queue" philosophy as `reportInstallActivity()`).
+- **Tested** via `TestClient` against a real temp SQLite DB: a `status`
+  message updates `device_statuses()`'s returned row correctly in both
+  directions (True/False), and both `/endpoint-control` and
+  `/endpoint-control/{id}` render the correct badge text after each. All
+  passed. `npm run typecheck` on the dashboard also passed clean after
+  the `EndpointBridge` constructor signature change.
+
+### Phase 5 (2026-08-29, same day) — bundled installer, done
+
+Confirmed with the user explicitly (this was flagged as a real
+architectural fork, not a "sensible default" call): **one combined Inno
+Setup installer**, exactly as this file's own Phase 5 description said —
+not two separate installers coordinated some other way. This is a real,
+deliberate reversal of the collector's previous portable/no-admin/USB
+distribution model, not an oversight — see "Common tasks" above for the
+full new build sequence and the two reversed decisions it documents.
+
+- **`client/installer.iss` rewritten** to bundle all three components:
+  the collector at `{app}\ITAssetSync.exe` (root, unchanged relative
+  position — its session-cache-next-to-the-exe logic and baked-in icon
+  don't care about the parent folder), the dashboard's unpacked Electron
+  build at `{app}\Dashboard\*`, and process-control-service's publish
+  output at `{app}\Service\*`. `AppId` kept **unchanged** from the
+  collector-only version (`{{704978EA-2B8A-4DB4-A4E4-7E190F1C866D}`) so
+  Windows' installer registry still recognizes this as an upgrade of the
+  same product, not a fresh install alongside an old one.
+- **Service registration** (`sc.exe create`/`description`/`sdset`/
+  `failure`/`failureflag`/`start` in `[Run]`, stop+delete in
+  `[UninstallRun]`) copied verbatim from the already-proven pattern in
+  `client/dashboard/installer/installer.iss` (kept as its own separate,
+  standalone installer for anyone who wants just the dashboard+service
+  without the collector — not deleted).
+- **Running-app protection, for both apps, not just the dashboard**:
+  `IsCollectorRunning()` uses Inno's built-in `CheckForMutexes()` against
+  the collector's own `Global\ITAssetSync_SingleInstance` named Mutex
+  (see ITAssetSync.ps1's "Single-instance guard") — no CLI flag needed
+  for this one, unlike the dashboard, whose single-instance guard is
+  Electron's `requestSingleInstanceLock()`, not a raw kernel Mutex Inno
+  could check directly, so it still goes through its existing hidden
+  `--is-another-instance-running` flag. Both checks run before install
+  (`PrepareToInstall`) and before uninstall (`InitializeUninstall`), via
+  one shared `WaitUntilAppsClosed()` retry/cancel loop — explicit
+  `CheckForMutexes()` calls at both points rather than relying on the
+  `[Setup] AppMutex` directive (which some Inno versions only check at
+  install time, not uninstall) for the collector side.
+  Uninstall stays password-gated the same way the standalone dashboard
+  installer already did (unchanged verify-password-file flow via the
+  dashboard's own `--check-uninstall-password-required`/
+  `--verify-uninstall-password-file` flags), just repointed at
+  `{app}\Dashboard\Endpoint Smart Guard.exe`. The collector has no
+  equivalent password concept, so only the dashboard gates uninstall.
+- **`PrivilegesRequired=admin`**, `DefaultDirName={autopf}\ITAssetSync`
+  (was `lowest` / `{localappdata}\Programs\ITAssetSync`).
+  `AllowRootDirectory=yes` removed (installing a service to a USB root
+  makes no sense). `[Tasks] desktopicon` is back, covering both apps —
+  removed at the collector's own request when it was portable-only, but
+  that reasoning doesn't apply to a fixed Program-Files install.
+- **Verified by actually compiling it**, not just review: built all
+  three components for real on this machine (`build.ps1`; `npm run
+  dist:win` in `client/dashboard`, which had already produced
+  `dist\win-unpacked\Endpoint Smart Guard.exe` from an earlier session;
+  `dotnet publish -c Release -r win-x64 --self-contained false` in
+  `client/process-control-service`, freshly run this session) and ran
+  the real `ISCC.exe` against the rewritten script — compiled clean,
+  produced a real `client\output\ITAssetSync-Setup-v5.0.exe`. **Not run**:
+  an actual install or uninstall pass — that would register a real
+  Windows Service and write to Program Files on this real machine, both
+  hard to reverse, so it was deliberately not attempted here. Confirm the
+  full install → verify service running → uninstall → verify service
+  gone cycle on a disposable/VM machine before shipping this for real.
+
+**Not yet built:** nothing outstanding from this file's own Endpoint
+Control plan — Phases 3, 4, 5, and the per-device status flag are all
+done as of this session. Only genuinely open items are the two "not
+tested" gaps flagged above (a real install/uninstall pass, and real
+different-DPI/real-machine verification of the dashboard's websocket
+client) — both need a disposable/VM machine this session didn't have.
+
 ### Status checkpoint (2026-08-26) — architecture pivot, read this first
 
 **Supersedes the plan implied by the 2026-08-19 checkpoint below** (that
@@ -3219,13 +3605,12 @@ not assumed):
   copy-to-USB) — that decision predates Endpoint Control existing at all.
   Registering a Windows Service needs admin/UAC at install time regardless
   of anything else, so portable-only stops being viable once this ships.
-  `client/installer.iss` (currently optional/manual) is planned to become
-  the primary distribution method, bundling ITAssetSync.exe +
-  process-control-service + the dashboard in one Inno Setup package —
-  **not done yet**, see "Not yet built" below. The "Common tasks" note
-  itself hasn't been rewritten yet either — do that when Phase 5 (below)
-  actually ships, not before, so the doc doesn't claim a distribution
-  model that isn't real yet.
+  `client/installer.iss` (at the time this was written, still
+  optional/manual) was planned to become the primary distribution
+  method, bundling ITAssetSync.exe + process-control-service + the
+  dashboard in one Inno Setup package. **Done now** — see the "Phase 5"
+  checkpoint further up this section; the "Common tasks" note has been
+  rewritten to match.
 
 **Done this session**: `client/process-control-service/` refreshed from
 BrokenHart's current source (`Models.cs`, `Worker.cs`,
@@ -3270,32 +3655,367 @@ single-file port never had:
   BrokenHart, kept as-is since it's still useful and low-cost; don't
   strip it out without checking whether it's still earning its keep.
 
-**Not yet built** (unchanged in kind from the 2026-08-19 checkpoint, but
-the target architecture around them changed — see the phases below):
-- **Phase 2 — bring in + rebrand the dashboard.** Copy
-  `BrokenHart/dashboard` into this repo (e.g. `client/dashboard/`), rename
-  BrokenHart/"Endpoint Guard" branding and ProgramData paths to
-  ITAssetSync everywhere (main-process code, `package.json`,
-  `electron-builder.yml`, i18n strings, its own `installer/installer.iss`),
-  remove the Donate feature (`DonateButton.tsx`, `DonateModal.tsx`, their
-  two call sites — `Topbar.tsx`, `SettingsPage.tsx` — the QR asset, and
-  `donate.*` i18n keys). Needs its own read-through of the lock-screen/
-  password/recovery-code flow, the local SQLite app-approval DB
-  (`applicationDb.ts`), `learningMode.ts`, and the USB/monitoring pages
-  before touching any of them — deliberately not attempted in the same
-  pass as the C# refresh above, since it's an entire second codebase
-  (~23 renderer files) that hasn't been read file-by-file yet.
-- **Phase 3 — device-to-backend networking.** `Worker.cs` still has zero
-  HTTP client code. Add an `HttpClient` loop: POST to the already-built
-  `/api/endpoint/alert` on every block, and `/api/endpoint/log-upload`
-  when a pending export appears. `GET /api/endpoint/rules?serial=` stays
-  in use for heartbeat/online-status + polling `pendingExport`, but its
-  `rules` field in the response stops being read by the device now that
-  rules are local-primary (see above) — don't wire the device up to
-  enforce whatever that field returns. Reuse the collector's existing
-  device-auth (Bearer/legacy token, `require_device_auth()` in
-  `routers/endpoint.py`) and the `config.json`-baked URL/token pattern
-  already used by the ITAssetSync.exe collector.
+**Phase 2 — dashboard brought in + rebranded (done, separate session same
+day).** `BrokenHart/dashboard` (Electron + React, electron-vite +
+electron-builder) copied into `client/dashboard/` — `node_modules/`,
+`dist/`, `out/` excluded and gitignored, everything else copied verbatim
+except the specific touchpoints below. `npm install`, `npm run typecheck`,
+and `npm run build` all pass clean; a full grep of `client/dashboard/` for
+`BrokenHart`, `Endpoint Guard`, and `easydonate` returns nothing outside
+`node_modules/`. `npm run dist:win` (electron-builder's own `--dir`
+packaging step) fails in this dev sandbox on an unrelated, pre-existing
+electron-builder quirk — it always tries to download+extract a macOS
+code-signing bundle (`winCodeSign`) regardless of Windows-only targets,
+and extracting it needs `SeCreateSymbolicLinkPrivilege` (Developer Mode or
+admin) this shell doesn't have. BrokenHart's own CLAUDE.md already
+documented electron-builder "frequently fails in the dev sandbox" for the
+same reason — not a regression from this rename, and not something to fix
+by editing project config.
+
+- **Two-tier naming, a new decision this round** (confirmed with the
+  user): the dashboard's **technical identity** — `package.json`
+  name/author, `electron-builder.yml` `appId`/`productName`, the installer
+  `AppId` GUID (freshly regenerated, never reuse BrokenHart's — it
+  identifies a specific product to Windows' installer registry),
+  `MyAppExeName`, `OutputBaseFilename`, `RunOnceId`s, and the
+  uninstall-verify temp-file prefix — is fixed at **"Endpoint Smart
+  Guard"** (`app.bitsoft.endpointsmartguard`, publisher `Bitsoft`) and can
+  only change via a real reinstall on every machine. Separately, the
+  **in-app displayed name** (window title, tray tooltip/menu, sidebar
+  branding text, the lock-screen "`<name>` is locked" headline) is a
+  **new, runtime-editable setting** — `src/main/appSettings.ts`
+  (`AppSettingsService`, a plain JSON file under `app.getPath('userData')`,
+  same tier as `lockManager.ts`'s state file, not `%ProgramData%\...` since
+  it's a per-user cosmetic preference, not a contract with the Windows
+  Service) — defaulting to `"Touch Me If You Can"`, editable any time from
+  a new "ชื่อที่แสดง" field on `SettingsPage.tsx` with no reinstall needed.
+  New IPC (`appSettings:get-display-name`/`set-display-name`, push event
+  `appSettings:display-name-changed`) and a `useDisplayName()` renderer
+  hook (`src/renderer/src/hooks/useDisplayName.ts`) wire the 4 render
+  sites live. Long names ellipsis-truncate (Tailwind's `truncate` +
+  `min-w-0` on the flex parent, a native `title=` attribute for the hover
+  tooltip) rather than marquee/scroll — explicitly rejected as jank-prone,
+  an accessibility problem, and resize-bug-prone.
+- **ProgramData namespace stays `ITAssetSync`, unchanged** — the three
+  files that share `%ProgramData%\...\{ProcessControl,Monitoring,
+  UsbControl}\` with the Windows Service (`processControlService.ts`,
+  `usbControlService.ts`, `systemMonitorRelay.ts`) keep the Phase 1 rename
+  (`'BrokenHart'` → `'ITAssetSync'`) — this is the shared IPC contract
+  with `client/process-control-service/`, not the dashboard's own product
+  name, and must always match it regardless of what "Endpoint Smart
+  Guard"/the display name are set to.
+- **Donate feature removed**: `DonateButton.tsx`/`DonateModal.tsx` and the
+  QR asset deleted outright; their 2 usages (`Topbar.tsx`,
+  `SettingsPage.tsx`) removed; the `donate.*` i18n key block and
+  `topbar.donate` dropped from both `en.json`/`th.json`. `SettingsPage.tsx`
+  now ends with the new Displayed Name card in the space Donate used to
+  occupy.
+- Other renames along the way: `en.json`/`th.json`'s
+  `usbControl.status.failed`/`processControl.status.failed` error strings
+  (mention the Windows Service by name) → `ITAssetSyncProcessControl`;
+  default export filenames in `main/index.ts`
+  (`endpoint-guard-recovery-code.egrec` → `endpoint-smart-guard-recovery-
+  code.esgrec`, `endpoint-guard-logs.*` → `endpoint-smart-guard-logs.*`,
+  `endpoint-guard-approved-catalog.json` → `endpoint-smart-guard-approved-
+  catalog.json`); `i18n/index.ts`'s `LANGUAGE_STORAGE_KEY` → the
+  dashboard's own `'endpointsmartguard.language'`; the internal PowerShell-
+  embedded C# helper class in `appUsageTracker.ts` → generic
+  `AppForegroundWindow` (purely cosmetic, no external contract depends on
+  the name); a handful of `processControlService.ts` prose comments that
+  said "Endpoint Guard" reworded to "the dashboard" so they don't go stale
+  again if the display name changes.
+- **Not visually verified** — this session has no GUI display to launch
+  `npm run dev` against and screenshot. `typecheck`/`build` passing
+  confirms every import/JSX/module boundary resolves and the app bundles;
+  it does not confirm the title/tray/sidebar actually render the display
+  name correctly, that the Settings save round-trips, or that ellipsis
+  truncation looks right in practice — do that on a real machine before
+  considering Phase 2 fully done, not just code-complete.
+
+**Phase 3, first attempt — SUPERSEDED, needs to be reverted next session.**
+Built the same day as the write-up below, then reconsidered a few hours
+later in a follow-up conversation: the user was worried that a LocalSystem
+Windows Service silently making an outbound HTTP call every 30 seconds,
+forever, is exactly the traffic *pattern* antivirus/EDR heuristics flag as
+malware C2 beaconing — regardless of the payload being completely benign.
+This is the same category of concern `Worker.cs`'s own top comment already
+raises about looking like normal software rather than something suspicious
+(there: avoiding a hidden elevated PowerShell process; here: avoiding
+periodic unexplained outbound connections from a SYSTEM-privileged
+service). The write-up immediately below is kept as an accurate record of
+what was built and why at the time, but **do not treat it as current** —
+see "Phase 3, redesigned" further below for the direction to actually
+build next, and don't just re-enable this polling code as-is.
+
+**Phase 3, first attempt (superseded) — device-to-backend networking.**
+New `client/process-control-service/EndpointNetworkWorker.cs`, a
+fourth `BackgroundService` registered alongside `Worker`/`UsbPolicyWorker`/
+`SystemMonitorWorker` in `Program.cs` — deliberately **not** added as HTTP
+calls inside `Worker.cs` itself, so a slow/unreachable backend can never
+add latency to (or backlog) the latency-sensitive block-evaluation path
+there. Coordination between the two workers is file-based, same as the
+dashboard's existing coordination with `Worker.cs`: `EndpointNetworkWorker`
+tails `ProcessControl\events.jsonl` for new blocked-process events rather
+than `Worker.cs` calling out to it directly.
+
+- **Config**: `Endpoint:ApiBaseUrl`/`Endpoint:ApiToken`, read via
+  `IConfiguration` (ASP.NET Core's standard config system — `appsettings.
+  json` + environment-specific overrides, already available for free since
+  this is a `Host.CreateApplicationBuilder` app). The tracked
+  `appsettings.json`/`appsettings.Development.json` ship both empty;
+  real values belong in a new **`appsettings.Production.json`** (gitignored,
+  same treatment as `client/config.json` — filled in on the build machine
+  before `dotnet publish`, matches the Windows Service's actual default
+  `DOTNET_ENVIRONMENT` once installed). Empty is a valid "not configured
+  yet" state — the worker logs one warning and skips all network calls
+  rather than crashing, so ProcessControl/UsbControl/SystemMonitor keep
+  working locally on a machine whose networking hasn't been configured yet.
+- **Auth**: `?token=<ApiToken>` query param on every request — the
+  Phase A/legacy static-secret path (see "Authentication model"), not
+  Bearer — a headless service has no user session to hold a JWT for.
+- **Device identity**: `Win32_BIOS.SerialNumber` via WMI, queried lazily
+  and cached (same "WMI might not be ready yet at boot, retry" shape as
+  `Worker.cs`'s `TryStartWatcher()`) — the same `Asset.serial_number` key
+  the PowerShell collector already upserts on, no new device-identity
+  scheme introduced.
+- **Alerts**: every 30s, reads any new lines appended to `ProcessControl\
+  events.jsonl` since a persisted line-count cursor
+  (`ProcessControl\alert-cursor.txt`) and `POST`s each to
+  `/api/endpoint/alert`. Stops at the first failure in a batch and leaves
+  the cursor unmoved, so a network blip retries the same events next
+  cycle rather than dropping them.
+- **`GET /api/endpoint/rules?serial=`** is polled purely for its heartbeat
+  side effect (`touch_device_status` — the online/offline badge on
+  `/endpoint-control`) and its `pendingExport` field — its `rules` field
+  is deserialized (to keep the JSON parseable) but never read or enforced,
+  since rules are local-primary now (this machine's own `rules.json`,
+  edited via the dashboard, is the enforcement source of truth — see
+  above). **Don't wire this worker up to enforce whatever `rules` returns.**
+- **Log export**: on a `pendingExport`, builds a two-section CSV —
+  `ProcessControl\events.jsonl` (blocked installs) first, then a
+  blank-line-separated `## System Events` appendix from `Monitoring\
+  events.jsonl` (suspend/resume/network, for context on whether the
+  machine was even online during the requested range) — filtered to the
+  requested `dateFrom`/`dateTo`, compared in **UTC** (no per-device
+  timezone concept exists anywhere in this feature yet). `POST`s the
+  result to `/api/endpoint/log-upload`; a CSV-build failure still reports
+  an `error` back rather than leaving the export stuck pending forever.
+  Tracks the last-uploaded export id in memory only (not persisted) — a
+  service restart before the next `pendingExport` poll would re-upload
+  once, harmless since the server just overwrites the same row.
+- `dotnet build` confirmed clean (0 warnings/errors); a full grep for
+  `BrokenHart` across `client/process-control-service/` still returns
+  nothing outside `bin/`/`obj/`.
+- **Not tested against a real backend** — no real `ApiBaseUrl`/`ApiToken`
+  were configured or exercised this session (would need a live FastAPI
+  instance + a real `Asset.serial_number` row to test against). Confirm
+  the full round trip (block → alert appears on `/endpoint-control`;
+  request a log export → CSV shows up) on a real deployment before
+  relying on this.
+
+**Phase 3, redesigned (design only — nothing built yet, read this before
+touching any of Phase 3's code).** Reached after several rounds of
+back-and-forth with the user clarifying what "pull activity logs" and
+"send block/install data" should actually mean in practice. Three
+requirements came out of that conversation, and they don't all fit the
+polling design above at once:
+
+1. **No continuous/real-time background network traffic from the
+   machine at all** — the AV-suspicion concern above. Ruled out: any
+   fixed-interval poll loop, however infrequent, if it's the *only*
+   mechanism (the user was offered a slower-poll compromise — e.g. once
+   every few minutes instead of every 30s — and explicitly turned it
+   down in favor of the option below once the tradeoff was explained).
+2. **Clicking "refresh" on `/endpoint-control` (the device list) should
+   show which machines are online *right now*, not a stale
+   last-poll timestamp** — and clicking into one specific device's
+   detail page to request a log pull should feel close to instant, not
+   "queued for whenever the device next happens to check in."
+3. **Block/install reporting should not be a live stream of every
+   single blocked attempt.** Instead: report once when Process Control
+   is turned on ("lock" — confirmed with the user this means *enabling
+   Process Control itself*, i.e. `processControl:enable`/the padlock
+   icon — **not** the dashboard's own password Lock Now/Logout screen,
+   a separate and unrelated concept in this codebase), then report again
+   only once a full **disable-or-pause → [programs get installed while
+   unprotected] → re-enable** cycle completes. The payload for that
+   second report should be the **Pause Review diff** — the dashboard
+   already computes exactly this (`processControlService.ts`'s
+   `pauseSnapshot`/`checkPauseReview()`/`PauseReviewResult`, rendered in
+   `PauseReviewModal.tsx` today purely for the local admin's own
+   information) — added/removed installed programs across that window,
+   not a raw list of every blocked-process event in between.
+
+**Requirements 1 and 2 together only work with a persistent-but-quiet
+connection, not polling — confirmed explicitly with the user after
+walking through why:** a plain request/response HTTP call (however
+infrequent) can only ever be *device-initiated* — a corporate employee
+machine sits behind NAT/a firewall with no way for the FastAPI backend to
+"call in" to it on demand, the same reason a phone with no number can't
+receive incoming calls. The only way to get "the server can ask a specific
+device something the instant an admin clicks a button" without the device
+having to poll frequently is a connection the device opens **once** and
+leaves sitting open (a WebSocket): near-silent while idle (occasional tiny
+protocol-level keepalive pings only — the same pattern a browser tab with
+a live chat widget, or Slack's desktop app, already uses everywhere
+without tripping AV), but the server can push a message down it and get a
+reply immediately whenever something actually needs to happen. The user
+picked this over the simpler polling fallback once this was explained.
+
+**This moves the persistent connection into the Electron dashboard
+(`client/dashboard/`), not `client/process-control-service/` — a real
+design decision with concrete reasons, not an arbitrary choice:**
+- `PauseReviewResult` (requirement 3's actual payload) is computed
+  **only** in the dashboard's `processControlService.ts` today — the
+  Windows Service (`Worker.cs`) has no equivalent snapshot/diff logic at
+  all and would have to duplicate it in C# for no reason.
+- The dashboard's own `LogStore`/`MonitoringService`
+  (`src/main/monitoring/logStore.ts`, `logExporter.ts`) already track
+  the richer activity-log categories a Manager actually wants
+  (app-session usage, files opened, USB device connect/disconnect,
+  system events) — `LogsPage.tsx`'s own category list. The .NET
+  service's plain `events.jsonl` files only ever covered blocked-installs
+  and suspend/resume/network — noticeably thinner.
+- A normal user-mode Electron app (runs only while someone is logged in,
+  no elevated/SYSTEM privilege) holding one persistent outbound
+  connection is a *smaller* AV red flag than the same pattern coming from
+  a LocalSystem-privileged background service — the exact class of
+  concern that started this redesign in the first place.
+- **Consequence: `client/process-control-service/EndpointNetworkWorker.cs`
+  and its `Program.cs`/`ProcessControlService.csproj`/
+  `appsettings.json`/`appsettings.Development.json` wiring (the "Phase 3,
+  first attempt" write-up above) need to be reverted** — the .NET service
+  goes back to zero network code, exactly local enforcement
+  (`Worker.cs`/`UsbPolicyWorker.cs`/`SystemMonitorWorker.cs`/`Models.cs`)
+  the way Phase 1 left it. Do this cleanup **first**, before adding the
+  dashboard-side client, so there's no dead/confusing duplicate
+  networking code sitting in two places at once.
+
+**Concrete shape agreed on so far** (still design, not implemented):
+- **Backend**: a new `@router.websocket(...)` route in
+  `routers/endpoint.py`, something like `/api/endpoint/ws`. Device
+  connects with `?serial=...&token=...` on the handshake (WebSocket
+  handshakes carry query params like any HTTP request) — same
+  static-secret check as `require_device_auth()`, adapted to
+  `websocket.close(code=...)` instead of raising `HTTPException` on a
+  bad token. **Confirmed safe to use a plain in-process Python dict**
+  (`{serial: WebSocket}`) as the connection registry, not
+  Redis/pub-sub — `platform/backend/Dockerfile`'s `CMD` runs bare
+  `uvicorn app.main:app` with no `--workers` flag, i.e. always exactly
+  one process, so in-memory state can't get split across workers that
+  can't see each other.
+- **Online/offline becomes "is this serial currently in the connection
+  registry," not `EndpointDeviceStatus.last_seen_at`/`ONLINE_THRESHOLD`**
+  — accurate the instant `/endpoint-control`'s list page renders, no
+  extra round-trip needed for the "refresh" click at all (loading the
+  page already reflects live registry state). Open question for next
+  session: retire `EndpointDeviceStatus`/`touch_device_status`/
+  `is_online()` outright, or keep the table as a passive last-seen audit
+  trail alongside the new live check — not decided yet.
+- **On connect**, look up any PENDING `EndpointLogExport` for that
+  asset (`endpoint_control.pending_export_for_asset()`, already exists)
+  and immediately push an `export_request` message if one exists — this
+  is what makes "catch up after being offline" work with *no* poll loop
+  anywhere: a device that was asleep/offline when a Manager requested an
+  export just picks it up the moment it reconnects on its own.
+- **`settings_endpoint_request_export()` in `web.py` becomes `async
+  def`** (FastAPI supports async and sync route handlers side by side
+  freely — this is the only route in the whole app that would be async;
+  its existing `db: Session = Depends(get_db)` sync dependency keeps
+  working unchanged, FastAPI runs sync dependencies in a threadpool
+  automatically even under an async route). Being async lets it directly
+  `await` the connected device's reply via an `asyncio.Event`/`Future`
+  living on the *same* event loop as the WebSocket handler — no
+  cross-thread `run_coroutine_threadsafe` scheduling needed, since both
+  sides are native coroutines here. Bounded timeout (e.g. 10-15s); on
+  timeout (device not currently connected, or slow), fall back to
+  today's behavior — leave the export PENDING, picked up automatically
+  next time that device connects.
+- **Message protocol** (plain JSON frames over the socket, not decided
+  in full detail yet, rough shape so far):
+  - Server → device: `{"type": "export_request", "exportId": <int>,
+    "dateFrom": "...", "dateTo": "..."}`.
+  - Device → server (reply): `{"type": "export_result", "exportId":
+    <int>, "csv": "..."}` or `{..., "error": "..."}` — same
+    `complete_export()`/`fail_export()` handling `routers/endpoint.py`'s
+    old `POST /api/endpoint/log-upload` already had; whether the new
+    WebSocket path reuses that HTTP route's logic as a plain function
+    call or the HTTP route gets retired outright isn't decided yet.
+  - Device → server (pushed anytime, unsolicited): something like
+    `{"type": "install_activity", "addedApps": [...], "removedApps":
+    [...]}` for requirement 3 above. **`endpoint_control.py` needs a new
+    function for this** — `fire_block_alert()`'s existing shape is
+    "one specific blocked process," not "a diff list of what changed";
+    don't try to force this payload through the existing function
+    unchanged.
+- **Dashboard-side**: a new main-process module (no name decided yet,
+  e.g. `src/main/endpointBridge.ts`) holding a persistent WebSocket
+  client (Node's `ws` package — not a dependency yet, needs adding) with
+  reconnect-with-backoff. Device identity: reuse
+  `systemInfoService.ts`'s existing `getHardwareInfo().serialNumber`
+  (already queries `Win32_BIOS.SerialNumber` via PowerShell) — no new
+  WMI call needed, don't reinvent this. Sends the `install_activity`
+  push from wherever `processControlService.ts`'s pause→resume
+  transition already fires today. Replies to `export_request` by
+  querying `LogStore`/`eventsToCsv()` across the requested date range
+  and all categories, not just process-blocked events.
+- **Open, unresolved for next session** (don't assume any of these are
+  decided): exact reconnect/backoff timing and keepalive-ping interval
+  for the dashboard's WebSocket client; where the dashboard's own
+  `ApiBaseUrl`/`ApiToken` config lives (baked at build/install time like
+  `client/config.json`, or a runtime-configured file under
+  `app.getPath('userData')` — not chosen yet); the exact
+  `fire_install_activity_alert()`-equivalent function's signature and
+  notification wording in `endpoint_control.py`; whether the WebSocket
+  endpoint needs any rate-limiting/abuse protection against a
+  misbehaving or compromised device sending excessive messages.
+
+**Phase 3, redesigned — UI/UX for the two `/endpoint-control` pages
+(confirmed with the user, still not built).** Prompted by the user asking
+how other RMM/EDR tools (TeamViewer, AnyDesk, ConnectWise, CrowdStrike,
+SentinelOne, etc.) solve this — confirmed they all use the same
+persistent-agent-connection model as the WebSocket design above (an
+agent's "online" status is purely "is its connection currently registered
+with the broker," never the server dialing back into the device), so this
+design isn't a novel guess, it matches real precedent. Also confirmed no
+extra tool/library is needed beyond FastAPI/Starlette's built-in WebSocket
+support — a message broker (Redis/NATS pub-sub) would only become
+necessary if the backend ever ran as more than one process/instance,
+which it doesn't today (see the single-`uvicorn`-process note above).
+
+- **`/endpoint-control` (device list) needs no loading/progress UI at
+  all.** Since "online" is just an in-memory registry lookup (no per-device
+  round trip), the page renders close to instantly on a plain reload — a
+  simple "รีเฟรช" link/button is enough, don't build a progress bar for
+  this page, it would be solving a delay that doesn't exist under this
+  design.
+- **`/endpoint-control/{asset_id}`'s "ขอดึงข้อมูล" (request export) button
+  is where a progress indicator actually earns its place** — this is the
+  one action that genuinely waits on a live device reply (up to the
+  10-15s timeout mentioned above). Confirmed design: a percentage progress
+  bar that fills as the request is in flight.
+- **Must not block navigation while waiting** — this app is server-rendered
+  Jinja + plain `<form>` POSTs everywhere else, but a normal form POST
+  freezes the tab until the response comes back, which would prevent
+  "leave this page while it's still loading" entirely. The request-export
+  action needs to become **JavaScript-driven (`fetch`) instead of a normal
+  form submit**: fire the request in the background, poll a small
+  status/progress signal every 1-2s to animate the bar, and let the admin
+  navigate to any other page immediately — when they come back to this
+  device's detail page later, the completed (or still-pending) export
+  just shows up in the existing exports history table as normal, no need
+  to keep watching the bar to completion. Exact polling endpoint/shape
+  not designed yet — likely a lightweight status check keyed by
+  `exportId`, separate from the full page render.
+- **Multiple Managers using this concurrently needs no extra work** —
+  already covered by the existing per-`exportId` design: two Managers
+  requesting a pull from the same device at the same moment each get
+  their own `EndpointLogExport` row and their own awaited reply matched
+  by `exportId`, so they can never cross-deliver to the wrong request.
+
+**Not yet built** (fully superseded by the 2026-08-29 checkpoints above —
+Phase 3, Phase 4, Phase 5, and the per-device status flag are all done
+now, kept here only as history of what this list originally said):
 - **Phase 4 — simplify the central Settings → Endpoint Control tab.**
   Drop the block-rule editor fields (`blockedExtensions`/`trustedFolders`/
   `blockedFilenames`/`commandPatterns` — currently editable via
@@ -3501,6 +4221,17 @@ and `endpoint_device_status` are both plain new tables,
 `Base.metadata.create_all()` creates them automatically on next app boot,
 same as `login_qr_tokens`/`print_templates` before them.
 
+**Migration IS needed on a deployment that already has `endpoint_device_status`
+from before the per-device enforcement-status column was added** (see the
+"read-only status reporting" checkpoint under this file's Endpoint Control
+section) — `create_all()` only creates missing *tables*, never adds a
+missing *column* to one that already exists:
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE endpoint_device_status ADD COLUMN IF NOT EXISTS process_control_enabled BOOLEAN;
+"
+```
+
 **Not yet built** (see the integration plan; do this only as deliberate,
 separately-scoped follow-up, not folded into an unrelated change):
 - Networking `client/process-control-service/Worker.cs` — it currently has
@@ -3515,6 +4246,404 @@ separately-scoped follow-up, not folded into an unrelated change):
   admin/UAC prompt.
 - A per-device enforcement-enabled flag for real pilot-vs-fleet rollout
   control (today's `enabled` flag in rules is org-wide, not per-asset).
+
+## Endpoint Smart Guard: single unified program (Phase 1 — asset sync folded in)
+
+### Status checkpoint (2026-08-29) — read this first when resuming
+
+**Naming note, read this before anything else in this section**: the
+page Phase 1 originally shipped as **"Asset Sync"** was **renamed to
+"System Info"** later the same session, at the user's request — real
+code change, not just a doc update
+(`en.json`/`th.json`'s `nav.assetSync`/`assetSync.title` strings; the
+underlying route `/asset-sync`, component `AssetSyncPage.tsx`, IPC
+channel names (`assetSync:*`), and shared types
+(`@shared/assetSync`) were deliberately **left unchanged** — this was a
+display-label change only, not an internal rename, to avoid unnecessary
+churn for what's purely a UI naming decision). Its sidebar **position**
+was also briefly moved to the very top (above Dashboard), then reverted
+back to its original spot — see "Current sidebar order" below for where
+it actually landed. **"System Info" now refers to this page — the
+Phase 1 hardware-info/asset-sync-to-server page — not a new page for the
+Windows Config work below.** An earlier version of this checkpoint used
+"System Info" to name the
+*Windows Config* redesign instead; that's superseded by this rename and
+was wrong the moment this naming collision was noticed — Windows Config
+does not get its own top-level nav page at all anymore, see below.
+
+**Phase 1 (asset sync folded into the dashboard, now labeled "System
+Info"): shipped and tested, not committed yet.** See "What was actually
+built this session" below for the full list — new `assetSync/*`
+main-process modules (WMI info gathering, `/exec` HTTP client, RSA
+server-authenticity check ported to Node) plus the page itself. `npm run
+typecheck`/`build` both pass; the backend plumbing was exercised for
+real against a local dev backend and (for the RSA check specifically)
+against the real production backend. Not yet click-tested in a real
+running Electron window (no GUI display available this session).
+
+**Phase 2 (Windows Config, redesigned as deep-links): built and tested,
+not committed yet.** See "Phase 2 design — Windows Config, redesigned as
+deep-links" below for the complete, finalized item-by-item table this
+was implemented from — every open question that table once had was
+resolved through direct back-and-forth with the user before this was
+built, including two items empirically verified for real on the actual
+target Windows 11 machine in an earlier session (not just remembered
+from the old PowerShell code):
+- Item 4 (Display Language): confirmed to drop the old "set as display
+  language" radio buttons entirely — `ms-settings:regionlanguage` alone
+  is the whole button now.
+- Item 5 (Input Hotkey): the classic `rundll32.exe
+  shell32.dll,Control_RunDLL input.dll` route was actually run on this
+  machine and confirmed **broken** on this Windows 11 build (process
+  launches, no window ever appears). `ms-settings:typing-advanced` was
+  run and screenshot-verified to open the correct page instead — that's
+  the one to implement.
+- **Placement, decided last and superseding every earlier note in this
+  checkpoint that said otherwise**: Windows Config does **not** get its
+  own sidebar entry at all. It becomes a **new tab inside the existing
+  Settings page**, labeled **"Windows Setting"** (English term, used
+  verbatim in both `en.json`/`th.json`, same convention as "Auto
+  Queue"/"Manual Queue" on the web backend's own Settings page — see
+  "โหมดรับงาน" in this file). This was a deliberate simplification once
+  "System Info" claimed the "new top-level nav page" slot instead.
+
+**What was actually built, matching the design table exactly:**
+- **`client/dashboard/src/shared/windowsSetting.ts`** — the shared
+  `WindowsSettingDeepLink`/`WindowsSettingResult`/`WingetDoneResult`
+  types and the `WindowsSettingApi` contract, following the exact same
+  shape as `shared/assetSync.ts`/`shared/processControl.ts`. Added to
+  `AppApi` in `shared/api.ts` as `windowsSetting`.
+- **`client/dashboard/src/main/windowsSetting/windowsSettingService.ts`**
+  — items 1/2/4/5/6 are `shell.openExternal()` against a
+  `DEEP_LINK_URIS` map (`ms-settings:about` /
+  `ms-settings:delivery-optimization` / `ms-settings:regionlanguage` /
+  `ms-settings:typing-advanced` / `ms-settings:dateandtime`) — no
+  admin/elevation code in this app for any of them. Item 3 (`control.exe
+  intl.cpl`) and item 7 (`netplwiz.exe`) go through `execFile()` instead,
+  since neither is a `ms-settings:` URI. Item 8 (winget) uses
+  `child_process.spawn()` (not `execFile`, since this needs incremental
+  streaming, not one buffered result) with the exact args from the
+  design table (`upgrade --all --include-unknown --silent
+  --accept-package-agreements --accept-source-agreements`), forwarding
+  `stdout`/`stderr` chunks and the exit code out via two callbacks the
+  service exposes (`setWingetListeners`). Item 10 (SmartCleanAI) spawns
+  a `detached` + `unref()`'d `powershell.exe -NoExit -Command
+  "& ([scriptblock]::Create((irm 'https://debloat.raphi.re/')))"` — a
+  real, visible console window independent of this app's own lifetime,
+  same command the old PowerShell dialog used.
+- **`main/index.ts`** — `windowsSettingService` instantiated in
+  `whenReady()` alongside the other services, its winget
+  output/done callbacks wired to `mainWindow?.webContents.send(...)`
+  (the same push-event pattern `monitoring:event`/
+  `processControl:status-changed` already use — there was no prior
+  `spawn()`-plus-streaming-IPC precedent anywhere in this app, so this
+  is the first one). `registerIpcHandlers()` gained six
+  `windowsSetting:*` channels.
+- **`preload/index.ts`** — the matching `windowsSetting` block on the
+  exposed `api` object, including `onWingetOutput`/`onWingetDone`
+  subscriptions following the same listener/unsubscribe idiom as every
+  other push-event API in this file (e.g. `usbControl.onStatusChanged`).
+- **`client/dashboard/src/renderer/src/components/settings/
+  WindowsSettingTab.tsx`** — new component, one card for the 7
+  deep-link items (icon + title + description + "Open" button, per-item
+  inline error text on failure), one card for winget (Run button,
+  scrolling terminal-style output panel capped at 500 lines, done/error
+  status), one card for SmartCleanAI (Run button → inline Yes/No confirm
+  — kept deliberately, unlike the deep-link items, matching the design
+  table's explicit call-out that item 10 does not get to skip
+  confirmation the way item 8 does).
+- **`SettingsPage.tsx`** — this page had no tabs at all before; added a
+  local `useState<'general' | 'windowsSetting'>` tab switcher (same
+  hand-rolled button-pair pattern `LogsPage.tsx` already uses for its
+  own `activity`/`programs` tabs, since there's no shared `Tabs`
+  component in this app to reuse) with every pre-existing card now
+  living under the `'general'` tab and `<WindowsSettingTab />` rendered
+  under `'windowsSetting'`.
+- **i18n**: `settings.tabs.general`/`settings.tabs.windowsSetting` (the
+  latter is the literal string "Windows Setting" in both `en.json` and
+  `th.json`, confirmed in the design as an English term kept verbatim,
+  same convention as "Auto Queue"/"Manual Queue" on the web backend) and
+  a new top-level `windowsSetting.*` block for every item/winget/
+  smartClean string, added to both locale files in the same nesting
+  position.
+
+**Tested**: `npm run typecheck` and `npm run build` both pass clean.
+**Not tested**: an actual click-through in a running Electron window (no
+GUI display available this session) — confirm the deep-link buttons
+really open the right Windows page, winget's output actually streams
+live, and the SmartCleanAI confirm-then-launch flow works, on a real
+machine before relying on this.
+
+**Goal, confirmed explicitly with the user**: stop shipping two separate
+programs (the WPF/PowerShell collector `ITAssetSync.exe` and the
+Electron dashboard `Endpoint Smart Guard.exe`) and fold the collector's
+asset-sync duty into the dashboard, so IT only ever installs/runs one
+program per machine (the Phase 5 bundled installer already puts both on
+disk together — this phase is about not needing two separate windows/
+logins to actually use them). Confirmed decisions, in order:
+
+1. **Brand: "Endpoint Smart Guard"** — the unified app keeps the
+   dashboard's existing identity, not "IT Asset Sync". "IT Asset Sync"
+   stays the name of the *backend platform* (the FastAPI + web dashboard)
+   and of the still-separately-distributable collector `.exe` for orgs
+   that don't want Endpoint Control at all (see "Endpoint Control" Phase
+   5's "Common tasks" reversal note).
+2. **No per-user backend login.** The unified app's entry gate stays
+   exactly what it already was — the dashboard's own local admin
+   password (`LockManager`/`LockScreen`, unchanged, offline-capable).
+   **This was a deliberate reversal mid-design**: the first draft of this
+   plan proposed replacing `LockScreen` with a real `POST
+   /api/auth/login` screen (backend user accounts, Bearer token caching
+   — the same model `ITAssetSync.ps1`'s `Show-LoginDialog`/
+   `Ensure-LoggedIn` already use). The user explicitly rejected that:
+   keep BrokenHart's own local-password gate ("ไม่ต้องดึงไอดีจาก server
+   แล้ว"). Asset-sync-to-server security instead comes from two things
+   that were already proven, human-credential-free mechanisms elsewhere
+   in this codebase:
+   - The same shared static `API_TOKEN` (Phase A auth, see "Authentication
+     model") the websocket (`/api/endpoint/ws?token=...`) already uses —
+     one "Central server" Settings card (`EndpointBridgeConfigService`)
+     now covers *both* the websocket connection and asset-sync HTTP
+     calls, since they're the same secret on the same backend.
+   - The RSA server-authenticity check (`Test-ServerSignature` in
+     ITAssetSync.ps1, see "Server-authenticity signing" above), ported to
+     Node — `client/dashboard/src/main/assetSync/serverAuth.ts`. Same
+     algorithm exactly: a 32-byte random nonce, `POST
+     /api/auth/verify-server`, verify the returned signature (RSA
+     PKCS1v15 + SHA256) against an embedded public key, skip the check
+     entirely for `localhost`/`127.0.0.1`. The public key
+     (Modulus/Exponent, copied verbatim from `client/config.json`) is
+     hardcoded as a plain TS constant, committed to git — **this is safe
+     precisely because it's the public half of the key pair, not a
+     secret** (see "Server-authenticity signing"'s own explanation of why
+     these two values are safe to share). **Verified against the real,
+     live production backend** (`https://it-tools.bitsoft.app`), not just
+     against a mock: a real nonce/signature round-trip verified `true`,
+     and a deliberately-corrupted signature byte verified `false` —
+     confirms the Node port is byte-for-byte compatible with the
+     PowerShell original and with what's actually deployed.
+   - **Known, accepted tradeoff**: the old Bearer-token/user-login path
+     (Phase B) gave `/exec` submissions a real per-user audit trail
+     (`AssetHistory.actor` = the logged-in username, not just
+     `"legacy"`). Going back to Phase-A-only for this app's submissions
+     loses that — every submission from this app is attributed to
+     `"legacy"` in the audit trail, the same as it always was for a
+     collector build that never logged in. This was surfaced to the user
+     as a known consequence of the "no login" decision, not silently
+     dropped.
+3. **Windows Config dialog (`Show-SystemSettingsDialog`, ~800 lines, 10
+   items) is explicitly Phase 2, not in scope yet.** Porting 10 items of
+   registry/DISM/sc.exe/winget/local-account-password Windows admin
+   tooling into Node/Electron is a much larger effort than the
+   login+asset-sync+dashboard consolidation and was deliberately deferred
+   — confirmed with the user. **`ITAssetSync.ps1`/`ITAssetSync.exe` are
+   untouched and still fully functional standalone** — nothing was
+   deleted from them; this phase is purely additive on the dashboard
+   side. An org that only needs Windows Config today keeps using the old
+   `.exe` for that until Phase 2 ships.
+
+### What was actually built this session
+
+- **`client/dashboard/src/main/assetSync/serverAuth.ts`** —
+  `isServerAuthentic(apiBaseUrl)`, the Node port described above. Uses
+  Node's built-in `crypto` (`createPublicKey` with a JWK import of the
+  raw Modulus/Exponent — base64 standard converted to base64url — then
+  `verify('RSA-SHA256', ..., { padding: constants.RSA_PKCS1_PADDING })`).
+  No new npm dependency needed.
+- **`client/dashboard/src/main/assetSync/assetInfoService.ts`** —
+  `getAssetSystemInfo()`, a near-verbatim port of `Get-SystemInfo` from
+  `ITAssetSync.ps1` (same WMI classes, same CPU-generation regex
+  heuristics, same brand/model fallback chain, same combined
+  `"type size [SN: serial]"` storage string) via the same
+  spawn-`powershell.exe`-and-parse-JSON technique
+  `systemInfoService.ts`'s `getHardwareInfo()` already uses — kept as a
+  **separate** function/script rather than extending `getHardwareInfo()`,
+  since the two serve different consumers with different schemas (the
+  dashboard's own "device info" panel vs. this asset-sync form) and
+  merging them would have made `getHardwareInfo()`'s existing callers
+  carry fields they don't need. **Verified with real WMI output on this
+  real machine** (not just code review) — correctly read the real BIOS
+  serial, both NVMe drives with serials, and derived `CPUGen: "GEN 13"`
+  from a real "13th Gen Intel(R) Core(TM) i5-13420H" string.
+- **`client/dashboard/src/main/assetSync/assetSyncClient.ts`** — the
+  `/exec` HTTP client (`getOptions()`/`getAsset(serial)`/`submit(data)`),
+  matching `platform/backend/app/routers/legacy.py`'s contract exactly
+  (POST body `{token, action, ...}`, `action: "submit"`'s `data` object
+  keyed by the same PascalCase names as `FIELD_MAP`). Calls
+  `isServerAuthentic()` once per configured URL (cached, invalidated on
+  config change) rather than before every single call — same
+  once-per-session cadence `Ensure-LoggedIn`'s one-time
+  `Test-ServerAuthentic` call already uses, not a per-request tax.
+  Shares `EndpointBridgeConfigService` (the same apiBaseUrl/apiToken the
+  websocket bridge uses) rather than a second config store.
+- **`client/dashboard/src/shared/assetSync.ts`** — the shared types
+  (`AssetSystemInfo`, `AssetSyncOptions`, `ExistingAssetRecord`,
+  `AssetSubmitData`, `ExecResult<T>`), following the same
+  shared-types-not-defined-in-main pattern as `shared/processControl.ts`.
+- **New IPC surface** (`assetSync:get-system-info`/`get-options`/
+  `get-asset`/`submit`) wired in `main/index.ts` and `preload/index.ts`,
+  exposed as `window.api.assetSync.*`.
+- **`client/dashboard/src/renderer/src/pages/AssetSyncPage.tsx`** — new
+  page, new sidebar nav entry, second position right after Dashboard.
+  Shipped first as "Asset Sync"; **renamed to "System Info"** later the
+  same session — see the "Naming note" at the top of this section. Its
+  position was also briefly moved to the very top of the sidebar (above
+  Dashboard), then explicitly moved back to its original second-position
+  spot per a follow-up request — **final, current order: Dashboard →
+  System Info → App & Web Tracking → Process Control → USB Control →
+  Logs → Settings.** Component file name, route (`/asset-sync`), and IPC
+  channel names were deliberately left unchanged through all of this;
+  only the nav label/page title string changed. `Laptop` icon kept as-is.
+  On mount: fetches hardware info + `getOptions()` in parallel, then
+  `getAsset(serial)` to check for an existing owner.
+  - **Existing-owner lock, ported from the WPF form's behavior**: if the
+    asset already has a `User`, the entire form is replaced with a
+    locked notice naming the current owner + department — no edit
+    fields, matching `ITAssetSync.ps1`'s "machine already has owner in
+    backend → whole form locked" rule exactly (see "PowerShell quirks" →
+    submit-button rules).
+  - **Employee auto-fill-and-clear, ported from the same bug-fix this
+    codebase already has documented** ("PowerShell quirks" →
+    "Employee dropdown selection must always overwrite Email/Phone/
+    Telegram ID/Dept/Branch... clearing them when the newly-picked
+    employee has no value on file") — `handleEmployeeBlur()` always
+    overwrites Department/Branch/Email/Phone/TelegramChatId from the
+    matched employee, including clearing to `''` when the employee has
+    no value, never leaving the previous selection's stale text in
+    place. Uses a native `<input list="...">`/`<datalist>` (matching this
+    app's own already-established "server-rendered `<datalist>`, not
+    custom JS autocomplete" convention used elsewhere for exactly this
+    kind of "suggest from a list, but allow typing something new" field)
+    rather than reimplementing WinForms `AutoCompleteMode.SuggestAppend`.
+  - **Submit-button enable rule ported exactly**: enabled when
+    `stockOnly` is checked, or when an employee name is typed — matches
+    `ITAssetSync.ps1`'s documented submit-button rules verbatim.
+  - **Stock-only / no-expiry checkboxes** mirror the WPF form's
+    `cbStock`/`cbNoExpiry` semantics (stock disables the person fields
+    and sends them empty; no-expiry sends `AVExpireDate: ''`, which
+    `_apply_asset_form`/`_submit` already treat as "clear the field").
+  - Handles `ownership_conflict` (shows the server's own conflict
+    message), `not_configured` (Central server never set up), and
+    `server_not_authentic` (network or signature failure — same generic
+    wording either way, matching `Test-ServerAuthentic`'s
+    never-reveal-which-check-failed principle) as distinct,
+    user-visible states.
+- **New i18n keys** (`nav.assetSync`, `assetSync.*`) in both
+  `en.json`/`th.json`. The existing "Central server" Settings card's
+  description text was updated to mention asset registration, not just
+  Endpoint Control, since it's now genuinely dual-purpose.
+
+**Tested**: `npm run typecheck` and `npm run build` both pass clean.
+The full main-process pipeline (`getAssetSystemInfo()` →
+`AssetSyncClient.getOptions()`/`getAsset()`/`submit()`) was exercised for
+real against a local dev backend (`http://127.0.0.1:8765`, a real
+temporary SQLite DB) via `tsx` — real WMI hardware info was fetched, a
+real employee was resolved/created via `submit()`, and a follow-up
+`getAsset()` correctly reflected the update. `isServerAuthentic()` was
+additionally verified against the real production backend (see above).
+**Not tested**: the actual React page in a running Electron window (no
+GUI display available this session to click through/screenshot) — the
+backend plumbing feeding it is proven correct, but the page's own
+rendering/interaction was only confirmed via a clean production build,
+not a live click-through. Confirm the page renders and the full
+click-through (fill form → submit → see it reflected in `/assets/inbox`
+on the web dashboard) on a real machine before relying on it.
+
+### Not yet built (beyond Phase 2)
+
+- **Retiring `ITAssetSync.exe`/`ITAssetSync.ps1` entirely** — not decided
+  yet, and shouldn't be until Phase 2 covers everything the old collector
+  did (Windows Config included — it now does, in the deep-link-reduced
+  form the design below describes). Both still exist, still work, still
+  get distributed via the bundled installer (see "Endpoint Control"
+  Phase 5) alongside the dashboard.
+- **A real click-through test of `AssetSyncPage.tsx`** on a machine with
+  a display — see "Not tested" above.
+- **A real click-through test of the new "Windows Setting" tab** — see
+  Phase 2's own "Tested"/"Not tested" note above.
+- **Deciding what happens to the local-lock-screen vs. this new page's
+  relationship long-term** — e.g. should submitting asset data require
+  the app to be unlocked (it does today, implicitly, since the whole app
+  is gated behind `LockScreen`), or could an unattended/kiosk-style
+  first-run flow ever be wanted. Not raised as a problem yet, just an
+  open question nobody has asked for a change on.
+
+### Phase 2 design — Windows Config, redesigned as deep-links (implemented, see the checkpoint above)
+
+**Confirmed with the user, session after Phase 1 shipped — this was the
+design, implemented as-is in a later session (see the checkpoint
+above).** The starting question was "can this collapse to one page" — the answer
+turned out to be yes, and much more simply than a literal 1:1 port of
+the old 800-line PowerShell dialog would suggest, because most of that
+dialog's complexity (2 tabs, `dialogLock`/`batchState`, factory-function
+closures, async Runspace jobs, restart tracking) existed to make
+*this app* safely perform registry/WMI writes on the user's behalf. The
+new design mostly stops doing that: **for 7 of the 10 items, the button's
+entire job is to open the relevant native Windows Settings/Control Panel
+page and let the admin make the change through Windows' own UI** — no
+registry write, no elevation handling, no restart-prompt tracking, and
+no "needs admin" label, all owned by this app, needed at all for those
+items, because Windows' own Settings app already handles its own
+UAC prompts and its own "this needs a restart" messaging natively.
+
+**One flat page, no tabs.** The old "Need Restart" / "Non Restart" 2-tab
+split (see "UI redesign (collector .exe)" → "2-Tab Windows Config
+Dialog") existed only because ticking a restart-needing item together
+with a non-restart item risked losing track of pending state across a
+shared batch. That risk doesn't exist anymore: every item below is its
+own independent, immediately-actionable button — there is no shared
+"Apply" batch at all, so there's nothing to track across tabs. Every
+"ต้องรีสตาร์ทเครื่อง" / "ไม่ต้องรีสตาร์ทเครื่อง" label and every "[ต้อง Admin]"
+suffix is dropped from the UI text for the same reason: this app isn't
+the one making the change or triggering the restart anymore, so it has
+nothing accurate left to say about either.
+
+**Per-item design:**
+
+| # | Item | New mechanism | Notes / confidence |
+|---|---|---|---|
+| 1 | เปลี่ยนชื่อเครื่อง (Rename) | Open `ms-settings:about` (Settings → System → About, has "Rename this PC") | High confidence — well-established URI |
+| 2 | Delivery Optimization | Open `ms-settings:delivery-optimization` | High confidence — well-established URI |
+| 3 | System Locale | Open the legacy `intl.cpl` applet (Region dialog) | High confidence the applet itself is right, but it lands on the **Region** dialog, not directly on "Change system locale" — the admin still clicks the "Administrative" tab → "Change system locale" button themselves once there (no known direct URI to that specific sub-dialog on modern Windows). Still a real simplification over the old registry-writing approach. |
+| 4 | Display Language | Open `ms-settings:regionlanguage` — **confirmed: the two "set as display language" (ไทย/อังกฤษ) radio buttons are dropped entirely, not carried over** | **Already precedented in this exact codebase** — `ITAssetSync.ps1`'s current "Add a language" button already does exactly this (see "Item 4 (Display Language): auto-install replaced by an 'Add a language' button"). `ms-settings:regionlanguage` already exposes the same "set as display language" toggle directly in Windows' own UI, so this item becomes a single deep-link button with no extra controls next to it — the `rbDispSetTh`/`rbDispSetEn` radios and their `Set-WinUILanguageOverride` call are not ported. |
+| 5 | Input Hotkey (สลับภาษา) | Open `ms-settings:typing-advanced` (Settings → Time & language → Typing → Advanced keyboard settings) | **Empirically verified on the real target Windows 11 machine, both directions.** `rundll32.exe shell32.dll,Control_RunDLL input.dll` (the classic Windows 7–10 route) was tested for real and **confirmed broken** on this Windows 11 build — the process launches but no window ever appears (Microsoft has quietly dropped this legacy entry point). `ms-settings:typing-advanced` was tested and confirmed to open exactly the right page (screenshot-verified). From there the admin clicks the page's own "Input language hot keys" link once to reach the classic "Text Services and Input Languages" dialog's "Advanced Key Settings" tab — the same one-extra-click shape as item 3 (System Locale), not a new exception. No direct URI reaches that classic dialog on its own; this is the certain path. |
+| 6 | Time Zone | Open `ms-settings:dateandtime` | High confidence — well-established URI |
+| 7 | รหัสผ่านบัญชี Windows (local account) | Launch `netplwiz.exe` (equivalently `control.exe userpasswords2`) | High confidence, still present in current Windows 11. Matches the *original* feature's own requirement better than `ms-settings:signinoptions` would (that URI only ever manages the *currently logged-in* account's own password) — `netplwiz` shows every local account and lets the admin pick one and click "Reset Password", same "target any account, not just whoever's logged in" behavior this feature always needed (see "Item 7's account combo" under "Windows Config dialog"). Windows itself prompts for elevation via UAC if/when needed — this app never needs to check `Test-IsElevated` for this button at all. |
+| 8 | อัปเดตโปรแกรมทั้งหมด (winget) | **Keep as a real feature**, reimplemented in Node | No Windows Settings page does this, so this is the one item (besides #10) that still needs this app to actually run something: `winget upgrade --all --include-unknown --silent --accept-package-agreements --accept-source-agreements` via `child_process.spawn`, streaming stdout/stderr into a log panel. Much simpler to get right in Node than the original PowerShell version was — Node's `spawn()` gives async, non-blocking stdout/stderr streams natively, so none of the original's hard-won lessons (never invoke a scriptblock on a raw Thread, two independent reader Runspaces to avoid a pipe-buffer deadlock, `Register-ObjectEvent`'s batching problem) apply at all; those were all PowerShell/WinForms-message-pump-specific problems. `--include-unknown` must be kept for the same reason as before (without it winget silently skips packages whose installed version it can't determine). |
+| 9 | เปิด/ปิด Windows Update | **Dropped entirely** | Explicit user decision — not ported, not kept as a stub. All four enforcement layers this item used to write (AU policy registry, `wuauserv` service, scheduled tasks, `SetDisableUXWUAccess`) go away with it. |
+| 10 | SmartCleanAI | **Keep as a real feature**, reimplemented in Node | Same command as today, just launched from Node instead of PowerShell: spawn a new visible console running `powershell -NoExit -Command "& ([scriptblock]::Create((irm 'https://debloat.raphi.re/')))"`. **The pre-run confirmation dialog must be kept** even though the "needs admin" *label* is being removed elsewhere — those are two different concerns: this item downloads and runs unpinned third-party code with (likely elevated) system access, and that risk doesn't go away just because this app stopped displaying an admin-required badge for the *other* 9 items. Don't drop the confirm on the theory that "we're removing admin language everywhere now." |
+
+**Electron mechanics for items 1–7** (all "open X", no admin/elevation
+code in this app at all):
+- `ms-settings:...` URIs — open via Electron's `shell.openExternal()`,
+  which resolves a `ms-settings:` URI through Windows' own URI-handler
+  registration, same as a browser link.
+- `intl.cpl` / `netplwiz.exe` — these are not URLs, so
+  `shell.openExternal()` doesn't apply; use
+  `child_process.execFile('control.exe', ['intl.cpl'])` and
+  `child_process.execFile('netplwiz.exe', [])` (both resolve via PATH on
+  every Windows install) instead.
+
+**Net effect on complexity**: the ~800-line `Show-SystemSettingsDialog`
+(2 tabs, `dialogLock`/`batchState`, `New-Tab1Continuation`/
+`New-Tab2Continuation` factory functions, `Start-DOModeJob`/
+`Start-WingetJob`, restart/logout prompts) collapses to one flat list of
+9 buttons (items 1–8, 10 — #9 dropped), where 7 of them are a
+one-line `shell.openExternal()`/`execFile()` call each, and only 2
+(winget, SmartCleanAI) need the kind of "confirm → spawn → stream
+output" logic the old dialog needed for *every* item. No shared Apply
+button, no restart tracking, no elevation checks anywhere in this app.
+
+**Placement — confirmed, nothing left open in this design:** Windows
+Config does not get a sidebar page of its own. It's a new tab inside the
+existing Settings page, labeled **"Windows Setting"** (English term,
+used verbatim in both `en.json`/`th.json`) — see the "Naming note" at
+the top of this whole section for why an earlier draft of this document
+said "System Info" here instead (that name got claimed by the renamed
+Phase 1 page before this placement question was settled). Current
+sidebar order (for reference, unaffected by this Phase 2 work):
+`Dashboard → System Info → App & Web Tracking → Process Control → USB
+Control → Logs → Settings`.
 
 ## Employee self-service login (QR)
 
@@ -3575,12 +4704,25 @@ no new auth mechanism):
    trigger the normal `/api/employees/{id}/assets` fetch) — same label
    format as that endpoint, kept in sync by hand since there's no shared
    helper. Free-text "อื่น ๆ (ระบุเอง)" device entry still works, same as
-   the admin form. On submit, always redirects back to a blank
-   `/tickets/new` with a success flash — never to `/tickets/{id}` (an
-   admin-facing page outside the allow-list).
+   the admin form. **On submit, the session is cleared and the browser is
+   sent back to a login page — never to `/tickets/{id}`** (an
+   admin-facing page outside the allow-list) and never to a blank,
+   still-logged-in `/tickets/new` either — see "Staff role" above for why
+   (this is very often a shared/walk-up device, and the next person
+   shouldn't inherit the previous one's session). Which login page it
+   goes back to is resolved by `_employee_login_path(request)` — `/login`
+   for a Staff (password) session, `/login-qr` for a QR session — read
+   from the `login_via` session key *before* `request.session.clear()`.
 8. AI Mode's similar-cases panel never renders for an employee session —
    it's an admin/supervisor triage aid and would otherwise leak other
    people's ticket history to a random employee.
+
+**A Staff account (`UserRole.STAFF`, see "Staff role" below) is a
+password-login alternative to this exact flow** — same
+`employee_session` session shape, same allow-list, same logout-after-
+submit behavior, just entered via `/login` with real credentials instead
+of scanning a QR. `login_qr_status()` sets `session["login_via"] = "qr"`
+alongside `employee_session`; `_grant_staff_session()` sets `"staff"`.
 
 **Config**: `runtime_config.KEY_TELEGRAM_BOT_USERNAME` (Settings → ระบบ,
 next to the bot token) — the bot's own `@username`, needed to build the
@@ -3609,6 +4751,109 @@ Postgres-specific type — this block is only useful if you want it to
 exist before that, e.g. to run the app briefly to confirm the route
 works. Unlike the AI Mode `ticket_knowledge.embedding` column, there is
 no `create_all()` ordering hazard here.)
+
+## Staff role (password-login alternative to QR "Smart Login")
+
+`UserRole.STAFF = "staff"` — a real `User` account (username + password,
+managed from `/settings?tab=staff` like any other) that, on login, is
+granted the **exact same restricted session** the QR "Smart Login" flow
+already grants an employee (`session["employee_session"] = True` +
+`employee_id` + `employee_name`) instead of a normal admin/supervisor
+session. Confirmed explicitly with the user: this is not a new
+permission tier with its own rules — it's the *same* thing as the QR
+flow, just for an employee who has real login credentials instead of a
+phone to scan a QR with. Because of that, `AuthGuardMiddleware`'s
+existing `employee_session` allow-list (`/tickets/new` + `/logout`
+only) needed **zero changes** — a Staff login is indistinguishable from
+a QR login to every route that already checks `employee_session`.
+
+- **`UserRole.STAFF` is deliberately excluded from `UserRole.ALL`**
+  (`= (SUPERVISOR, ADMIN)`, unchanged) — that constant feeds every
+  "real IT staff" query (`assignment.py`'s round-robin eligibility, the
+  dashboard workload widget, `/tickets`'s assignee filter,
+  `ticket_detail`'s "มอบหมาย" picker). A Staff account must never be
+  assignable a ticket or counted in anyone's workload. UI role-pickers
+  (the add/edit user forms) instead loop over the new
+  **`UserRole.SELECTABLE = (SUPERVISOR, ADMIN, STAFF)`** — every
+  assignment/eligibility query staying on `ALL` is what keeps Staff out
+  of those without touching a single one of them.
+- **`User.employee_id`** (nullable FK → `employees.id`) — only
+  meaningful when `role == STAFF`; links the login to the Employee
+  identity `ticket_new` should file the ticket under. **Required at
+  creation/edit time whenever role is set to Staff** — both
+  `users_new()` and `users_set_basic()` reject the save with "กรุณาเลือก
+  พนักงานที่ผูกกับบัญชีนี้" if `employee_id` is missing or doesn't
+  resolve to a real `Employee` row. The "ตำแหน่ง" `<select>` in both the
+  add-user modal and each row's edit modal carries
+  `data-role-select data-staff-emp-target="<id of the employee-picker
+  wrapper>"`; a small script in `settings.html` shows/hides that wrapper
+  on `change` (and once on load) — see `staffEmpWrap-{{ u.id }}` /
+  `newUserStaffEmpWrap`. The picker itself is a plain `<select>` over
+  `staff_employee_options` (= `_employees_for_picker(db)`, the same
+  active-employees list `asset_detail.html`'s transfer modal already
+  uses), not a search/typeahead — consistent with every other admin
+  `<select>` picker in this app.
+- **Never a full session, never TOTP, never `must_change_password`** —
+  `login_submit()` branches on `result.user.role == UserRole.STAFF`
+  *before* the `result.totp_required` check and calls
+  `_grant_staff_session()` instead of `_grant_full_session()`. A Staff
+  account with no (or a deleted) linked employee is refused at login
+  with an actionable Thai message rather than being granted a session
+  that immediately dead-ends behind the `employee_session` allow-list.
+  `users_new()` also **forces `must_change_password = False`** for this
+  role regardless of the "บังคับให้เปลี่ยนรหัสผ่าน..." checkbox — that
+  flow redirects to `/change-password`, which isn't in the
+  `employee_session` allow-list, so honoring the checkbox would strand
+  the account on its very first login.
+- **`login_via` session key** (`"staff"` or `"qr"`, set at the moment
+  each flow grants its session) is what lets the shared logout-after-
+  submit code in `ticket_new_submit()` — and the "employee row was
+  deleted/deactivated mid-session" guards in both `ticket_new_form()`
+  and `ticket_new_submit()` — send a Staff session back to `/login` and
+  a QR session back to `/login-qr`, via one shared helper,
+  `_employee_login_path(request)`. **Must be read before
+  `request.session.clear()`** — the helper's own doc comment says so;
+  clearing first would always fall back to the QR-flow default.
+- **Role badge**: `settings.html`'s staff table renders Staff as
+  `bg-secondary` (grey) — a third, neutral color distinct from Manager's
+  `bg-primary` (blue) and Admin's `bg-warning` (yellow). The "ใช้ลายเซ็น"
+  column already only renders for `u.role == 'supervisor'`, so a Staff
+  row correctly falls into its existing "—" branch with no extra code.
+
+DB migration (run once on each environment upgrading from before this
+role existed):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE users ADD COLUMN IF NOT EXISTS employee_id INTEGER REFERENCES employees(id);
+"
+```
+
+### "เพิ่มเจ้าหน้าที่ดูแลระบบ" (add-user modal) — browser autofill fix
+
+Real reported bug: opening the "เพิ่มเจ้าหน้าที่ดูแลระบบ" modal showed the
+**User ID** field pre-filled with `admin` and the password field
+pre-filled with dots — both highlighted the way Chrome highlights its
+own autofill, not a placeholder baked into the template. Root cause:
+Chrome's password-manager heuristic treats *any* `<form>` containing a
+plain text input followed by a `type="password"` input as a login form
+and offers to autofill a saved credential into it, regardless of what
+the form is actually for — this form has exactly that shape (`username`
++ `password` + `confirm_password`), so it was being silently
+autocompleted with whatever credential the browser had saved for this
+site. `employees.html`'s "เพิ่มพนักงาน" modal never had this problem
+because it has no password field at all — nothing about it looks like a
+login form to the browser.
+
+Fixed by adding `autocomplete="off"` to every plain text field in this
+modal (`username`, `full_name`, `email`, `telegram_chat_id`) and
+`autocomplete="new-password"` to both password fields — the
+well-supported convention for "this is a new credential, not a login,
+don't offer a saved one." **This is a different form than `login.html`**
+and doesn't conflict with that page's own documented rule (see "จดจำ ID"
+under "Branding") — `login.html` is a genuine login form and must keep
+relying on the browser's native autocomplete; this is an admin form that
+happens to collect a new password, where suppressing autofill is
+exactly correct.
 
 ## Staff accounts: signatures + manual assignment
 
@@ -4173,44 +5418,73 @@ non-local server, including your own legitimate one.
 uses for the placeholder-token check), so day-to-day local backend
 work unaffected.
 
-**Optional: build an installer** with Inno Setup 6
-(`client/installer.iss`) — wraps the already-built
-`client/output/ITAssetSync.exe` in a per-user (no admin required)
-installer + Start Menu shortcut + uninstaller, for orgs that want a
-normal install flow instead of copying the raw `.exe` around by hand.
-Must run `build.ps1` first (this script does not embed config itself,
-it only packages whatever's already at `client/output/ITAssetSync.exe`):
+**Build the bundled installer** with Inno Setup 6 (`client/installer.iss`)
+— see CLAUDE.md "Endpoint Control" Phase 5. This is now the **primary**
+distribution method (reverses the "portable-only" decision below), and
+bundles all three components — the collector, the process-control-service
+Windows Service, and the Endpoint Smart Guard dashboard — into one
+`admin`-required package. All three must be built first:
 ```powershell
+# 1. Collector
+powershell -ExecutionPolicy Bypass -File client\build.ps1
+
+# 2. Dashboard (from client\dashboard)
+npm run dist:win
+
+# 3. process-control-service (from client\process-control-service)
+dotnet publish -c Release -r win-x64 --self-contained false
+
+# 4. Compile the installer (from repo root or client\)
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" client\installer.iss
 # output: client\output\ITAssetSync-Setup-v<version>.exe (gitignored, same as the raw exe)
 ```
-Installs to `{localappdata}\Programs\ITAssetSync` (not Program Files) —
-deliberate, matches the app's existing no-admin-required philosophy
-(Windows Config's own actions are individually elevation-gated per item;
-the base collector never needs admin just to run). `AppVersion` in
-`installer.iss` is a separate literal from `$script:APP_VERSION` in
-`ITAssetSync.ps1` — there is no automatic link, bump both together.
-Verified end-to-end: silent install (`/VERYSILENT`) places the exe +
-generates a working uninstaller; silent uninstall removes it cleanly.
-development is unaffected either way.
+Installs to `{autopf}\ITAssetSync` (Program Files) and requires admin —
+registering a Windows Service needs elevation regardless of anything
+else, so this can no longer be the per-user/no-admin installer it used
+to be (see the reversed decisions below). `AppVersion` in `installer.iss`
+is now the whole bundle's version, still a separate literal from
+`$script:APP_VERSION` in `ITAssetSync.ps1` with no automatic link — bump
+both together. Verified end-to-end **as a real compile** (not just
+reviewed): built all three components for real and ran `ISCC.exe`
+against them — compiled clean, produced a real
+`ITAssetSync-Setup-v5.0.exe`. Not run (would register a real Windows
+Service and modify Program Files on a real machine, both hard to
+reverse): an actual install/uninstall pass. Confirm that end-to-end on a
+disposable/VM machine before relying on it in the field.
 
-**Install path is always user-editable, including onto a USB drive.**
-`DefaultDirName={localappdata}\Programs\ITAssetSync` is only the
-pre-filled value — `DisableDirPage` is left at its default (`no`), so
-Inno's "Select Destination Location" wizard page always shows and its
-path can be typed or browsed to anything, e.g. a USB drive letter, to
-install portably there instead of `%LOCALAPPDATA%`.
-`AllowRootDirectory=yes` is also set — without it, Inno refuses to
-install directly into a drive's root ("You cannot install to the root
-of a drive"), which is exactly what someone pointing the installer
-straight at a USB stick's top level (e.g. `F:\`) would hit.
+**This reverses two previously-documented, explicit decisions — both
+superseded on purpose, not by oversight, once Endpoint Control's Windows
+Service made portable/no-admin no longer viable for the bundle:**
+- **"ITAssetSync.exe itself is the only distributed artifact" (2026-07-30)**
+  is no longer true for the *bundled* installer — see below. The raw
+  `.exe` is still completely fine to copy onto a USB stick and run
+  standalone for an org that only wants the collector and has no interest
+  in Endpoint Control; this installer is specifically for the combined,
+  primary-distribution case, not a replacement for that simpler path.
+- **"Install path is always user-editable, including onto a USB drive"**
+  and **"No desktop-shortcut task"** (both below) described the
+  collector-only installer's portable/USB-first design. Neither survives
+  the bundle: `DefaultDirName` is now a fixed `{autopf}\ITAssetSync`
+  (`DisableDirPage`/`AllowRootDirectory` special-casing removed — a
+  machine-wide Windows Service has no sensible "install onto a USB stick"
+  story, unlike the old per-user portable collector), and desktop
+  shortcuts are back (`[Tasks] desktopicon`, covering both the collector
+  and the dashboard) since this is now a normal fixed-location, always-
+  installed machine setup, not a run-from-anywhere USB tool.
 
-**No desktop-shortcut task** — the `[Tasks]` "Create a desktop shortcut"
-checkbox and its `{autodesktop}` icon were removed at the user's
-request: this installer is mainly aimed at portable/USB installs, where
-a desktop shortcut on the *host* machine makes no sense (the shortcut
-would point at a drive that isn't always plugged in). The Start Menu
-group shortcut + uninstaller entry are unaffected.
+**Running-app checks, ported from the standalone dashboard installer**
+(`client/dashboard/installer/installer.iss`, still present separately for
+anyone who wants to install just the dashboard+service without the
+collector): `PrepareToInstall()`/`InitializeUninstall()` both refuse to
+proceed while either app is still running, via two different mechanisms —
+`CheckForMutexes('{#MyCollectorMutex}')` for the collector (it has no CLI
+probe flag the way the dashboard does; its own named Mutex, see
+ITAssetSync.ps1's "Single-instance guard", is checked directly instead),
+and the dashboard's existing hidden `--is-another-instance-running` flag
+for itself. Uninstall is also still gated behind the dashboard's own
+admin password (unchanged logic from the standalone installer, just
+repointed at `{app}\Dashboard\...`) — the collector has no equivalent
+password concept, so only the dashboard gates this.
 
 ## Things to NOT do
 
@@ -4384,6 +5658,14 @@ group shortcut + uninstaller entry are unaffected.
   fields". `title` is always derived from `description`'s first line at
   creation time, so printing both duplicates that line on every
   single-line-description ticket.
+- Don't bring back a second "บันทึก + เปิดใบใหม่" submit button on the
+  admin's `ticket_new.html` — see "Ticket creation form (web `/tickets/
+  new`) — one save button". Removed both for UX simplicity and because
+  two same-form submit buttons sharing `name="action"` is exactly the
+  shape that's already bitten this app twice (see "Modal validation UX").
+- Don't call `.submit()` on `assets_inbox.html`'s hidden row-action form
+  — use `.requestSubmit()`. `.submit()` doesn't dispatch a real `submit`
+  event, so `base.html`'s double-submit guard never sees it.
 - Don't type a `/tickets` (or any auto-submitting-filter-form) query param as
   `int | None` if it's driven by a `<select>` with a blank "no selection"
   option. Every filter `<select>` on that page has `data-auto-submit` (JS
@@ -4933,6 +6215,31 @@ group shortcut + uninstaller entry are unaffected.
   `employee_session`/`employee_id`/`employee_name`, and checking for
   `user` there would lock every employee out of the page they're
   supposed to reach.
+- Don't add `UserRole.STAFF` to `UserRole.ALL` — see "Staff role". `ALL`
+  feeds every real-IT-staff query (round-robin eligibility, dashboard
+  workload, `/tickets`'s assignee filter, the "มอบหมาย" picker); a Staff
+  account must never show up as assignable or counted in a workload.
+  Role-picker `<select>`s use the separate `UserRole.SELECTABLE` instead.
+- Don't create or edit a `User` into `role="staff"` without a valid
+  `employee_id` — see "Staff role". Both `users_new()` and
+  `users_set_basic()` must keep rejecting the save in that case; a Staff
+  account with no linked employee dead-ends at `/tickets/new` the moment
+  it logs in (nothing to derive a reporter identity from).
+- Don't honor the "บังคับให้เปลี่ยนรหัสผ่าน..." checkbox for a
+  `role="staff"` account — see "Staff role". That flow redirects to
+  `/change-password`, which isn't in the `employee_session` allow-list,
+  so it would strand the account unable to log in at all.
+- Don't read `request.session.get("login_via")` *after*
+  `request.session.clear()` — see `_employee_login_path()`'s own doc
+  comment under "Staff role". It has to be captured into a local
+  variable first, or the QR-flow default is all you'll ever get.
+- Don't reintroduce `autocomplete="off"`-suppression on `login.html`'s
+  own fields because of the "เพิ่มเจ้าหน้าที่ดูแลระบบ" autofill fix — see
+  "'เพิ่มเจ้าหน้าที่ดูแลระบบ' (add-user modal) — browser autofill fix".
+  These are two different forms with opposite correct answers: the real
+  login page must keep relying on the browser's native autocomplete
+  (see "จดจำ ID" under "Branding"), only the *add-a-new-account* admin
+  form should suppress it.
 - Don't let a `PrintTemplateField.field_key` bind to anything outside
   `print_templates.FIELD_CATALOG` — see "Print Template Designer". This
   is the template-injection boundary; an admin-typed raw expression/Jinja
@@ -5009,20 +6316,26 @@ group shortcut + uninstaller entry are unaffected.
   collector-reported field that's web-editable". Those stay read-only by
   design; letting admins free-type over auto-detected hardware data would
   let the on-screen inventory silently drift from the physical machine.
-- Don't set `DisableDirPage=yes`/`auto` in `client/installer.iss`, and
-  don't remove `AllowRootDirectory=yes` — the wizard's destination page
-  must stay editable so the installer can be pointed at a USB drive
-  (including that drive's root), not locked to `%LOCALAPPDATA%`.
-- Don't re-add the `[Tasks]` "Create a desktop shortcut" checkbox to
-  `client/installer.iss` — removed at the user's explicit request since
-  this installer targets portable/USB installs, where a shortcut on the
-  host machine's desktop points at a drive that isn't always plugged in.
-- Don't re-add a portable-zip build step to `client/build.ps1` — explicit
-  user decision (2026-07-30): the org only distributes the raw
-  `ITAssetSync.exe` (copied straight onto a USB stick), since it's
-  already fully self-contained on its own. The zip and the
-  `installer.iss` wizard both remain available as optional, manually-run
-  paths, but `build.ps1`'s own output must stay just the one `.exe`.
+- `client/installer.iss` is no longer the per-user/no-admin/USB-portable
+  installer it used to be — see "Endpoint Control" Phase 5. It now bundles
+  the collector + process-control-service + the dashboard,
+  `PrivilegesRequired=admin`, `DefaultDirName={autopf}\ITAssetSync`. Don't
+  revert it back to `PrivilegesRequired=lowest`/a `%LOCALAPPDATA%`
+  `DefaultDirName`/`AllowRootDirectory=yes` on the theory that those were
+  "the correct settings" — they were correct for the collector-only
+  script this used to be, not for a script that also registers a Windows
+  Service (which needs admin regardless of anything else). The `[Tasks]`
+  desktop-icon checkbox is back too, for the same reason (a fixed
+  Program-Files install has a normal desktop-shortcut story; a portable
+  USB tool didn't) — don't remove it again citing the old "portable/USB
+  installs" reasoning, that reasoning no longer applies to this script.
+- Don't re-add a portable-zip build step to `client/build.ps1` — still
+  true after Phase 5: the raw `ITAssetSync.exe` (copied straight onto a
+  USB stick) remains a fully valid, supported way to run the collector
+  standalone for an org that has no interest in Endpoint Control.
+  `build.ps1`'s own output must stay just the one `.exe`; the bundled
+  `client/installer.iss` consumes that same output as one of its three
+  inputs, it doesn't replace it.
 - Don't write `EndpointLogExport.csv_data` (or any future export like it)
   to a file on the app container's disk — see "Endpoint Control". No
   persistent volume; it's gone on the next `up -d --build app`. DB blob +
@@ -5051,6 +6364,114 @@ group shortcut + uninstaller entry are unaffected.
 - Don't collapse `rules["enabled"]` (enforcement) and `rules["notifyEnabled"]`
   (alert on/off) into one flag — see "Endpoint Control". They're
   independent switches by design.
+- Don't reintroduce `client/process-control-service/EndpointNetworkWorker.cs`
+  or any fixed-interval HTTP poll loop in `process-control-service` — see
+  "Endpoint Control" → "Phase 3, first attempt (superseded)". A
+  LocalSystem service beaconing out on a schedule reads as malware C2
+  traffic to AV/EDR heuristics regardless of payload; the persistent
+  WebSocket lives in the dashboard (`client/dashboard/src/main/
+  endpointBridge/`) instead, for real, shipped reasons (see the
+  2026-08-29 checkpoint), not a stylistic preference.
+- Don't carry a loaded ORM object (e.g. `Asset`) across multiple
+  `SessionLocal()` blocks inside `routers/endpoint.py`'s websocket
+  handler — see "Endpoint Control" → 2026-08-29 checkpoint. A relationship
+  access (`asset.employee`) on a row loaded in an already-closed session
+  raises `DetachedInstanceError`; carry the plain `asset_id` instead and
+  re-query fresh inside whichever short-lived session block actually
+  needs it. This was a real bug caught only by writing the end-to-end
+  test, not by reading the code.
+- Don't make `/settings/endpoint/request-export` (or any future
+  device-reply-driven route) synchronously await the device's websocket
+  reply — see "Endpoint Control" → 2026-08-29 checkpoint. That's what the
+  originally-sketched `asyncio.Future`/`_pending_export_replies` design
+  would have done, and it's self-defeating against the UI/UX requirement
+  right next to it ("must not block navigation"): an `await` inside the
+  HTTP handler still blocks that HTTP response either way. The route must
+  return immediately after creating the row and pushing it if connected;
+  `GET /settings/endpoint/export/{id}/status` is what the browser polls
+  for completion instead.
+- `GET /api/endpoint/rules` is gone (deleted in Phase 4, see "Endpoint
+  Control" → 2026-08-29 checkpoints) — don't add it back as a poll route;
+  `/ws`'s on-connect push fully replaced what it did. `/api/endpoint/alert`
+  and `/api/endpoint/log-upload` are still there, deliberately — don't
+  delete those two on the same "unused now" assumption; they're kept for
+  a plausible future `Worker.cs` tier-2 real-time block alert, a
+  genuinely different concern from `/ws`'s `install_activity` diff.
+- Don't bring back `endpoint_control.get_rules()`/`set_rules()`/
+  `DEFAULT_RULES`, the org-wide `enabled` (enforcement) toggle, or the
+  `trustedFolders`/`blockedFilenames`/`commandPatterns` textareas on
+  `/settings?tab=endpoint` — see "Endpoint Control" Phase 4. Confirmed by
+  grep before removing them that nothing anywhere ever enforced against
+  the central copy; block rules are local-primary (each device's own
+  dashboard) since Phase 3. `notify_enabled(db)`/`set_notify_enabled()`
+  (a plain `Setting` string, same style as `get_export_ttl_hours()`) are
+  the only surviving org-wide Endpoint Control config, alongside the
+  export TTL.
+- Don't turn the per-device `process_control_enabled` status into a
+  remote control (a way for a Manager to push enable/disable to a
+  device) — confirmed explicitly with the user as read-only visibility
+  only. The device's own local dashboard stays the sole place
+  enforcement is actually turned on/off; the websocket `status` message
+  only ever flows device → server, never the other way.
+- Don't revert `client/installer.iss` back to `PrivilegesRequired=lowest`
+  / a `{localappdata}` `DefaultDirName` / `AllowRootDirectory=yes`, and
+  don't remove its `[Tasks] desktopicon` entry again — see "Endpoint
+  Control" Phase 5 and "Common tasks" above. Those were correct for the
+  collector-only script this used to be; they're wrong for a script that
+  also registers a Windows Service, which needs admin regardless.
+- Don't add a `POST /api/auth/login` screen (or any per-user backend
+  credential) to the Endpoint Smart Guard dashboard as its entry gate —
+  see "Endpoint Smart Guard: single unified program". This was explicitly
+  proposed and explicitly rejected by the user; the app's entry gate
+  stays its own local admin password (`LockScreen`/`LockManager`,
+  unchanged). Asset-sync security comes from the shared static API token
+  + the RSA server-authenticity check, not a human credential.
+- Don't treat `serverAuth.ts`'s hardcoded Modulus/Exponent constants as a
+  secret that needs to move to a gitignored file or runtime Settings
+  field — see "Server-authenticity signing" and "Endpoint Smart Guard:
+  single unified program". They're the *public* half of the RSA key
+  pair, safe to commit in plain source; only the private key (which
+  never leaves the real backend) is the actual secret. Making the public
+  key runtime-editable would also defeat its purpose — a fake server
+  could just tell a user to paste in a different key that matches its
+  own private key.
+- Don't merge `assetSync/assetInfoService.ts`'s `getAssetSystemInfo()`
+  into `systemInfo/systemInfoService.ts`'s `getHardwareInfo()` — see
+  "Endpoint Smart Guard: single unified program". They serve different
+  consumers with different schemas (the asset-sync form's PascalCase,
+  legacy.py-`FIELD_MAP`-matching fields vs. the dashboard's own "device
+  info" panel's simpler camelCase shape); merging would make
+  `getHardwareInfo()`'s existing callers carry fields they never asked
+  for.
+- Don't remove `AssetSyncPage.tsx`'s existing-owner lock (a machine with
+  a `User` already assigned renders a locked notice, no edit form at
+  all) or the employee-select clear-on-switch behavior in
+  `handleEmployeeBlur()` — see "Endpoint Smart Guard: single unified
+  program". Both are deliberate ports of real, previously-shipped bug
+  fixes/rules documented under "PowerShell quirks"; skipping either
+  reintroduces bugs already fixed once in the WPF version.
+- Don't port Windows Config's registry/WMI-writing approach (elevation
+  checks, restart tracking, the old 2-tab layout) into the new unified
+  app — see "Endpoint Smart Guard: single unified program" → "Phase 2
+  design — Windows Config, redesigned as deep-links" (now implemented,
+  see the checkpoint above). Items 1–7 are plain "open the native
+  Windows Settings/Control Panel page" buttons (no admin/elevation code
+  in this app at all — `windowsSettingService.ts`), item 9 (Windows
+  Update on/off) was dropped entirely, and only items 8/10 (winget,
+  SmartCleanAI) actually run anything themselves. Don't reintroduce any
+  registry/WMI/elevation-checking code into this new "Windows Setting"
+  tab on the theory that the old dialog "must have needed it" — it
+  didn't, once each item became a deep link into Windows' own UI.
+- Don't use `rundll32.exe shell32.dll,Control_RunDLL input.dll` for item
+  5's Input Hotkey deep link (Phase 2 design) — confirmed broken by
+  actually running it on the real target Windows 11 machine: the process
+  launches but no window ever appears. Use `ms-settings:typing-advanced`
+  instead (Settings → Time & language → Typing → Advanced keyboard
+  settings) — confirmed working, screenshot-verified, on the same
+  machine. This is the same "verify with `Get-Command`/by actually
+  running it, don't assume a remembered command still works" lesson as
+  the `Set-DOConfig` bug under "PowerShell quirks", just for a Settings
+  URI instead of a cmdlet.
 
 ## Useful one-liners
 

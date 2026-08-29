@@ -122,7 +122,7 @@
                 {% if u.full_name %}<small class="text-muted">{{ u.full_name }}</small>{% endif %}
               </td>
               <td class="d-none d-md-table-cell">
-                <span class="badge {{ 'bg-primary' if u.role == 'supervisor' else 'bg-warning text-dark' }}">{{ ROLE_LABELS.get(u.role, u.role) }}</span>
+                <span class="badge {{ 'bg-primary' if u.role == 'supervisor' else ('bg-secondary' if u.role == 'staff' else 'bg-warning text-dark') }}">{{ ROLE_LABELS.get(u.role, u.role) }}</span>
               </td>
               <td class="text-center">
                 {% if u.is_locked %}
@@ -216,6 +216,7 @@
                           <div class="col-md-3">
                             <label class="form-label" for="role-{{ u.id }}">ตำแหน่ง</label>
                             <select class="form-select" id="role-{{ u.id }}" name="role"
+                                    data-role-select data-staff-emp-target="staffEmpWrap-{{ u.id }}"
                                     {% if users|length == 1 %}disabled title="ผู้ใช้คนเดียวในระบบต้องเป็น Manager เสมอ"{% endif %}>
                               {% for r in ROLES %}
                               <option value="{{ r }}"
@@ -237,6 +238,19 @@
                           </div>
                           <div class="col-md-2 d-grid">
                             <button class="btn btn-outline-secondary"><i class="bi bi-check2"></i> บันทึก</button>
+                          </div>
+                        </div>
+                        <div class="row g-2 mt-1" id="staffEmpWrap-{{ u.id }}" style="display:none">
+                          <div class="col-md-10">
+                            <label class="form-label" for="staffEmp-{{ u.id }}">พนักงานที่ผูกกับบัญชีนี้ *</label>
+                            <select class="form-select" id="staffEmp-{{ u.id }}" name="employee_id">
+                              <option value="">-- เลือกพนักงาน --</option>
+                              {% for emp in staff_employee_options %}
+                              <option value="{{ emp.id }}" {% if emp.id == u.employee_id %}selected{% endif %}>
+                                {{ emp.name }}{% if emp.department %} · {{ emp.department }}{% endif %}
+                              </option>
+                              {% endfor %}
+                            </select>
                           </div>
                         </div>
                       </form>
@@ -1387,8 +1401,10 @@
   {# ===== Endpoint Control (supervisor only) ===== #}
   {# Device browser + per-device log pull moved to their own page
      (/endpoint-control) -- a card-per-device grid with drill-in detail
-     doesn't fit a Bootstrap tab pane well. Only org-wide config stays
-     here: block rules, alert on/off, and the export TTL. #}
+     doesn't fit a Bootstrap tab pane well. Block rules are local-primary
+     now (each device's own dashboard) -- only two genuine central
+     concerns stay here: the notify switch and the export TTL. See
+     CLAUDE.md "Endpoint Control" Phase 4. #}
   {% if is_supervisor %}
   <div class="tab-pane fade {% if active_tab=='endpoint' %}show active{% endif %}" id="tab-endpoint" role="tabpanel">
     <div class="alert alert-info d-flex justify-content-between align-items-center flex-wrap gap-2">
@@ -1398,36 +1414,19 @@
     <div class="row g-3">
       <div class="col-12 col-lg-7">
 
-        {# ── กฎการบล็อกการติดตั้งโปรแกรม ── #}
+        {# ── การแจ้งเตือน ── #}
         <div class="card mb-3">
           <div class="card-body">
-            <h2 class="card-title h5"><i class="bi bi-shield-lock"></i> กฎการบล็อกการติดตั้งโปรแกรม</h2>
-            <form method="post" action="/settings/endpoint/rules">
-              <div class="form-check form-switch mb-3">
-                <input class="form-check-input" type="checkbox" role="switch" id="endpoint-enabled"
-                       name="enabled" value="1" {% if endpoint_rules_enabled %}checked{% endif %}>
-                <label class="form-check-label" for="endpoint-enabled">เปิดใช้งานการบล็อก</label>
-                <div class="form-text">แนะนำให้เปิดกับเครื่องนำร่องก่อน ยังไม่เปิดทั้งองค์กรพร้อมกัน</div>
-              </div>
+            <h2 class="card-title h5"><i class="bi bi-bell"></i> การแจ้งเตือน</h2>
+            <p class="small text-muted">กฎการบล็อกการติดตั้งโปรแกรมตั้งค่าที่แดชบอร์ดของแต่ละเครื่องโดยตรง ส่วนนี้ควบคุมเฉพาะการแจ้งเตือนส่วนกลาง</p>
+            <form method="post" action="/settings/endpoint/notify">
               <div class="form-check form-switch mb-3">
                 <input class="form-check-input" type="checkbox" role="switch" id="endpoint-notify-enabled"
                        name="notify_enabled" value="1" {% if endpoint_notify_enabled %}checked{% endif %}>
-                <label class="form-check-label" for="endpoint-notify-enabled">แจ้งเตือนกระดิ่ง + Telegram เมื่อมีการบล็อก</label>
+                <label class="form-check-label" for="endpoint-notify-enabled">แจ้งเตือนกระดิ่ง + Telegram เมื่อมีการบล็อกหรือเปลี่ยนแปลงโปรแกรม</label>
                 <div class="form-text">ส่งไปกระดิ่งของผู้จัดการทุกคนเสมอ ส่วน Telegram ขึ้นกับสวิตช์ "รับแจ้งเตือน Telegram" ของแต่ละคนที่หน้าเจ้าหน้าที่</div>
               </div>
-              <div class="mb-3">
-                <label class="form-label small">โฟลเดอร์ที่เชื่อถือได้ (1 รายการต่อบรรทัด)</label>
-                <textarea class="form-control font-monospace small" name="trusted_folders" rows="4">{{ endpoint_trusted_folders }}</textarea>
-              </div>
-              <div class="mb-3">
-                <label class="form-label small">ชื่อไฟล์ที่บล็อก (1 รายการต่อบรรทัด)</label>
-                <textarea class="form-control font-monospace small" name="blocked_filenames" rows="3">{{ endpoint_blocked_filenames }}</textarea>
-              </div>
-              <div class="mb-3">
-                <label class="form-label small">รูปแบบคำสั่งที่บล็อก (1 รายการต่อบรรทัด)</label>
-                <textarea class="form-control font-monospace small" name="command_patterns" rows="6">{{ endpoint_command_patterns }}</textarea>
-              </div>
-              <button type="submit" class="btn btn-primary btn-sm"><i class="bi bi-save"></i> บันทึกกฎ</button>
+              <button type="submit" class="btn btn-primary btn-sm"><i class="bi bi-save"></i> บันทึก</button>
             </form>
           </div>
         </div>
@@ -1838,29 +1837,45 @@
       <div class="modal-body">
         <div class="mb-3"><label class="form-label">User ID *</label>
           <input class="form-control {% if new_user_open and 'username' in form_errors %}is-invalid{% endif %}"
-                 name="username" required pattern="[A-Za-z0-9._-]+"
+                 name="username" required pattern="[A-Za-z0-9._-]+" autocomplete="off"
                  value="{{ form_values.username if (new_user_open and form_values) else '' }}">
           {% if new_user_open and 'username' in form_errors %}<div class="invalid-feedback">{{ form_errors.username }}</div>{% endif %}
         </div>
         <div class="mb-3"><label class="form-label">ชื่อ-นามสกุล</label>
-          <input class="form-control" name="full_name"
+          <input class="form-control" name="full_name" autocomplete="off"
                  value="{{ form_values.full_name if (new_user_open and form_values) else '' }}"></div>
         <div class="mb-3"><label class="form-label">อีเมล</label>
           <input class="form-control {% if new_user_open and 'email' in form_errors %}is-invalid{% endif %}"
-                 type="email" name="email"
+                 type="email" name="email" autocomplete="off"
                  value="{{ form_values.email if (new_user_open and form_values and 'email' in form_values) else '' }}">
           {% if new_user_open and 'email' in form_errors %}<div class="invalid-feedback">{{ form_errors.email }}</div>{% endif %}
           <small class="form-help">ไม่บังคับ — ใส่ไว้เพื่อเปิดรับแจ้งเตือนทางอีเมลได้ภายหลัง</small>
         </div>
         <div class="mb-3"><label class="form-label">ตำแหน่ง</label>
           {% set cur_role = form_values.role if (new_user_open and form_values) else 'admin' %}
-          <select class="form-select" name="role">
-            <option value="admin" {% if cur_role=='admin' %}selected{% endif %}>{{ ROLE_LABELS.get('admin') }}</option>
-            <option value="supervisor" {% if cur_role=='supervisor' %}selected{% endif %}>{{ ROLE_LABELS.get('supervisor') }}</option>
-          </select></div>
+          <select class="form-select" name="role" data-role-select data-staff-emp-target="newUserStaffEmpWrap">
+            {% for r in ROLES %}
+            <option value="{{ r }}" {% if cur_role==r %}selected{% endif %}>{{ ROLE_LABELS.get(r, r) }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="mb-3" id="newUserStaffEmpWrap" style="display:none">
+          <label class="form-label">พนักงานที่ผูกกับบัญชีนี้ *</label>
+          <select class="form-select {% if new_user_open and 'employee_id' in form_errors %}is-invalid{% endif %}" name="employee_id">
+            <option value="">-- เลือกพนักงาน --</option>
+            {% for emp in staff_employee_options %}
+            <option value="{{ emp.id }}"
+                    {% if new_user_open and form_values and form_values.employee_id == emp.id|string %}selected{% endif %}>
+              {{ emp.name }}{% if emp.department %} · {{ emp.department }}{% endif %}
+            </option>
+            {% endfor %}
+          </select>
+          {% if new_user_open and 'employee_id' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.employee_id }}</div>{% endif %}
+          <small class="form-help">บัญชีนี้ login แล้วจะเข้าได้เฉพาะหน้าแจ้งซ่อม ในนามพนักงานที่เลือก</small>
+        </div>
         <div class="mb-3"><label class="form-label">Telegram ID</label>
           <input class="form-control {% if new_user_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"
-                 name="telegram_chat_id"
+                 name="telegram_chat_id" autocomplete="off"
                  value="{{ form_values.telegram_chat_id if (new_user_open and form_values) else '' }}">
           {% if new_user_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback">{{ form_errors.telegram_chat_id }}</div>{% endif %}
         </div>
@@ -1868,7 +1883,7 @@
           <label class="form-label" for="new-user-password">รหัสผ่าน (≥ {{ MIN_PASSWORD_LENGTH }} ตัว)</label>
           <div class="input-group">
             <input class="form-control {% if new_user_open and 'password' in form_errors %}is-invalid{% endif %}"
-                   id="new-user-password" type="password" name="password"
+                   id="new-user-password" type="password" name="password" autocomplete="new-password"
                    minlength="{{ MIN_PASSWORD_LENGTH }}" required>
             <button class="btn btn-outline-secondary" type="button"
                     data-toggle-password="new-user-password" aria-label="แสดง/ซ่อนรหัสผ่าน">
@@ -1881,7 +1896,7 @@
           <label class="form-label" for="new-user-password-confirm">ยืนยันรหัสผ่าน</label>
           <div class="input-group">
             <input class="form-control {% if new_user_open and 'confirm_password' in form_errors %}is-invalid{% endif %}"
-                   id="new-user-password-confirm" type="password" name="confirm_password"
+                   id="new-user-password-confirm" type="password" name="confirm_password" autocomplete="new-password"
                    minlength="{{ MIN_PASSWORD_LENGTH }}" required>
             <button class="btn btn-outline-secondary" type="button"
                     data-toggle-password="new-user-password-confirm" aria-label="แสดง/ซ่อนรหัสผ่าน">
@@ -2133,6 +2148,17 @@ document.querySelectorAll('[data-toggle-password]').forEach(function (btn) {
     input.type = showing ? 'password' : 'text';
     icon.className = showing ? 'bi bi-eye' : 'bi bi-eye-slash';
   });
+});
+
+// Staff role (เพิ่ม/แก้ไขเจ้าหน้าที่): show the "พนักงานที่ผูกกับบัญชีนี้" picker
+// only while "ตำแหน่ง" is set to Staff -- a Manager/Admin account has no
+// employee link at all.
+document.querySelectorAll('[data-role-select]').forEach(function (sel) {
+  var wrap = document.getElementById(sel.getAttribute('data-staff-emp-target'));
+  if (!wrap) return;
+  var sync = function () { wrap.style.display = sel.value === 'staff' ? '' : 'none'; };
+  sel.addEventListener('change', sync);
+  sync();
 });
 
 // Purge confirmation modal: clear password on dismiss, focus on open

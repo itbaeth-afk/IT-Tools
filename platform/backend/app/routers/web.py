@@ -328,6 +328,30 @@ def _grant_full_session(request: Request, user: User, must_change: bool) -> None
     request.session.pop("totp_user_id", None)
 
 
+def _grant_staff_session(request: Request, db: Session, user: User) -> RedirectResponse:
+    """A Staff account (UserRole.STAFF) is a password-login alternative to
+    the QR "Smart Login" flow -- same restricted session shape
+    (employee_session), same single-page allow-list in AuthGuardMiddleware,
+    same logout-after-submit behavior in ticket_new_submit(). Never gets a
+    full dashboard session, must_change_password, or a TOTP challenge --
+    those all belong to the real admin/supervisor session this deliberately
+    never grants."""
+    emp = db.get(Employee, user.employee_id) if user.employee_id else None
+    request.session["employee_session"] = True
+    request.session["employee_id"] = user.employee_id
+    request.session["employee_name"] = emp.name if emp else (user.full_name or user.username)
+    request.session["login_via"] = "staff"
+    return RedirectResponse("/tickets/new", status_code=303)
+
+
+def _employee_login_path(request: Request) -> str:
+    """Where to send an employee_session back to once it ends (row deleted,
+    or a successful ticket submit) -- a Staff (password) login goes back to
+    /login, a QR "Smart Login" session goes back to /login-qr. Must be read
+    BEFORE request.session.clear()."""
+    return "/login" if request.session.get("login_via") == "staff" else "/login-qr"
+
+
 @router.get("/login", response_class=HTMLResponse)
 def login_form(request: Request, db: Session = Depends(get_db)):
     if request.session.get("user"):
@@ -351,6 +375,19 @@ def login_submit(
             "login.html", ctx(request, db, error=result.error),
             status_code=401,
         )
+    if result.user.role == UserRole.STAFF:
+        # Never a full session, never 2FA -- see _grant_staff_session()'s
+        # own doc comment. A staff account with no (or a deleted) linked
+        # employee can't actually reach anything past /tickets/new, so
+        # refuse it here with an actionable message instead of granting a
+        # session that immediately dead-ends.
+        if not result.user.employee_id or not db.get(Employee, result.user.employee_id):
+            return templates.TemplateResponse(
+                "login.html",
+                ctx(request, db, error="บัญชีนี้ยังไม่ได้ผูกกับพนักงาน กรุณาติดต่อผู้ดูแลระบบ"),
+                status_code=401,
+            )
+        return _grant_staff_session(request, db, result.user)
     if result.totp_required:
         # Park the user in a half-session and require the second factor.
         request.session["totp_pending"] = True
@@ -427,6 +464,7 @@ def login_qr_status(request: Request, db: Session = Depends(get_db), token: str 
     request.session["employee_session"] = True
     request.session["employee_id"] = emp.id
     request.session["employee_name"] = emp.name
+    request.session["login_via"] = "qr"
     return {"status": "ok", "redirect": "/tickets/new"}
 
 
@@ -1196,9 +1234,10 @@ def users_new(
     role: str = Form(UserRole.ADMIN),
     telegram_chat_id: str = Form(""),
     email: str = Form(""),
+    employee_id: str = Form(""),
 ):
     values = dict(username=username, full_name=full_name, role=role,
-                  telegram_chat_id=telegram_chat_id, email=email)
+                  telegram_chat_id=telegram_chat_id, email=email, employee_id=employee_id)
     u = username.strip()
     if not u or " " in u:
         return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
@@ -1213,8 +1252,17 @@ def users_new(
     if db.query(User).filter(User.username == u).first():
         return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
                                errors={"username": f"มีผู้ใช้ '{u}' อยู่แล้ว"})
-    if role not in UserRole.ALL:
+    if role not in UserRole.SELECTABLE:
         role = UserRole.ADMIN
+    # Staff is a restricted, ticket-only login (see _grant_staff_session())
+    # -- it must always be tied to a real employee identity, or the account
+    # can never do anything useful once it logs in.
+    linked_employee_id = None
+    if role == UserRole.STAFF:
+        linked_employee_id = int(employee_id) if employee_id.strip().isdigit() else None
+        if not linked_employee_id or not db.get(Employee, linked_employee_id):
+            return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
+                                   errors={"employee_id": "กรุณาเลือกพนักงานที่ผูกกับบัญชีนี้"})
     tg = telegram_chat_id.strip() or None
     if tg and db.query(User).filter(User.telegram_chat_id == tg).first():
         return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
@@ -1223,12 +1271,17 @@ def users_new(
     if em and "@" not in em:
         return _settings_error(request, db, "staff", open_modal="newUserModal", values=values,
                                errors={"email": "รูปแบบอีเมลไม่ถูกต้อง"})
-    force_change_requested = force_change == "1"
+    # A Staff session never reaches /change-password (it's not in
+    # AuthGuardMiddleware's employee_session allow-list) -- forcing this
+    # on would strand the account on next login, so it's never honored for
+    # this role regardless of the checkbox.
+    force_change_requested = force_change == "1" and role != UserRole.STAFF
     db.add(User(
         username=u,
         password_hash=hash_password(password),
         full_name=full_name.strip() or None,
         role=role,
+        employee_id=linked_employee_id,
         telegram_chat_id=tg,
         email=em or None,
         is_active=True,
@@ -1341,13 +1394,13 @@ def users_toggle_notify_email(user_id: int, db: Session = Depends(get_db)):
 @router.post("/users/{user_id}/basic")
 def users_set_basic(user_id: int, request: Request, db: Session = Depends(get_db),
                     full_name: str = Form(""), role: str = Form(...),
-                    email: str = Form("")):
+                    email: str = Form(""), employee_id: str = Form("")):
     """ชื่อจริง + ตำแหน่ง + อีเมล for one account, saved together from the
     'ข้อมูลพื้นฐาน' card in the edit-user modal."""
     user = db.get(User, user_id)
     if not user:
         return flash(_USERS_FLASH_URL, "ไม่พบผู้ใช้", "danger", open_modal=f"editModal-{user_id}")
-    if role not in UserRole.ALL:
+    if role not in UserRole.SELECTABLE:
         return flash(_USERS_FLASH_URL, "ตำแหน่งไม่ถูกต้อง", "danger", open_modal=f"editModal-{user_id}")
     # A lone account in the whole system must stay Manager -- otherwise a
     # solo Admin could lock themselves out of every supervisor-only action
@@ -1361,6 +1414,14 @@ def users_set_basic(user_id: int, request: Request, db: Session = Depends(get_db
             and role != UserRole.ADMIN and not _other_active_admin_exists(db, user.id)):
         return flash(_USERS_FLASH_URL, "เปลี่ยนตำแหน่งไม่ได้ — นี่คือแอดมินคนสุดท้าย", "danger",
                      open_modal=f"editModal-{user_id}")
+    # Staff is a restricted, ticket-only login (see _grant_staff_session())
+    # -- it must always be tied to a real employee identity.
+    if role == UserRole.STAFF:
+        linked_employee_id = int(employee_id) if employee_id.strip().isdigit() else None
+        if not linked_employee_id or not db.get(Employee, linked_employee_id):
+            return flash(_USERS_FLASH_URL, "กรุณาเลือกพนักงานที่ผูกกับบัญชีนี้", "danger",
+                         open_modal=f"editModal-{user_id}")
+        user.employee_id = linked_employee_id
     em = email.strip()
     if em and "@" not in em:
         return _settings_error(request, db, "staff", open_modal=f"editModal-{user_id}",
@@ -2049,10 +2110,11 @@ def ticket_new_form(request: Request, db: Session = Depends(get_db)):
     if is_employee_session:
         emp = db.get(Employee, request.session.get("employee_id"))
         if not emp:
-            # Row was deleted/deactivated after the QR was scanned --
-            # can't self-report as someone who no longer exists.
+            # Row was deleted/deactivated after login -- can't self-report
+            # as someone who no longer exists.
+            target = _employee_login_path(request)
             request.session.clear()
-            return RedirectResponse("/login-qr", status_code=303)
+            return RedirectResponse(target, status_code=303)
         form_values = {
             "reporter_employee_id": emp.id, "reporter_name": emp.name,
             "department": emp.department or "", "branch": emp.branch or "",
@@ -2190,7 +2252,6 @@ def ticket_new_submit(
     reporter_name: str = Form(""),
     reporter_employee_id: str = Form(""),
     department: str = Form(""),
-    action: str = Form("save"),  # "save" | "save_and_new"
 ):
     # Employee self-service session: the reporter identity is NEVER taken
     # from the submitted form (that input is only `disabled` client-side,
@@ -2202,8 +2263,9 @@ def ticket_new_submit(
     if is_employee_session:
         emp = db.get(Employee, request.session.get("employee_id"))
         if not emp:
+            target = _employee_login_path(request)
             request.session.clear()
-            return RedirectResponse("/login-qr", status_code=303)
+            return RedirectResponse(target, status_code=303)
         reporter_name = emp.name
         reporter_employee_id = str(emp.id)
         department = emp.department or ""
@@ -2308,25 +2370,20 @@ def ticket_new_submit(
     from .. import telegram_bot
     telegram_bot._enqueue_new_ticket_admin_pings(db, ticket, assigned)
     db.commit()
-    # Employee self-service: log out immediately after a successful submit
-    # (not just bounce back to a blank /tickets/new still logged in) --
-    # this is very often a shared/walk-up device, not a personal phone, so
-    # the session shouldn't outlive the one report it was scanned in for.
-    # Without this, the next person to use the same device can't even
-    # reach a fresh QR screen until this session times out or someone
-    # remembers to tap "ออกจากระบบ" (see /login-qr's own redirect-away
-    # when an employee_session is already active).
+    # Employee self-service (QR or Staff login alike): log out immediately
+    # after a successful submit (not just bounce back to a blank
+    # /tickets/new still logged in) -- this is very often a shared/walk-up
+    # device, not a personal phone, so the session shouldn't outlive the
+    # one report it was scanned/logged in for. Without this, the next
+    # person to use the same device can't even reach a fresh login screen
+    # until this session times out or someone remembers to tap
+    # "ออกจากระบบ" (see /login-qr's own redirect-away when an
+    # employee_session is already active).
     if is_employee_session:
+        target = _employee_login_path(request)
         request.session.clear()
         return RedirectResponse(
-            f"/login-qr?msg=แจ้งปัญหา {ticket.code} เรียบร้อยแล้ว ทีม IT จะดำเนินการต่อไป&kind=success",
-            status_code=303,
-        )
-    # "บันทึก + เปิดใบใหม่" path — bursty intake (admin filing 5 calls
-    # back-to-back) gets to skip the detail page + back-button bounce.
-    if action == "save_and_new":
-        return RedirectResponse(
-            f"/tickets/new?msg=บันทึก {ticket.code} เรียบร้อย พร้อมรับใบใหม่&kind=success",
+            f"{target}?msg=แจ้งปัญหา {ticket.code} เรียบร้อยแล้ว ทีม IT จะดำเนินการต่อไป&kind=success",
             status_code=303,
         )
     return RedirectResponse(f"/tickets/{ticket.id}?msg=สร้างใบงานเรียบร้อย&kind=success",
@@ -3871,10 +3928,21 @@ def _employees_for_picker(db: Session):
 
 @router.get("/assets/new", response_class=HTMLResponse)
 def asset_new_form(request: Request, db: Session = Depends(get_db)):
+    # Default the "ประเภทอุปกรณ์" select to whatever type was added most
+    # recently (system-wide, not per-admin) rather than always "PC" --
+    # bulk-entering a batch of the same equipment is the common case.
+    last_type = (
+        db.query(Asset.asset_type)
+        .order_by(Asset.id.desc())
+        .filter(Asset.asset_type.isnot(None))
+        .first()
+    )
+    default_asset_type = last_type[0] if last_type else AssetType.PC
     return templates.TemplateResponse(
         "asset_form.html",
         ctx(request, db, asset=None, mode="new",
             employees=_employees_for_picker(db),
+            default_asset_type=default_asset_type,
             antiviruses=db.query(Antivirus).order_by(Antivirus.name).all()),
     )
 
@@ -4624,22 +4692,17 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         }
 
     # Endpoint Control tab data (supervisor only) -- same "compute on every
-    # tab, not just when active" reasoning as purge_ctx/ai_ctx above.
-    # `blockedExtensions` isn't exposed in this first pass -- it stays at
-    # the default (.exe/.msi) until a later pass adds it to the form.
-    # Only rule/notify config lives here now -- the device browser + per-
-    # device log-pull UI moved to its own page (/endpoint-control), since
-    # a card-per-device grid with drill-in detail doesn't fit a Bootstrap
-    # tab pane well. This tab just links out to that page.
+    # tab, not just when active" reasoning as purge_ctx/ai_ctx above. Only
+    # two genuine central concerns live here (see CLAUDE.md "Endpoint
+    # Control" Phase 4): whether a block/install-activity event pings the
+    # bell/Telegram, and how long a pulled log sticks around. Block rules
+    # themselves are local-primary (each device's own dashboard) and the
+    # device browser + per-device log-pull UI moved to its own page
+    # (/endpoint-control) -- this tab just links out to that page.
     endpoint_ctx: dict = {}
     if session_role == "supervisor":
-        endpoint_rules = endpoint_control.get_rules(db)
         endpoint_ctx = {
-            "endpoint_rules_enabled": endpoint_rules["enabled"],
-            "endpoint_notify_enabled": endpoint_rules.get("notifyEnabled", True),
-            "endpoint_trusted_folders": "\n".join(endpoint_rules["trustedFolders"]),
-            "endpoint_blocked_filenames": "\n".join(endpoint_rules["blockedFilenames"]),
-            "endpoint_command_patterns": "\n".join(endpoint_rules["commandPatterns"]),
+            "endpoint_notify_enabled": endpoint_control.notify_enabled(db),
             "endpoint_export_ttl_hours": endpoint_control.get_export_ttl_hours(db),
         }
 
@@ -4652,7 +4715,8 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         active_branches=active_branches,
         antiviruses=antiviruses,
         topics=topics,
-        ROLES=UserRole.ALL,
+        ROLES=UserRole.SELECTABLE,
+        staff_employee_options=_employees_for_picker(db),
         utc_now=datetime.utcnow(),
         system=system_ctx,
         MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH,
@@ -4705,30 +4769,19 @@ def _settings_error(
 # See CLAUDE.md "Endpoint Control". Business logic lives in
 # endpoint_control.py, shared with the device-facing API in routers/endpoint.py.
 
-@router.post("/settings/endpoint/rules")
-def settings_endpoint_rules_save(
+@router.post("/settings/endpoint/notify")
+def settings_endpoint_notify_save(
     request: Request,
     db: Session = Depends(get_db),
-    enabled: str = Form(default=""),
     notify_enabled: str = Form(default=""),
-    trusted_folders: str = Form(default=""),
-    blocked_filenames: str = Form(default=""),
-    command_patterns: str = Form(default=""),
 ):
+    """The one remaining org-wide switch for block/install-activity
+    alerts -- block rules themselves are local-primary now (see
+    CLAUDE.md "Endpoint Control" Phase 4), not editable from here."""
     require_supervisor(request, db)
-
-    def _lines(text: str) -> list[str]:
-        return [line.strip() for line in text.splitlines() if line.strip()]
-
-    rules = endpoint_control.get_rules(db)
-    rules["enabled"] = enabled == "1"
-    rules["notifyEnabled"] = notify_enabled == "1"
-    rules["trustedFolders"] = _lines(trusted_folders)
-    rules["blockedFilenames"] = _lines(blocked_filenames)
-    rules["commandPatterns"] = _lines(command_patterns)
-    endpoint_control.set_rules(db, rules)
+    endpoint_control.set_notify_enabled(db, notify_enabled == "1")
     db.commit()
-    return flash("/settings?tab=endpoint", "บันทึกกฎการบล็อกแล้ว")
+    return flash("/settings?tab=endpoint", "บันทึกการตั้งค่าแจ้งเตือนแล้ว")
 
 
 @router.post("/settings/endpoint/export-ttl")
@@ -4746,21 +4799,47 @@ def settings_endpoint_export_ttl_save(
 
 
 @router.post("/settings/endpoint/request-export")
-def settings_endpoint_request_export(
+async def settings_endpoint_request_export(
     request: Request,
     db: Session = Depends(get_db),
     asset_id: int = Form(...),
     date_from: str = Form(...),
     date_to: str = Form(...),
-    back: str = Form(default="/settings?tab=endpoint"),
 ):
+    """JS/`fetch`-driven, not a normal form POST -- see CLAUDE.md
+    "Endpoint Control" Phase 3 UI/UX. A normal form submit would freeze
+    the tab until the device replies (up to the client-side poll window
+    below), so `endpoint_control_detail.html` fires this in the
+    background and animates its own progress bar via the status route
+    right after it, letting the admin navigate away immediately. Returns
+    JSON, never a redirect.
+    """
     me = require_supervisor(request, db)
     asset = db.get(Asset, asset_id)
     parsed_from, parsed_to = parse_date(date_from), parse_date(date_to)
     if not asset or not parsed_from or not parsed_to or parsed_from > parsed_to:
-        return flash(back, "ช่วงวันที่ไม่ถูกต้อง", "danger")
-    endpoint_control.request_log_export(db, asset.id, me.id, parsed_from, parsed_to)
-    return flash(back, "ส่งคำขอดึงข้อมูลแล้ว — เครื่องจะอัปโหลดข้อมูลในรอบ poll ถัดไป")
+        return {"ok": False, "error": "ช่วงวันที่ไม่ถูกต้อง"}
+    export = endpoint_control.request_log_export(db, asset.id, me.id, parsed_from, parsed_to)
+    connected = endpoint_control.is_connected(asset.serial_number)
+    if connected:
+        # Fire-and-forget from this route's point of view -- the reply
+        # (export_result) lands on the websocket handler independently of
+        # this request, whenever it arrives; the admin's browser learns
+        # about it by polling the status route below, not by this call
+        # waiting on it.
+        await endpoint_control.push_export_request(export, asset.serial_number)
+    return {"ok": True, "exportId": export.id, "connected": connected}
+
+
+@router.get("/settings/endpoint/export/{export_id}/status")
+def settings_endpoint_export_status(export_id: int, request: Request, db: Session = Depends(get_db)):
+    """Polled every ~1-2s by `endpoint_control_detail.html` while its
+    progress bar is animating -- see the route above."""
+    require_supervisor(request, db)
+    export = db.get(EndpointLogExport, export_id)
+    if not export:
+        return {"status": "not_found"}
+    return {"status": export.status, "error": export.error if export.status == EndpointLogExportStatus.FAILED else None}
 
 
 @router.get("/settings/endpoint/export/{export_id}/download")
@@ -4785,7 +4864,15 @@ def endpoint_control_list(request: Request, db: Session = Depends(get_db)):
     serial_number), icon by asset_type, owner + online/offline at a
     glance. Click through to endpoint_control_detail for the actual
     management actions. Supervisor-only -- also enforced at the
-    middleware level (see AuthGuardMiddleware.SUPERVISOR_PREFIXES)."""
+    middleware level (see AuthGuardMiddleware.SUPERVISOR_PREFIXES).
+
+    "Online" is a live check against the in-process websocket registry
+    (endpoint_control.is_connected) -- see CLAUDE.md "Endpoint Control"
+    Phase 3, redesigned -- not a last-poll timestamp, so this page needs
+    no loading state of its own: a plain reload already reflects live
+    status, which is why the template just has a "รีเฟรช" link rather than
+    a progress indicator.
+    """
     require_supervisor(request, db)
     assets = (
         db.query(Asset)
@@ -4796,8 +4883,9 @@ def endpoint_control_list(request: Request, db: Session = Depends(get_db)):
     devices = [
         {
             "asset": a,
-            "online": endpoint_control.is_online(statuses.get(a.id)),
-            "last_seen_at": statuses.get(a.id),
+            "online": endpoint_control.is_connected(a.serial_number),
+            "last_seen_at": statuses[a.id].last_seen_at if a.id in statuses else None,
+            "process_control_enabled": statuses[a.id].process_control_enabled if a.id in statuses else None,
         }
         for a in assets
     ]
@@ -4812,7 +4900,7 @@ def endpoint_control_detail(asset_id: int, request: Request, db: Session = Depen
     asset = db.get(Asset, asset_id)
     if not asset:
         return flash("/endpoint-control", "ไม่พบเครื่องนี้", "danger")
-    last_seen_at = endpoint_control.device_statuses(db, [asset_id]).get(asset_id)
+    status_row = endpoint_control.device_statuses(db, [asset_id]).get(asset_id)
     exports = (
         db.query(EndpointLogExport)
         .filter(EndpointLogExport.asset_id == asset_id)
@@ -4823,8 +4911,9 @@ def endpoint_control_detail(asset_id: int, request: Request, db: Session = Depen
     return templates.TemplateResponse(
         "endpoint_control_detail.html",
         ctx(request, db, asset=asset,
-            online=endpoint_control.is_online(last_seen_at),
-            last_seen_at=last_seen_at,
+            online=endpoint_control.is_connected(asset.serial_number),
+            last_seen_at=status_row.last_seen_at if status_row else None,
+            process_control_enabled=status_row.process_control_enabled if status_row else None,
             exports=exports, alerts=alerts,
             EndpointLogExportStatus=EndpointLogExportStatus),
     )

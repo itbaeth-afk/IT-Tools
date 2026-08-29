@@ -638,8 +638,14 @@ class WebNotificationKind:
     WARRANTY_EXPIRING = "warranty_expiring"   # ประกันใกล้หมดอายุ / หมดอายุแล้ว
     ANTIVIRUS_EXPIRING = "antivirus_expiring" # Antivirus ใกล้หมดอายุ / หมดอายุแล้ว
     ENDPOINT_BLOCKED = "endpoint_blocked"     # เครื่องพยายามติดตั้งโปรแกรมที่ถูกบล็อก
+    # A Process Control disable-or-pause -> [installs happened] -> re-enable
+    # cycle just completed on the dashboard (see CLAUDE.md "Endpoint Control"
+    # Phase 3, redesigned) -- carries the Pause Review diff, not a per-block
+    # stream. Distinct from ENDPOINT_BLOCKED (a single blocked attempt).
+    ENDPOINT_INSTALL_ACTIVITY = "endpoint_install_activity"
     ALL = (TICKET_ASSIGNED, TICKET_STATUS, TICKET_COMMENT, ASSET_PENDING, SYSTEM,
-           WARRANTY_EXPIRING, ANTIVIRUS_EXPIRING, ENDPOINT_BLOCKED)
+           WARRANTY_EXPIRING, ANTIVIRUS_EXPIRING, ENDPOINT_BLOCKED,
+           ENDPOINT_INSTALL_ACTIVITY)
 
 
 class Notification(Base):
@@ -726,19 +732,29 @@ class EndpointLogExport(Base):
 
 
 class EndpointDeviceStatus(Base):
-    """Last time a device's endpoint-control service successfully polled
-    `GET /api/endpoint/rules` -- the only online/offline signal the server
-    has, and only meaningful once that service is actually network-enabled
-    (see CLAUDE.md "Endpoint Control" -- not done yet as of this table's
-    introduction, so every device reads as offline/unknown until then,
-    which is an accepted, explicitly-requested "best effort" outcome, not
-    a bug). A separate one-row-per-asset table rather than a new column on
-    `Asset` specifically so it needs no `ALTER TABLE` on an existing
-    deployment -- `create_all()` makes this table for free.
+    """Last-seen audit trail for a device's `/api/endpoint/ws` connection
+    -- see CLAUDE.md "Endpoint Control". "Online" itself is the live
+    websocket registry (`endpoint_control.is_connected()`), not this row;
+    `last_seen_at` is kept alongside it as a passive record of when the
+    device last actually connected. A separate one-row-per-asset table
+    rather than new columns on `Asset` specifically so it needs no
+    `ALTER TABLE` on an existing deployment for the original column --
+    `create_all()` makes this table for free (though `process_control_enabled`,
+    added later, does need one -- see the DB migration note next to it).
+
+    `process_control_enabled` is a **read-only status report**, not a
+    remote control -- the device's own local dashboard is still the sole
+    place enforcement is actually turned on/off (Phase 3's local-primary
+    pivot); this column only lets a Manager *see* which devices currently
+    have it on, for pilot-vs-fleet visibility. `None` means "never
+    reported" (a device that hasn't sent a `status` message yet, e.g. one
+    running an older build of the dashboard, or one that just connected
+    for the first time before its first status push arrives).
     """
     __tablename__ = "endpoint_device_status"
     asset_id = Column(Integer, ForeignKey("assets.id"), primary_key=True)
     last_seen_at = Column(DateTime, index=True)
+    process_control_enabled = Column(Boolean, nullable=True)
 
     asset = relationship("Asset")
 
@@ -774,8 +790,18 @@ class ApiToken(Base):
 class UserRole:
     SUPERVISOR = "supervisor"   # หัวหน้า — can reassign work to anyone
     ADMIN = "admin"             # แอดมิน — handles tickets
+    # Password-login alternative to the QR "Smart Login" employee flow (see
+    # web.py's _grant_staff_session()) -- same restricted single-page
+    # session, just for an employee who has real login credentials instead
+    # of scanning a QR code. Deliberately excluded from ALL: a staff account
+    # is never eligible for ticket assignment/workload/the assignee picker,
+    # only ALL (real IT staff) feeds those queries.
+    STAFF = "staff"
     ALL = (SUPERVISOR, ADMIN)
-    LABELS = {SUPERVISOR: "Manager", ADMIN: "Admin"}
+    # Every role a UI role-picker may offer (adding STAFF here, not to ALL,
+    # keeps every assignment/eligibility query below untouched).
+    SELECTABLE = (SUPERVISOR, ADMIN, STAFF)
+    LABELS = {SUPERVISOR: "Manager", ADMIN: "Admin", STAFF: "Staff"}
 
 
 # Tunables for the failed-login lockout policy.
@@ -830,6 +856,11 @@ class User(Base):
     # set -- unlike Telegram there's no address until an admin types one in.
     email = Column(String(200))
     notify_email = Column(Boolean, default=False, nullable=False)
+    # Only meaningful when role == STAFF -- links this restricted,
+    # ticket-only login to the Employee identity ticket_new should file
+    # under (see _grant_staff_session() in web.py, which reuses the exact
+    # same employee_session flow the QR "Smart Login" already grants).
+    employee_id = Column(Integer, ForeignKey("employees.id"))
     # Uploaded signature image (for the F-IT-01 print) -- stored as raw
     # bytes in the DB rather than on disk, since app containers have no
     # persistent volume for arbitrary uploads (only ../docs is mounted,

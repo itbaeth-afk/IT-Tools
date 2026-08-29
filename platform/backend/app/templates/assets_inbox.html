@@ -413,7 +413,11 @@
   function fireRowAction(actionValue, id) {
     rowActionInput.value = actionValue;
     rowIdsInput.value = id;
-    rowForm.submit();
+    // requestSubmit(), not submit() -- the latter doesn't dispatch a real
+    // "submit" event, so the double-submit guard in base.html (which
+    // listens for that event to disable buttons mid-request) would never
+    // see this and could let a fast double-click fire the action twice.
+    rowForm.requestSubmit();
   }
   document.querySelectorAll('.row-approve-btn').forEach(b => {
     b.addEventListener('click', () => {
