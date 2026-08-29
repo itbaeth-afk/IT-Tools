@@ -133,7 +133,11 @@ export default function AssetSyncPage(): JSX.Element {
       if (optionsResult.ok) {
         setOptions(optionsResult)
       } else {
-        setLoadError(t('assetSync.errors.serverUnreachable'))
+        setLoadError(
+          optionsResult.error === 'not_configured'
+            ? t('assetSync.errors.notConfigured')
+            : t('assetSync.errors.serverUnreachable')
+        )
         setLoading(false)
         return
       }
