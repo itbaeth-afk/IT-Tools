@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import subprocess
 from collections import OrderedDict
 import urllib.parse
@@ -4704,6 +4705,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         endpoint_ctx = {
             "endpoint_notify_enabled": endpoint_control.notify_enabled(db),
             "endpoint_export_ttl_hours": endpoint_control.get_export_ttl_hours(db),
+            "endpoint_api_key_set": bool(runtime_config.endpoint_api_token(db)),
         }
 
     return dict(
@@ -4796,6 +4798,32 @@ def settings_endpoint_export_ttl_save(
     endpoint_control.set_export_ttl_hours(db, ttl_hours)
     db.commit()
     return flash("/settings?tab=endpoint", "บันทึกระยะเวลาหมดอายุของไฟล์แล้ว")
+
+
+@router.post("/settings/endpoint/api-key/generate")
+def settings_endpoint_api_key_generate(request: Request, db: Session = Depends(get_db)):
+    """"Generate Api Key" -- see runtime_config.KEY_ENDPOINT_API_TOKEN's own
+    doc comment for why this is one shared value for every Endpoint Smart
+    Guard install, not per-device: regenerating invalidates whatever was
+    there before, everywhere, immediately (an org-wide kill switch if a
+    device's key file ever leaks). The raw value is rendered directly into
+    this one response only -- shown/downloadable exactly once, same "shown
+    once, never retrievable again" convention as the web admin's own
+    recovery code / TOTP setup secret -- and is never persisted anywhere
+    except this DB row (which the auth checks compare against directly,
+    same as the static .env token; not hashed, matching how that static
+    token and other DB-stored secrets like the SMTP password already work
+    in this app)."""
+    require_supervisor(request, db)
+    raw_token = secrets.token_urlsafe(32)
+    runtime_config.set_value(db, runtime_config.KEY_ENDPOINT_API_TOKEN, raw_token)
+    db.commit()
+    return templates.TemplateResponse(
+        "settings.html",
+        ctx(request, db, **_settings_page_ctx(request, db, "endpoint"),
+            generated_api_key=raw_token,
+            generated_api_key_server_url=runtime_config.app_url(db)),
+    )
 
 
 @router.post("/settings/endpoint/request-export")

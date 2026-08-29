@@ -31,7 +31,7 @@ new endpoints (see CLAUDE.md "Endpoint Control" risk notes).
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
-from .. import endpoint_control
+from .. import endpoint_control, runtime_config
 from ..config import get_settings
 from ..database import SessionLocal, get_db
 from ..models import Asset, EndpointLogExport, EndpointLogExportStatus
@@ -56,7 +56,7 @@ def require_device_auth(request: Request, db: Session = Depends(get_db)) -> None
             return
 
     token = request.query_params.get("token")
-    if token and token == settings.api_token:
+    if token and (token == settings.api_token or token == runtime_config.endpoint_api_token(db)):
         return
 
     raise HTTPException(status_code=401, detail="Unauthorized")
@@ -122,8 +122,11 @@ async def device_ws(websocket: WebSocket, serial: str, token: str = ""):
     persistent connection replaces polling here (avoids a LocalSystem/
     background-process-style fixed-interval outbound call, which reads as
     AV-suspicious beaconing regardless of payload). Auth is the query-param
-    static secret only -- a background dashboard process has no browser
-    session/Bearer token to present here, unlike the REST routes above.
+    shared secret only (either the static .env API_TOKEN, or the DB-backed,
+    Manager-regeneratable one from "Generate Api Key" -- see
+    runtime_config.KEY_ENDPOINT_API_TOKEN) -- a background dashboard
+    process has no browser session/Bearer token to present here, unlike
+    the REST routes above.
 
     On connect: stamps `last_seen_at` (passive audit trail -- see
     endpoint_control.touch_device_status) and immediately pushes any
@@ -137,10 +140,13 @@ async def device_ws(websocket: WebSocket, serial: str, token: str = ""):
         endpoint_control.set_enforcement_status).
       * `ping` -- a lightweight keepalive; replies `pong`.
     """
-    if not serial or token != settings.api_token:
-        await websocket.close(code=4401)
-        return
     with SessionLocal() as db:
+        token_ok = bool(token) and (
+            token == settings.api_token or token == runtime_config.endpoint_api_token(db)
+        )
+        if not serial or not token_ok:
+            await websocket.close(code=4401)
+            return
         asset = db.query(Asset).filter(Asset.serial_number == serial).first()
         if not asset:
             await websocket.close(code=4404)

@@ -1430,6 +1430,65 @@
             </form>
           </div>
         </div>
+
+        {# ── Generate Api Key ── #}
+        <div class="card mb-3">
+          <div class="card-body">
+            <h2 class="card-title h5"><i class="bi bi-key"></i> Generate Api Key</h2>
+            <p class="small text-muted">
+              ใช้สำหรับให้แอป Endpoint Smart Guard บนเครื่องพนักงานเชื่อมต่อกับเซิร์ฟเวอร์นี้ —
+              ทุกเครื่องใช้ไฟล์เดียวกัน การสร้างใหม่จะทำให้ไฟล์เก่าใช้งานไม่ได้ทันทีทุกเครื่อง
+              จึงต้องแจกไฟล์ใหม่ให้ทุกเครื่องที่ยังใช้ไฟล์เดิมอยู่
+            </p>
+
+            {% if generated_api_key %}
+            <div class="alert alert-warning">
+              <p class="fw-semibold mb-2">
+                <i class="bi bi-exclamation-triangle"></i>
+                จะแสดง/ดาวน์โหลดได้ครั้งนี้ครั้งเดียว — เก็บไฟล์ไว้ให้เรียบร้อยก่อนออกจากหน้านี้
+              </p>
+              <button type="button" class="btn btn-dark btn-sm" id="downloadApiKeyBtn">
+                <i class="bi bi-download"></i> ดาวน์โหลดไฟล์ Api Key
+              </button>
+            </div>
+            <script>
+              (function () {
+                var btn = document.getElementById('downloadApiKeyBtn');
+                if (!btn) return;
+                btn.addEventListener('click', function () {
+                  var payload = {
+                    serverUrl: {{ generated_api_key_server_url | tojson }},
+                    token: {{ generated_api_key | tojson }}
+                  };
+                  var encoded = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
+                  var a = document.createElement('a');
+                  a.href = 'data:application/octet-stream;base64,' + encoded;
+                  a.download = 'endpoint-smart-guard.itkey';
+                  document.body.appendChild(a);
+                  a.click();
+                  document.body.removeChild(a);
+                });
+              })();
+            </script>
+            {% endif %}
+
+            <p class="small mb-3">
+              สถานะ:
+              {% if endpoint_api_key_set %}
+                <span class="badge bg-success">ตั้งค่าไว้แล้ว</span>
+              {% else %}
+                <span class="badge bg-secondary">ยังไม่ได้ตั้งค่า</span>
+              {% endif %}
+            </p>
+
+            <form method="post" action="/settings/endpoint/api-key/generate"
+                  {% if endpoint_api_key_set %}onsubmit="return confirm('การสร้าง Api Key ใหม่จะทำให้ไฟล์เก่าใช้งานไม่ได้ทันทีทุกเครื่อง ต้องแจกไฟล์ใหม่ให้ทุกเครื่องอีกครั้ง ยืนยันหรือไม่?')"{% endif %}>
+              <button type="submit" class="btn btn-primary btn-sm">
+                <i class="bi bi-key"></i> Generate Api Key
+              </button>
+            </form>
+          </div>
+        </div>
       </div>
 
       <div class="col-12 col-lg-5">

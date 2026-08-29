@@ -43,6 +43,15 @@ KEY_SMTP_USE_TLS = "smtp_use_tls"
 KEY_SMTP_USE_SSL = "smtp_use_ssl"
 
 KEY_APP_URL = "app_url"
+
+# Shared secret the Endpoint Smart Guard dashboard authenticates with (see CLAUDE.md "Endpoint
+# Smart Guard: single unified program" -> "Generate Api Key"). Deliberately ONE value shared by
+# every device, not per-device -- explicit user decision: regenerating invalidates the previous
+# value everywhere at once (an org-wide "kill switch" if a device's key file ever leaks), and
+# every device just re-imports whatever file was most recently generated. Checked ALONGSIDE (not
+# instead of) the static .env API_TOKEN wherever device auth happens, so already-deployed
+# PowerShell collector .exe builds (which only know the static token) keep working untouched.
+KEY_ENDPOINT_API_TOKEN = "endpoint_api_token"
 KEY_APP_NAME = "app_name"
 
 # Look-and-feel of the app name shown in the sidebar / login / QR pages.
@@ -127,6 +136,14 @@ def _as_int(s: str, default: int) -> int:
 # === typed getters: DB-first, env-fallback =================================
 def telegram_token(db: Session) -> str:
     return get_value(db, KEY_TELEGRAM_TOKEN) or _env.telegram_bot_token
+
+
+def endpoint_api_token(db: Session) -> str:
+    """The current Endpoint Smart Guard shared key, or '' if none has ever
+    been generated -- unlike telegram_token()/smtp_config() there is no env
+    fallback here, since this value only ever exists as a Manager-generated
+    DB row (see KEY_ENDPOINT_API_TOKEN's own doc comment)."""
+    return get_value(db, KEY_ENDPOINT_API_TOKEN)
 
 
 def telegram_bot_username(db: Session) -> str:

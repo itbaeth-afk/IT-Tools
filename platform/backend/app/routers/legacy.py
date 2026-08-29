@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from .. import runtime_config
 from ..assignment import eligible_admins, web_notify
 from ..config import get_settings
 from ..database import get_db
@@ -415,8 +416,9 @@ async def exec_endpoint(request: Request, db: Session = Depends(get_db)):
         raw = auth_header[7:].strip()
         bearer_user = resolve_bearer(db, raw)
 
-    legacy_token_ok = (
-        params.get("token") and params["token"] == settings.api_token
+    legacy_token_ok = bool(params.get("token")) and (
+        params["token"] == settings.api_token
+        or params["token"] == runtime_config.endpoint_api_token(db)
     )
 
     if not bearer_user and not legacy_token_ok:
