@@ -41,6 +41,12 @@ desktop.ini
 client/ITAssetSync.exe
 client/build/
 client/output/
+
+# --- Bundled installer output (repo root) -------------------------------------
+# Where client/installer.iss's compiled ITAssetSync-Setup-vX.X.exe (and any
+# unpacked dashboard build copied there for convenience) get placed when built
+# with an explicit /O override pointed at the repo root instead of client/output/.
+/output/
 # Scratch copy build.ps1 writes with config.json's token baked in as base64;
 # normally self-deletes, but a locked-file cleanup failure can leave it behind.
 client/_ITAssetSync.build.ps1
