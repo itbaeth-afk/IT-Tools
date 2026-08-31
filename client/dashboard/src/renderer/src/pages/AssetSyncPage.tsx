@@ -38,7 +38,14 @@ function InfoRow({ icon: Icon, label, value }: InfoRowProps): JSX.Element {
       <Icon size={16} className="mt-0.5 shrink-0 text-ink-700" />
       <div className="min-w-0">
         <p className="text-xs text-ink-500">{label}</p>
-        <p className="truncate text-sm font-medium text-ink-900">{value || '-'}</p>
+        {/* title= gives every field (not just the ones that happen to overflow, like a
+            multi-drive Storage string) a native hover tooltip with the untruncated value --
+            same idea as CLAUDE.md's "why storage_capacity has to stay a wide column" note for
+            the web dashboard's own tables, applied here since this card can't grow wide enough
+            for the longest possible values without breaking the grid layout. */}
+        <p className="truncate text-sm font-medium text-ink-900" title={value || '-'}>
+          {value || '-'}
+        </p>
       </div>
     </div>
   )
