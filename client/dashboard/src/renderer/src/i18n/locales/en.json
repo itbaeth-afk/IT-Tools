@@ -335,6 +335,8 @@
     "stockOnly": "Register as stock (no owner yet)",
     "antivirusTitle": "Antivirus",
     "noExpiry": "No expiry date",
+    "serverLoading": "Connecting to the central server...",
+    "serverErrorTitle": "Owner information unavailable",
     "lockedTitle": "This machine already has an owner",
     "lockedBody": "Registered to {{name}} ({{department}}). Ask an administrator to transfer or release this machine first.",
     "submit": "Send to server",

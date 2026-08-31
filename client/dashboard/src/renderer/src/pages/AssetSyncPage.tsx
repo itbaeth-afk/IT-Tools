@@ -78,6 +78,15 @@ type SubmitState =
 
 type SyncState = { phase: 'idle' } | { phase: 'syncing' } | { phase: 'error'; message: string }
 
+// The hardware card above is 100% local (WMI, via getSystemInfo()) and must always render on its
+// own -- it doesn't need the central server at all. Only the owner-assignment section below it
+// (departments/branches/employee list, and whether this machine already has an owner on file)
+// genuinely depends on reaching the server, so THAT section alone tracks this state, separately
+// from the local-hardware-info `loading`/`loadError` below. This was a real reported bug: the
+// page used to Promise.all() both together and threw away the already-fetched local hardware
+// info the moment the server was unreachable, showing nothing but a full-page connection error.
+type ServerState = { phase: 'loading' } | { phase: 'ok' } | { phase: 'error'; message: string }
+
 export default function AssetSyncPage(): JSX.Element {
   const { t } = useTranslation()
   const [systemInfo, setSystemInfo] = useState<AssetSystemInfo | null>(null)
@@ -85,10 +94,19 @@ export default function AssetSyncPage(): JSX.Element {
   const [existingAsset, setExistingAsset] = useState<ExistingAssetRecord | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [serverState, setServerState] = useState<ServerState>({ phase: 'loading' })
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [submitState, setSubmitState] = useState<SubmitState>({ phase: 'idle' })
   const [syncState, setSyncState] = useState<SyncState>({ phase: 'idle' })
   const [syncedFlag, setSyncedFlag] = useState(false)
+
+  const resolveErrorMessage = (error: string, message?: string): string => {
+    if (error === 'not_configured') return t('assetSync.errors.notConfigured')
+    if (error === 'server_not_authentic' || error === 'network_error') {
+      return t('assetSync.errors.serverUnreachable')
+    }
+    return message ?? t('assetSync.errors.generic')
+  }
 
   // Shared by the initial load and the manual "Sync latest" button -- always applies whatever
   // the server's own getAsset() reply says, discarding anything stale (or, for the sync button,
@@ -117,15 +135,35 @@ export default function AssetSyncPage(): JSX.Element {
     )
   }
 
+  // Fetches departments/branches/employee list + this machine's existing-owner record. Shared by
+  // the initial load and the manual "Sync latest" button -- returns the resulting ServerState
+  // rather than setting it directly, so a caller (the sync button) can layer its own
+  // syncing/synced UI on top of the same underlying fetch.
+  const loadServerData = async (
+    info: AssetSystemInfo
+  ): Promise<{ phase: 'ok' } | { phase: 'error'; message: string }> => {
+    const optionsResult = await window.api.assetSync.getOptions()
+    if (!optionsResult.ok) {
+      return { phase: 'error', message: resolveErrorMessage(optionsResult.error, optionsResult.message) }
+    }
+    setOptions(optionsResult)
+    const assetResult = await window.api.assetSync.getAsset(info.SerialNumber)
+    if (!assetResult.ok) {
+      return { phase: 'error', message: resolveErrorMessage(assetResult.error, assetResult.message) }
+    }
+    applyAssetResult(assetResult.asset)
+    return { phase: 'ok' }
+  }
+
   useEffect(() => {
     let cancelled = false
     async function load(): Promise<void> {
       setLoading(true)
       setLoadError(null)
-      const [info, optionsResult] = await Promise.all([
-        window.api.assetSync.getSystemInfo(),
-        window.api.assetSync.getOptions()
-      ])
+      // Local hardware info (WMI, via getSystemInfo()) never touches the server -- fetch and
+      // display it on its own first, so it always renders even if the server below is
+      // unreachable or not yet configured.
+      const info = await window.api.assetSync.getSystemInfo()
       if (cancelled) return
       if (!info || !info.SerialNumber) {
         setLoadError(t('assetSync.errors.noSerial'))
@@ -133,23 +171,11 @@ export default function AssetSyncPage(): JSX.Element {
         return
       }
       setSystemInfo(info)
-      if (optionsResult.ok) {
-        setOptions(optionsResult)
-      } else {
-        setLoadError(
-          optionsResult.error === 'not_configured'
-            ? t('assetSync.errors.notConfigured')
-            : t('assetSync.errors.serverUnreachable')
-        )
-        setLoading(false)
-        return
-      }
-      const assetResult = await window.api.assetSync.getAsset(info.SerialNumber)
-      if (cancelled) return
-      if (assetResult.ok) {
-        applyAssetResult(assetResult.asset)
-      }
       setLoading(false)
+      setServerState({ phase: 'loading' })
+      const result = await loadServerData(info)
+      if (cancelled) return
+      setServerState(result)
     }
     void load()
     return () => {
@@ -160,24 +186,22 @@ export default function AssetSyncPage(): JSX.Element {
   const hasOwner = !!existingAsset?.User
   const isLocked = hasOwner
 
-  // Manual, on-demand only -- no polling/interval. See CLAUDE.md-adjacent bug report: an admin
-  // renewing antivirus info or releasing ownership from the web dashboard doesn't reach a
-  // technician's already-open System Info page until they explicitly ask for the latest state.
+  // Manual, on-demand only -- no polling/interval. Serves two purposes: (1) see CLAUDE.md-adjacent
+  // bug report -- an admin renewing antivirus info or releasing ownership from the web dashboard
+  // doesn't reach a technician's already-open System Info page until they explicitly ask for the
+  // latest state; (2) doubles as a "retry connecting" action when the initial load's serverState
+  // came back 'error' (e.g. Central server wasn't reachable yet on launch).
   const handleSync = async (): Promise<void> => {
     if (!systemInfo) return
     setSyncState({ phase: 'syncing' })
-    const result = await window.api.assetSync.getAsset(systemInfo.SerialNumber)
-    if (result.ok) {
-      applyAssetResult(result.asset)
+    const result = await loadServerData(systemInfo)
+    setServerState(result)
+    if (result.phase === 'ok') {
       setSyncState({ phase: 'idle' })
       setSyncedFlag(true)
       setTimeout(() => setSyncedFlag(false), 2500)
-    } else if (result.error === 'server_not_authentic') {
-      setSyncState({ phase: 'error', message: t('assetSync.errors.serverUnreachable') })
-    } else if (result.error === 'not_configured') {
-      setSyncState({ phase: 'error', message: t('assetSync.errors.notConfigured') })
     } else {
-      setSyncState({ phase: 'error', message: result.message ?? t('assetSync.errors.generic') })
+      setSyncState({ phase: 'error', message: result.message })
     }
   }
 
@@ -329,7 +353,24 @@ export default function AssetSyncPage(): JSX.Element {
         </div>
       </div>
 
-      {isLocked ? (
+      {serverState.phase === 'loading' && (
+        <div className="glass-panel flex h-24 items-center justify-center gap-2 p-5 text-sm text-ink-500">
+          <RefreshCw size={16} className="animate-spin" />
+          {t('assetSync.serverLoading')}
+        </div>
+      )}
+
+      {serverState.phase === 'error' && (
+        <div className="glass-panel flex items-start gap-3 p-5">
+          <AlertTriangle size={20} className="mt-0.5 shrink-0 text-amber-600" />
+          <div>
+            <h2 className="text-sm font-semibold text-ink-900">{t('assetSync.serverErrorTitle')}</h2>
+            <p className="mt-1 text-sm text-ink-500">{serverState.message}</p>
+          </div>
+        </div>
+      )}
+
+      {serverState.phase === 'ok' && (isLocked ? (
         <div className="glass-panel flex flex-col gap-4 p-5">
           <div className="flex items-start gap-3">
             <Lock size={20} className="mt-0.5 shrink-0 text-amber-600" />
@@ -507,7 +548,7 @@ export default function AssetSyncPage(): JSX.Element {
             )}
           </div>
         </form>
-      )}
+      ))}
     </div>
   )
 }

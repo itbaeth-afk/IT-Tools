@@ -4620,6 +4620,54 @@ not a live click-through. Confirm the page renders and the full
 click-through (fill form → submit → see it reflected in `/assets/inbox`
 on the web dashboard) on a real machine before relying on it.
 
+### Real production bug (2026-08-31): a dead server connection blanked the whole System Info page
+
+**Reported by the user**: opening System Info while the Central server was
+unreachable/misconfigured showed nothing but "Could not reach the server.
+Check the Central server settings." — no hardware info at all, even
+though that section is 100% local (`getSystemInfo()`, plain WMI via
+PowerShell, no network call whatsoever).
+
+**Root cause**: the original `useEffect` fetched local hardware info and
+the server's `getOptions()` via one `Promise.all()`, and treated them as
+one all-or-nothing `loading`/`loadError` pair — a `getOptions()` failure
+set `loadError` and returned early, discarding the `systemInfo` that had
+already arrived successfully in the very same `Promise.all()`. The
+full-page early-return (`if (loadError || !systemInfo) return <error
+page>`) then hid everything, hardware card included.
+
+**Fixed**: split the two concerns into independent state. `loading`/
+`loadError` now cover *only* the local `getSystemInfo()` call (the one
+genuinely unrecoverable case — "couldn't even read this machine's serial
+number" — still shows the full-page error, since there's nothing to
+display without it). A new `serverState` (`'loading' | 'ok' | { 'error',
+message }`) covers the server-dependent half — `getOptions()` +
+`getAsset()`, via a shared `loadServerData()` helper — and only gates the
+owner-assignment section below the hardware card, which is the only part
+that actually needs departments/branches/employee list/ownership lookup.
+The hardware card itself now renders unconditionally the moment local
+info is available, regardless of server reachability.
+
+The existing "Sync latest" button was repointed at the same
+`loadServerData()` helper (previously it only called `getAsset()`, not
+`getOptions()`) — it now doubles as a "retry connecting" action for the
+owner section when the initial load's `serverState` came back `'error'`,
+not just a way to refresh an already-successfully-loaded page.
+
+New i18n keys: `assetSync.serverLoading` / `assetSync.serverErrorTitle`
+(both locales) for the owner section's own loading/error panels,
+distinct from `assetSync.loading` (the local-hardware-info spinner) and
+the existing `assetSync.errors.*` messages (reused inside the new
+`resolveErrorMessage()` helper, which both the initial load and the sync
+button now share instead of duplicating the same three-way
+`not_configured`/`server_not_authentic`/generic branching).
+
+**Verified**: `npm run typecheck` and `npm run build` both pass clean.
+Same "no GUI display this session" limitation as every other
+`AssetSyncPage.tsx` change so far — confirm on a real machine (server
+unreachable → hardware card still shows; server back up → "Sync latest"
+recovers the owner section without a page reload) before relying on it.
+
 ### Not yet built (beyond Phase 2)
 
 - **Decided (2026-08-29, once Phase 2 shipped): the standalone collector
@@ -6827,6 +6875,15 @@ installer, just repointed at `{app}\Dashboard\...`).
   program". Both are deliberate ports of real, previously-shipped bug
   fixes/rules documented under "PowerShell quirks"; skipping either
   reintroduces bugs already fixed once in the WPF version.
+- Don't re-merge `AssetSyncPage.tsx`'s local hardware-info fetch
+  (`getSystemInfo()`) and its server-dependent fetch (`getOptions()`/
+  `getAsset()`, via `loadServerData()`) back into one `Promise.all()`
+  gated by a single `loading`/`loadError` pair — see "Real production
+  bug (2026-08-31): a dead server connection blanked the whole System
+  Info page". The hardware card is 100% local (WMI) and must always
+  render once fetched, regardless of whether the Central server is
+  reachable; only the owner-assignment section below it (`serverState`)
+  should ever show a server connection error.
 - Don't port Windows Config's registry/WMI-writing approach (elevation
   checks, restart tracking, the old 2-tab layout) into the new unified
   app — see "Endpoint Smart Guard: single unified program" → "Phase 2
