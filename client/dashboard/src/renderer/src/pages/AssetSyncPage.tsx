@@ -100,11 +100,20 @@ export default function AssetSyncPage(): JSX.Element {
   const [syncState, setSyncState] = useState<SyncState>({ phase: 'idle' })
   const [syncedFlag, setSyncedFlag] = useState(false)
 
+  // 'Unauthorized' is the backend's own /exec response (legacy.py's exec_endpoint()) when the
+  // configured apiToken doesn't match the currently active shared key -- the only realistic
+  // error this specific call can return once past the network/RSA-authenticity layer above,
+  // since getOptions/getAsset otherwise just run simple queries. Surfaced with its own actionable
+  // message rather than falling into the generic bucket, which used to say nothing more useful
+  // than "try again" for what is almost always "re-import a fresh .itkey file" -- a real
+  // production report where a device kept a still-imported file from before the key was
+  // regenerated (regenerating invalidates the previous value everywhere, immediately, by design).
   const resolveErrorMessage = (error: string, message?: string): string => {
     if (error === 'not_configured') return t('assetSync.errors.notConfigured')
     if (error === 'server_not_authentic' || error === 'network_error') {
       return t('assetSync.errors.serverUnreachable')
     }
+    if (error === 'Unauthorized') return t('assetSync.errors.unauthorized')
     return message ?? t('assetSync.errors.generic')
   }
 

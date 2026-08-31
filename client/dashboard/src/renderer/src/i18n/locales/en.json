@@ -349,6 +349,7 @@
       "noSerial": "Could not read this machine's serial number.",
       "serverUnreachable": "Could not reach the server. Check the Central server settings.",
       "notConfigured": "Central server is not configured yet. Set it up in Settings first.",
+      "unauthorized": "This device's Api Key isn't valid anymore. Ask an IT Manager to generate a new one and import the file again in Settings.",
       "ownershipConflict": "This machine is already registered to someone else.",
       "generic": "Something went wrong. Please try again."
     }

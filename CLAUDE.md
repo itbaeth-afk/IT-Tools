@@ -3686,6 +3686,46 @@ double-clicked to reopen) to confirm the fix actually resolves the
 symptom — same "no disposable/VM machine this session" limitation as
 every other real-install gap already flagged in this section.
 
+### Real production report (2026-08-31, same day): System Info's owner section showed a useless "try again" error
+
+**Reported by the user**, right after the fix above: with a real Api Key
+file imported (Central server URL showing correctly in Settings), the
+System Info page's hardware card rendered fine (confirming the
+2026-08-31 `serverState` split above is working correctly) but the owner
+section showed only "Owner information unavailable / Something went
+wrong. Please try again." — no actionable information.
+
+**Root cause, by elimination, not by inspecting the live server (no
+access to it from this session)**: `getOptions()`/`getAsset()` only have
+one realistic failure path once past the network/RSA-authenticity layer
+(which would have shown the distinct `serverUnreachable` message instead)
+— `legacy.exec_endpoint()`'s own token check, which returns exactly
+`{"ok": false, "error": "Unauthorized"}` with no `message` field.
+`AssetSyncPage.tsx`'s `resolveErrorMessage()` had no case for that raw
+backend error string, so it fell into the generic bucket. The most likely
+real-world trigger: the shared Api Key was regenerated (see "Endpoint
+Smart Guard device enrollment: 'Generate Api Key'" — regenerating
+invalidates the previous value everywhere, immediately, by design) after
+this particular device's file was created/imported, or this device
+imported a file that was already stale by the time it got here.
+
+**Fixed**: added an explicit `error === 'Unauthorized'` case to
+`resolveErrorMessage()` mapping to a new, actionable
+`assetSync.errors.unauthorized` string ("this device's Api Key isn't
+valid anymore — ask an IT Manager to generate a new one and import the
+file again") in both locales, instead of the content-free generic
+fallback. This doesn't fix the underlying token mismatch (that's a
+config/process issue — regenerate + redistribute the `.itkey`, per
+"Endpoint Smart Guard device enrollment"), but it means the next time
+this happens the device tells the technician exactly what to do without
+needing to escalate to figure out why.
+
+**Verified**: `npm run typecheck` passes clean. Not verified against a
+real "Unauthorized" response from a live backend (no access to the
+production server or its currently-active Api Key from this session) —
+the mapping is derived from reading `legacy.exec_endpoint()`'s source
+directly, not from reproducing the error live.
+
 ### Status checkpoint (2026-08-26) — architecture pivot, read this first
 
 **Supersedes the plan implied by the 2026-08-19 checkpoint below** (that
