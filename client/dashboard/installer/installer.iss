@@ -57,7 +57,13 @@ Filename: "{sys}\sc.exe"; Parameters: "sdset {#MyServiceName} ""D:(A;;GA;;;SY)(A
 Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/5000/restart/60000"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failureflag {#MyServiceName} 1"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden; StatusMsg: "Starting background service..."
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+; runasoriginaluser -- see CLAUDE.md and client\installer.iss's identical fix: without this,
+; the post-install launch inherits this installer's elevation (PrivilegesRequired=admin, needed
+; for the service registration above), but every later double-click launches at normal user
+; privilege. Windows' UIPI then blocks that unprivileged relaunch from reaching the still-running
+; elevated instance via Electron's single-instance-lock IPC, so reopening silently does nothing
+; while the original elevated (hidden-to-tray) process keeps running.
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
 Filename: "{sys}\sc.exe"; Parameters: "stop {#MyServiceName}"; Flags: runhidden; RunOnceId: "StopITAssetSyncProcessControlService"

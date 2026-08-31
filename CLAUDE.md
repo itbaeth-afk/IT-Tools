@@ -3629,6 +3629,63 @@ tested" gaps flagged above (a real install/uninstall pass, and real
 different-DPI/real-machine verification of the dashboard's websocket
 client) — both need a disposable/VM machine this session didn't have.
 
+### Real production bug (2026-08-31): elevated post-install launch broke reopening the dashboard
+
+**Reported by the user, on the real install/uninstall pass the checkpoint
+above flagged as still needed**: checked "Launch Endpoint Smart Guard" on
+the installer's finish page, the dashboard opened and worked fine. Closed
+it (which — by this app's own design — hides it to the tray rather than
+quitting; see `main/index.ts`'s `performCloseToTray()`). Double-clicking
+the Desktop icon to reopen it afterward did **nothing visible** — no
+window, no error — while Task Manager still showed 3 `Endpoint Smart
+Guard` processes running.
+
+**Root cause**: `installer.iss` has `PrivilegesRequired=admin` (needed to
+register the `ITAssetSyncProcessControl` Windows Service), and every
+`[Run]` line — including the `Description: "Launch {#MyDashboardName}"`
+post-install line — inherits that elevation by default. So the *first*
+launch (right after install) ran the dashboard at **admin/elevated**
+integrity level. Every *later* launch (double-clicking the Desktop/Start
+Menu shortcut) runs at normal, non-elevated integrity. Electron's
+`app.requestSingleInstanceLock()`/`'second-instance'` mechanism uses an
+OS-level IPC channel to notify the already-running instance — and
+Windows' UIPI (User Interface Privilege Isolation) blocks a
+lower-integrity process from reaching a higher-integrity one over that
+channel. The result: the new (unprivileged) launch attempt can't
+successfully signal the still-running (elevated, hidden-to-tray)
+instance, so nothing visibly happens, while the original process — never
+actually quit, just hidden — keeps running exactly as Task Manager showed.
+
+**Fixed**: added Inno Setup 6's `runasoriginaluser` flag to the
+post-install "Launch" `[Run]` line in **both** `client\installer.iss`
+(the bundled installer) and `client\dashboard\installer\installer.iss`
+(the standalone dashboard-only installer — same `PrivilegesRequired=admin`
++ same missing flag, same latent bug, fixed as a precaution even though
+this session's repro was only against the bundled one). This flag makes
+that one line run with the original, non-elevated logged-on user's token
+instead of inheriting the installer's elevation — so the first launch
+after install has the exact same privilege level as every subsequent
+double-click, and the single-instance IPC channel never crosses a UIPI
+boundary. The `sc.exe` lines above it are untouched and still need to run
+elevated (service registration genuinely requires admin).
+
+**Also fixed while tracing this** (found, not the root cause, but a real
+bug in the same file): `main/index.ts`'s `before-quit` handler cleared
+`statusPollTimer` but never `idleLockTimer` — the latter's `setInterval`
+was created in `app.whenReady()` and had no corresponding
+`clearInterval()` anywhere. Electron's `app.quit()` force-terminates the
+process regardless (so this wasn't why the process kept running), but
+it's a genuine leftover-timer leak worth closing now that it was found —
+added `if (idleLockTimer) clearInterval(idleLockTimer)` alongside the
+existing `statusPollTimer` clear.
+
+**Not yet tested against a real install**: `npm run typecheck` passes
+clean on the `main/index.ts` change; the `.iss` flag change needs a real
+recompile + install/uninstall pass (checked "Launch", closed to tray,
+double-clicked to reopen) to confirm the fix actually resolves the
+symptom — same "no disposable/VM machine this session" limitation as
+every other real-install gap already flagged in this section.
+
 ### Status checkpoint (2026-08-26) — architecture pivot, read this first
 
 **Supersedes the plan implied by the 2026-08-19 checkpoint below** (that
@@ -6723,6 +6780,20 @@ installer, just repointed at `{app}\Dashboard\...`).
   though — they're what cleans up a leftover collector from a machine
   that installed an *older* version of this same bundle, not remnants to
   tidy away as dead code.
+- Don't remove the `runasoriginaluser` flag from either installer's
+  post-install "Launch" `[Run]` line (`client\installer.iss` and
+  `client\dashboard\installer\installer.iss`) — see "Real production bug
+  (2026-08-31): elevated post-install launch broke reopening the
+  dashboard". Both installers have `PrivilegesRequired=admin` (needed for
+  the service registration), and without this flag the first post-install
+  launch inherits that elevation while every later double-click runs
+  unprivileged — Windows' UIPI then blocks the unprivileged relaunch from
+  reaching the still-running elevated (hidden-to-tray) instance via
+  Electron's single-instance-lock IPC, so reopening silently does nothing
+  while the original process keeps running, exactly as a real user
+  reported. Any *new* `[Run]` line in either script that launches the
+  dashboard/collector post-install (not the `sc.exe` service-registration
+  lines, which genuinely need elevation) needs this same flag.
 - Don't re-add a portable-zip build step to `client/build.ps1` — still
   true after Phase 5: the raw `ITAssetSync.exe` (copied straight onto a
   USB stick) remains a fully valid, supported way to run the collector

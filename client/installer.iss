@@ -97,7 +97,15 @@ Filename: "{sys}\sc.exe"; Parameters: "sdset {#MyServiceName} ""D:(A;;GA;;;SY)(A
 Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/5000/restart/60000"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failureflag {#MyServiceName} 1"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden; StatusMsg: "Starting background service..."
-Filename: "{app}\Dashboard\{#MyDashboardExeName}"; Description: "Launch {#MyDashboardName}"; Flags: nowait postinstall skipifsilent
+; runasoriginaluser matters here specifically because PrivilegesRequired=admin means this whole
+; installer (and everything in [Run] by default) runs elevated -- without this flag, the
+; post-install launch would inherit that elevation, but every LATER launch (double-clicking the
+; Desktop/Start Menu shortcut) runs at normal user privilege. Windows' UIPI then blocks the
+; unprivileged relaunch from reaching the still-running elevated instance via Electron's
+; single-instance-lock IPC, so double-clicking to reopen silently does nothing while the original
+; (elevated, hidden-to-tray) process keeps running -- a real reported bug, confirmed by tracing
+; PrivilegesRequired=admin + this missing flag together; see CLAUDE.md.
+Filename: "{app}\Dashboard\{#MyDashboardExeName}"; Description: "Launch {#MyDashboardName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
 Filename: "{sys}\sc.exe"; Parameters: "stop {#MyServiceName}"; Flags: runhidden; RunOnceId: "StopITAssetSyncProcessControlService"

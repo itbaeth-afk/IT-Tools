@@ -820,6 +820,7 @@ if (!gotSingleInstanceLock) {
   app.on('before-quit', () => {
     isQuitting = true
     if (statusPollTimer) clearInterval(statusPollTimer)
+    if (idleLockTimer) clearInterval(idleLockTimer)
     monitoringService.stop()
     processControlService.stop()
     usbControlService.stop()
