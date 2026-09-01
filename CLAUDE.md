@@ -2309,31 +2309,216 @@ entirely, rather than reworking it into the `data-action-value` pattern.
 The `employee_session` branch (QR/Staff self-service, "ส่งเรื่องแจ้งซ่อม")
 was never affected — it always only had the one button.
 
-## Ticket result types (`TicketResult`)
+## Ticket result options (`TicketResultOption`) — admin-managed, replaces the old hardcoded `TicketResult` (2026-09-01)
 
-`TicketResult` in `models.py` is a string-constant class (not an enum):
+**Real production feedback drove this redesign**: "รออะไหล่" (waiting for
+parts) used to behave almost identically to "เสร็จสิ้น" (done) — it
+required Root Cause/Preventive Action immediately and closed the ticket
+outright, even though a technician sending a machine out for repair
+genuinely doesn't know the cause yet and hasn't actually finished the
+job. The admin also wanted to add org-specific result types (e.g.
+"ส่งเคลมประกัน" — sent for warranty claim) without needing a code change
+every time, and asked what impact that would have on reporting.
+
+**`TicketResultOption` (`models.py`) is now a real DB table**, managed
+from Settings → ตัวเลือก → "ผลการดำเนินการ" (same section as Department/
+Branch/Antivirus), replacing what used to be `TicketResult.ALL`/`LABELS`.
+Each row:
 
 ```python
-class TicketResult:
-    DONE = "done"
-    DUPLICATE = "duplicate"
-    WAITING_PARTS = "waiting_parts"
-    ALL = (DONE, DUPLICATE, WAITING_PARTS)
-    LABELS = {
-        "done": "เสร็จสิ้น ปิดงาน",
-        "duplicate": "งานซ้ำ",
-        "waiting_parts": "รออะไหล่",
-        "resolved": "เสร็จสิ้น (เก่า)",   # backward-compat display only
-        "breakdown": "Break Down (เก่า)",  # backward-compat display only
-    }
+class TicketResultOption(Base):
+    name: str                      # display label, e.g. "เสร็จสิ้น ปิดงาน"
+    value: str                     # stable internal key stored on Ticket.result
+    requires_root_cause: bool      # must Root Cause/Preventive Action be filled to CLOSE?
+    count_in_mttr: bool            # counted in dashboard/report MTTR + downtime aggregates?
+    include_in_ai: bool            # indexed into the AI Mode similar-case knowledge base?
+    allow_save: bool               # can this option be used with the "บันทึก" (non-closing) button?
+    allow_save_and_close: bool     # can it be used with "บันทึกและปิดงาน" (closing) button?
+    is_system: bool                # one of the 3 built-ins — can't be disabled (see below)
+    enabled: bool
+    sort_order: int
 ```
 
-- `DUPLICATE` tickets skip the IATF section (no root_cause / preventive_action / spare_parts / downtime).
-- Old DB rows with `result="resolved"` or `result="breakdown"` render via `LABELS` — do not write new rows with those values.
-- `ticket_resolve()` auto-sets `ticket.status = TicketStatus.DONE` for all three result types.
+Every flag is **independently admin-configurable, not derived from
+another** — deliberate, explicit user decision, since a custom option
+like "ส่งเคลมประกัน" might skip Root Cause but still count toward MTTR,
+unlike "งานซ้ำ" which skips both. No hard-delete route exists — only
+Add/Edit/Toggle-enabled (same reasoning as `TicketTopic`'s own
+soft-delete-when-in-use: a `Ticket.result` value must never vanish out
+from under tickets that already reference it).
+
+**`TicketResult` (`models.py`) still exists but is now just 3 literal
+string constants** (`DONE`/`DUPLICATE`/`WAITING_PARTS`) — used only for
+seeding and the one remaining hardcoded special case (`DUPLICATE`'s
+`downtime_minutes = None`, unchanged). `TicketResult.LEGACY_LABELS`
+(renamed from `LABELS`) is a fallback dict for the two truly pre-table
+values (`"resolved"`/`"breakdown"`) that never got a `TicketResultOption`
+row — looked up only when no live row matches, so ancient tickets still
+render a Thai label instead of a raw DB string.
+
+**The 3 built-ins are auto-seeded on boot** (`main.py`'s
+`_create_schema_and_seed()`, keyed by `Setting` flag
+`ticket_result_options_seeded`, same pattern as `topics_seeded` etc. —
+no manual migration needed, `Base.metadata.create_all()` creates the
+table and the seeding step inserts the rows on first boot after
+upgrading):
+
+| name | value | requires_root_cause | count_in_mttr | include_in_ai | allow_save | allow_save_and_close |
+|---|---|:---:|:---:|:---:|:---:|:---:|
+| เสร็จสิ้น ปิดงาน | `done` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| งานซ้ำ | `duplicate` | ❌ | ❌ | ❌ | ❌ | ✅ |
+| รออะไหล่ | `waiting_parts` | ❌ | ✅ | ✅ | ✅ | ✅ |
+
+All 3 are `is_system=True` — **the toggle route
+(`/options/ticket-result/{id}/toggle`) refuses to disable a system row**
+(`options_ticket_result_toggle()` in `web.py`), since hiding "เสร็จสิ้น
+ปิดงาน" from the dropdown would leave no normal way to close a ticket at
+all. A custom option added later has no such protection.
+
+### Two actions on one resolve form: "บันทึก" vs "บันทึกและปิดงาน"
+
+`ticket_detail.html`'s resolve form (`POST /tickets/{id}/resolve`) now
+has **two submit buttons sharing one hidden `action` field**
+(`save`/`save_and_close`), following the same `data-action-value` +
+shared-hidden-input pattern as `assets_inbox.html`'s bulk buttons (see
+"Modal validation UX" — a submit button's own `name`/`value` can get
+silently dropped by the double-submit guard). Buttons sit on one row,
+"บันทึก" (`btn-warning`, ~32% width) narrower than "บันทึกและปิดงาน"
+(`btn-success`, fills the rest) — explicit user request.
+
+- **`บันทึก` (save, `action=save`) never requires Root Cause/Preventive
+  Action, regardless of which option is selected** — explicit design
+  decision: this button exists specifically to jot progress ("ส่งซ่อมเพื่อ
+  ประเมินราคาอะไหล่ก่อน") before the real cause is even known yet, so
+  gating it on `requires_root_cause` would defeat the point. It writes
+  whatever fields were typed, does **not** set `downtime_minutes`, does
+  **not** run AI Mode indexing, and moves the ticket to **`TicketStatus
+  .STALLED`** (งานค้าง) — unconditionally, regardless of which option was
+  picked (not just "รออะไหล่" specifically — the user's own framing:
+  "ถ้าไม่ใช่ตัวเลือกปิดงานมันจะเป็นงานค้างทันที").
+- **`บันทึกและปิดงาน` (`action=save_and_close`) is the original resolve
+  behavior**, gated by the *selected option's own* `requires_root_cause`
+  flag instead of a hardcoded `== DUPLICATE` check. Sets `TicketStatus
+  .DONE`, computes `downtime_minutes` (same "always real elapsed time
+  from creation, never the due_date" rule as before), and runs AI Mode
+  indexing if `include_in_ai` is true.
+- **Both actions are further gated by the selected option's
+  `allow_save`/`allow_save_and_close` flags** — `ticket_resolve()`
+  rejects the request server-side if the chosen option doesn't permit the
+  requested action (never trust the client-side disabled button alone,
+  same principle as every other client/server dual-gated action in this
+  app). The client-side mirror lives in `ticket_detail.html`'s inline
+  script: `#resultSelect`'s `<option>`s carry `data-requires-rc`/
+  `data-allow-save`/`data-allow-close` attributes (populated from
+  `ticket_result_options`, the enabled-only list passed into this route's
+  context), and a `change`/`click` handler disables whichever button the
+  selected option doesn't allow and toggles `#rootCauseField`/
+  `#preventiveActionField`'s `required` attribute based on both the
+  selected option's flag *and* which button was actually clicked.
+- **Whoever submits either action becomes the ticket's assignee if
+  nobody is yet** (`ticket_resolve()` calls `assignment.claim_ticket()`
+  when `ticket.assigned_user_id` is `None`, before the status
+  transition) — otherwise a Manual-Queue ticket opened straight from its
+  detail page and resolved without ever pressing "รับงาน" first would
+  stay showing as unclaimed in the pool despite someone clearly, actively
+  working it. Confirmed with the user explicitly for this exact scenario.
+
+### "เปลี่ยนสถานะ" no longer reaches DONE
+
+The manual status card (`POST /tickets/{id}/status`,
+`ticket_status()` in `web.py`) used to accept any of
+`TicketStatus.ALL` — meaning an admin could mark a ticket "เสร็จแล้ว"
+directly from that plain dropdown, with only a free-text note, entirely
+bypassing the resolve form's Root Cause requirement. **Now restricted to
+`TicketStatus.OPEN_STATES` (STALLED/WORKING only)** — `DONE` is only
+ever reachable through the resolve form's "บันทึกและปิดงาน" button, so
+every closed ticket always has a recorded result (and, if required, a
+Root Cause). This card doubles as the **only way to reopen a DONE
+ticket** (pick WORKING or STALLED) — there is no dedicated "reopen"
+button; picking either from this dropdown works on a DONE ticket the
+same as any other. The template's status `<select>` reads from a new
+`TICKET_MANUAL_STATUSES` context var (`ticket_detail()` route only, =
+`TicketStatus.OPEN_STATES`) — **not** the global `TICKET_STATUSES`
+(`= TicketStatus.ALL`, injected by `ctx()` into every page and still used
+unchanged by `tickets_list.html`'s filter dropdown, which must keep
+DONE as a real filter option).
+
+### Where the old hardcoded checks got generalized
+
+Every spot that used to compare `Ticket.result` against
+`TicketResult.DUPLICATE` (or loop `TicketResult.ALL`) now reads from live
+`TicketResultOption` flags instead, via two helpers in `web.py`:
+
+- **`_mttr_excluded_result_values(db)`** / **`_root_cause_excluded_result_values(db)`**
+  return the **excluded**-values set (`count_in_mttr == False` /
+  `requires_root_cause == False` rows), used with `.notin_()`, not an
+  included-values set with `.in_()` — deliberate, so a `Ticket.result`
+  value that predates this table entirely (an old `"resolved"`/
+  `"breakdown"` row) still counts/requires by default, exactly matching
+  pre-2026-09-01 behavior where only an exact `"duplicate"` match was
+  ever excluded. Used by the dashboard's `missing_root_cause`/MTTR
+  metrics and `/reports/tickets`' MTTR calc.
+- **`_ticket_result_labels(db)`** merges `TicketResult.LEGACY_LABELS`
+  with every live option's `{value: name}`, live values winning on
+  overlap — replaces `TicketResult.LABELS` everywhere it was passed into
+  a template as `TICKET_RESULT_LABELS`.
+- **`knowledge.index_resolved_ticket()`** looks up the matching
+  `TicketResultOption` row and skips indexing if `include_in_ai` is
+  false; a `Ticket.result` with no matching row (legacy) defaults to
+  included, same as before.
+- **`print_templates.py`**'s `MARK_FIELD_VALUE_SOURCES["result.mark"]`
+  (drives the Print Template Designer's "which value does this checkbox
+  represent" picker) and its `result.text` field resolver both now query
+  `TicketResultOption` directly instead of iterating `TicketResult.ALL`/
+  `.LABELS`. `MARK_FIELD_VALUE_SOURCES`'s lambdas all take a `db` param
+  now (even the two — category/priority — that don't need it) for a
+  uniform calling convention at the one call site (`web.py`).
+- **`/reports/tickets`' "ผลการแก้ไข (งานที่ปิดแล้ว)" summary table** was
+  fully hardcoded to 4 named count variables
+  (`resolved_count`/`waiting_parts_count`/`duplicate_count`/
+  `breakdown_count`) — replaced with a generic `result_breakdown` list
+  built from whatever `Ticket.result` values actually occur in the
+  period, labeled via `_ticket_result_labels()`, colored via a small
+  fixed `_RESULT_BADGE_CLASS` map (preserves the original 3 built-ins'
+  exact badge colors; anything else — a new custom option, or a truly
+  orphaned legacy value — falls back to plain grey). One side effect:
+  `done` and legacy `resolved` now render as **two separate rows**
+  instead of being merged into one "เสร็จสิ้น ปิดงาน" count — judged an
+  improvement (distinguishes old vs. new workflow data) rather than a
+  regression, since the combined total is unaffected. The per-row result
+  badge in the detail table (`report_tickets.html`'s `{% if t.result ==
+  'duplicate' %}...{% endif %}` chain) was left as-is — it already has a
+  generic grey `{% else %}` fallback for any unrecognized value, so a new
+  custom option still renders (just without a distinct color), which
+  wasn't worth the extra risk of touching for a purely cosmetic gap.
+
+**Answering the admin's own question** ("will adding options affect
+reports?"): yes, every spot above needed this one-time generalization —
+but it only needed doing once. Adding a new custom option going forward
+requires zero further code changes; the report/dashboard/AI-indexing
+logic already respects whatever flags are set on it.
+
 - `verified_by` is pre-filled from the logged-in user's name; editable before submit. The input uses a `<datalist>` backed by `localStorage` key `verified_by_history` (max 20 entries, most-recent-first) — previous values autocomplete as the user types. No server storage needed; it's per-browser by design.
-- `root_cause` and `preventive_action` are **required** for non-DUPLICATE results (enforced at both server and client). The resolve form uses `novalidate` + JS: on submit it scans for visible required fields with empty values, adds Bootstrap `is-invalid` to each, and scrolls/focuses the first bad field; the red border clears as soon as the user starts typing. If server validation fires anyway (bypass), `ticket_resolve()` redirects back with `?highlight=<field_name>`; the same JS reads that param on page load and re-applies the highlight. `DUPLICATE` result exempts both fields entirely.
 - **`root_cause` / `preventive_action` suggest previously-used values, ranked by frequency** — `ticket_detail()` in `web.py` queries `SELECT root_cause, COUNT(*) ... GROUP BY root_cause ORDER BY COUNT(*) DESC LIMIT 30` (same for `preventive_action`) and passes the list to the template. This is a **shared team-wide suggestion** (like the consumables catalog autocomplete), not per-browser `localStorage` like `verified_by` above — a recurring root cause is a fact the whole team benefits from seeing, not one admin's typing history. Ranked/capped at 30, not every distinct value ever typed, so the list doesn't accumulate one-off phrasing variants forever. Native `<datalist>` doesn't work on a `<textarea>` (HTML spec only supports it on `<input>`), so `ticket_detail.html` implements a small custom filtered dropdown instead (`setupSuggest()` — filters client-side on `input`/`focus`, inserts on click via `mousedown` so it fires before the textarea's `blur` hides the panel). Still free text — picking a suggestion doesn't lock the field, and typing something new is always allowed.
+
+**Tested**: full `TestClient` run against a temp SQLite DB — hardware/
+settings pages render; "รออะไหล่" + "บันทึก" leaves the ticket open
+(STALLED), auto-claims it, no downtime computed; "เสร็จสิ้น" +
+"บันทึกและปิดงาน" without Root Cause is rejected, with it succeeds
+(DONE, downtime computed); the manual status route rejects `done` and
+allows reopening a DONE ticket back to `working`; "งานซ้ำ" +
+"บันทึกและปิดงาน" closes with no downtime; "งานซ้ำ" + "บันทึก" is
+rejected (its `allow_save` defaults to false); a freshly-added custom
+option ("ส่งเคลมประกัน") gets the correct default flags and successfully
+resolves a ticket; the "เสร็จสิ้น ปิดงาน" system option cannot be
+disabled; the dashboard renders; the new helper functions return
+correct excluded-value sets and labels including the legacy fallback.
+**Not tested**: `/reports/tickets` itself against this SQLite dev DB —
+its MTTR calc's `_elapsed_seconds_expr()` has no SQLite branch at all
+(pre-existing gap, unrelated to this change — it falls through to
+MySQL's `timestampdiff()` syntax, which SQLite doesn't have), so that
+route was verified by calling its new helper functions directly instead
+of rendering the full page. Confirm on a real Postgres/MySQL environment.
 
 ## Asset tag auto-generation (`device_code`)
 
@@ -2603,6 +2788,27 @@ Now a 3-step button flow in `telegram_bot.py`:
    range (`dued:<day>`).
 3. `_ask_due_date_month()` (state `due_month`) — pick the month, Thai
    abbreviations `ม.ค.`…`ธ.ค.` (`duem:<month>`).
+
+**Month picker only offers a rolling 12-month window starting at the
+current month, not a fixed Jan-Dec grid (fixed 2026-09-01).** Real
+production report: the month step used to show all 12 months regardless
+of the current date, so picking an already-passed month (e.g. "ม.ค."
+while today is September) silently rolled forward to **next year's**
+January via `_resolve_due_date()`'s own rollover logic — a "ด่วน" ticket
+meant to be urgent ending up with a deadline ~4 months away, with no
+indication that happened. `_ask_due_date_month()` now builds the button
+list itself: starting at today's month, walk 12 month-offsets forward
+(wrapping into next year near December), keep only the ones where
+`date(year, month, day) >= today` (the already-chosen `day` from step 2
+might not even exist in a given month, e.g. 31 in April — skipped via
+the same `ValueError` catch `_resolve_due_date()` already uses). Every
+button shown is therefore guaranteed to resolve to the nearest real
+future occurrence, in chronological order — never a hidden trap into
+next year for a month that reads as "already happened". Verified with a
+standalone simulation across the September-mid-month, day-already-passed,
+and December 31st edge cases — never produces an empty button list (a
+day 1-28 exists in every month; the rolling 12-month window always
+contains at least one valid occurrence of any day 1-31 before wrapping).
 
 **Year is never asked or typed.** `_resolve_due_date(day, month)` builds
 the date against the current year, rolling forward to next year if that
@@ -5990,6 +6196,12 @@ installer, just repointed at `{app}\Dashboard\...`).
   ~543-year-off `downtime_minutes` in production (Buddhist year typed
   straight into a Gregorian `strptime`). Buttons only; year is always
   implicit, never typed.
+- Don't revert `_ask_due_date_month()` back to a fixed Jan-Dec 12-button
+  grid — see "Due-date picker (bot, ด่วน priority)". Showing an
+  already-passed month let a reporter silently pick a due date that
+  `_resolve_due_date()` rolled into next year with no indication that
+  happened, on a ticket marked urgent. The rolling-12-month-window logic
+  must stay; don't "simplify" it back to `range(1, 13)`.
 - Don't send the bot's description prompt (`_ask_description`) as an edit
   of the prior button screen on its first entry — see "Description
   prompt (bot)". It must be `new_message=True` (a distinct new Telegram
@@ -6063,6 +6275,36 @@ installer, just repointed at `{app}\Dashboard\...`).
   repair-ticket fields". It produced a ticket closed in minutes reporting
   tens of hours of "downtime" just because it had a future due date.
   `downtime_minutes` must always be the real elapsed time to actual close.
+- Don't hardcode a check against `TicketResult.DUPLICATE` (or any other
+  literal result string) anywhere new — see "Ticket result options
+  (`TicketResultOption`)". Query the option's flags instead
+  (`requires_root_cause`/`count_in_mttr`/`include_in_ai`/`allow_save`/
+  `allow_save_and_close`), using `_mttr_excluded_result_values()`/
+  `_root_cause_excluded_result_values()` (NOT-IN, not IN, so a legacy
+  pre-table `Ticket.result` value still counts/requires by default) as
+  the pattern for any new report/aggregate. This whole redesign exists so
+  a newly-added custom option never needs another code change.
+- Don't let the "บันทึก" (save, non-closing) action on
+  `/tickets/{id}/resolve` ever require Root Cause/Preventive Action,
+  regardless of the selected option's `requires_root_cause` flag — see
+  "Two actions on one resolve form". That flag only gates the closing
+  action; "บันทึก" exists specifically for recording progress before the
+  real cause is known yet.
+- Don't let `/tickets/{id}/status` (the manual "เปลี่ยนสถานะ" dropdown)
+  accept `TicketStatus.DONE` again — see "'เปลี่ยนสถานะ' no longer
+  reaches DONE". That was a real bypass: an admin could close a ticket
+  with just a free-text note, skipping the resolve form's Root Cause
+  requirement entirely. DONE must only ever be reachable through
+  `ticket_resolve()`'s "บันทึกและปิดงาน" action. Validate against
+  `TicketStatus.OPEN_STATES`, not `TicketStatus.ALL`, on that route.
+- Don't let a `TicketResultOption` row with `is_system=True` be disabled
+  — see "Ticket result options" above. `options_ticket_result_toggle()`
+  must keep rejecting that; disabling "เสร็จสิ้น ปิดงาน" would leave no
+  normal way to close a ticket at all.
+- Don't add a hard-delete route for `TicketResultOption` — Add/Edit/
+  Toggle only, by design (same reasoning as `TicketTopic`'s own
+  soft-delete-when-in-use). A `Ticket.result` value must never vanish out
+  from under historical tickets that already reference it.
 - Don't let users pick branch in the Telegram bot — branch comes from
   `emp.branch` automatically, same as department.
 - Don't show disabled branches in employee/ticket dropdowns — always filter

@@ -79,6 +79,7 @@ from ..models import (
     TicketEvent,
     TicketKnowledge,
     TicketResult,
+    TicketResultOption,
     TicketStatus,
     TicketTopic,
     User,
@@ -1610,6 +1611,33 @@ def _trend_monthly(db, months: int) -> dict:
             "resolved": list(resolved.values())}
 
 
+# --- ผลการดำเนินการ (TicketResultOption) helpers ---------------------------
+# These replace the old hardcoded `Ticket.result != TicketResult.DUPLICATE`
+# checks scattered across the dashboard/reports/AI-indexing code. Each
+# returns an EXCLUDED-values set (NOT a set of values to include) so a
+# `Ticket.result` value that predates this table entirely (old "resolved"/
+# "breakdown" rows, or any future data oddity) still counts/requires by
+# default -- exactly matching the pre-2026-09-01 behavior where only an
+# exact "duplicate" match was ever excluded, nothing else.
+def _mttr_excluded_result_values(db: Session) -> set[str]:
+    return {o.value for o in db.query(TicketResultOption)
+            .filter(TicketResultOption.count_in_mttr.is_(False)).all()}
+
+
+def _root_cause_excluded_result_values(db: Session) -> set[str]:
+    return {o.value for o in db.query(TicketResultOption)
+            .filter(TicketResultOption.requires_root_cause.is_(False)).all()}
+
+
+def _ticket_result_labels(db: Session) -> dict[str, str]:
+    """Display label for every `Ticket.result` value this app has ever
+    written -- legacy pre-table values (TicketResult.LEGACY_LABELS) merged
+    with every live TicketResultOption row (built-in or custom), the
+    latter winning on overlap."""
+    options = db.query(TicketResultOption).all()
+    return {**TicketResult.LEGACY_LABELS, **{o.value: o.name for o in options}}
+
+
 # --- home / dashboard ------------------------------------------------------
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, db: Session = Depends(get_db)):
@@ -1793,13 +1821,15 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             }
 
     # --- IATF metrics (current month) ---
+    mttr_excluded = _mttr_excluded_result_values(db)
+    root_cause_excluded = _root_cause_excluded_result_values(db)
     done_this_month = db.query(Ticket).filter(
         Ticket.created_at >= month_start,
         Ticket.status == TicketStatus.DONE,
     ).all()
     repaired_this_month = [t for t in done_this_month
                            if t.resolved_at and t.created_at
-                           and t.result != TicketResult.DUPLICATE]
+                           and t.result not in mttr_excluded]
     mttr_this_month = None
     if repaired_this_month:
         total_mins = sum(
@@ -1814,7 +1844,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
         Ticket.created_at >= month_start,
         Ticket.status == TicketStatus.DONE,
         Ticket.root_cause.is_(None),
-        Ticket.result != TicketResult.DUPLICATE,
+        Ticket.result.notin_(root_cause_excluded),
     ).scalar() or 0
 
     chart_data = {
@@ -2432,11 +2462,17 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
     # the history feed below — reuses the `staff` list already queried
     # above instead of a second DB round trip.
     supervisor_usernames = {u.username for u in staff if u.role == UserRole.SUPERVISOR}
+    ticket_result_options = (
+        db.query(TicketResultOption)
+        .filter(TicketResultOption.enabled.is_(True))
+        .order_by(TicketResultOption.sort_order, TicketResultOption.id).all()
+    )
     return templates.TemplateResponse(
         "ticket_detail.html",
         ctx(request, db, ticket=ticket, staff=staff,
-            TICKET_RESULTS=TicketResult.ALL,
-            TICKET_RESULT_LABELS=TicketResult.LABELS,
+            ticket_result_options=ticket_result_options,
+            TICKET_RESULT_LABELS=_ticket_result_labels(db),
+            TICKET_MANUAL_STATUSES=TicketStatus.OPEN_STATES,
             current_user_name=current_user_name,
             root_cause_suggestions=root_cause_suggestions,
             preventive_action_suggestions=preventive_action_suggestions,
@@ -2465,7 +2501,7 @@ def ticket_print(ticket_id: int, request: Request, db: Session = Depends(get_db)
     return templates.TemplateResponse(
         "ticket_print.html",
         ctx(request, db, ticket=ticket, form_effective_date="6 มกราคม 2564",
-            TICKET_RESULT_LABELS=TicketResult.LABELS, verifier=verifier),
+            TICKET_RESULT_LABELS=_ticket_result_labels(db), verifier=verifier),
     )
 
 
@@ -2511,8 +2547,15 @@ def ticket_status(
     ticket_id: int, request: Request, db: Session = Depends(get_db),
     status: str = Form(...), note: str = Form(""),
 ):
+    """Manual status override -- STALLED/WORKING only (TicketStatus.OPEN_STATES),
+    never DONE. DONE is only ever reachable through ticket_resolve()'s
+    "บันทึกและปิดงาน" action now, so every closed ticket always has a
+    recorded result (and, if the option requires it, Root Cause/Preventive
+    Action) -- see CLAUDE.md's ticket-result redesign write-up. This also
+    doubles as the only way to reopen a DONE ticket (pick WORKING/STALLED
+    from here), since nothing else provides an "undo close" path."""
     ticket = db.get(Ticket, ticket_id)
-    if not ticket or status not in TicketStatus.ALL:
+    if not ticket or status not in TicketStatus.OPEN_STATES:
         return flash(f"/tickets/{ticket_id}", "สถานะไม่ถูกต้อง", "danger")
     assignment.change_status(db, ticket, status,
                              by=request.session.get("user", "web"),
@@ -2539,17 +2582,43 @@ def ticket_note(
 @router.post("/tickets/{ticket_id}/resolve")
 def ticket_resolve(
     ticket_id: int, request: Request, db: Session = Depends(get_db),
+    action: str = Form("save_and_close"),
     resolution: str = Form(""), result: str = Form(""),
     verified_by: str = Form(""),
     root_cause: str = Form(""), preventive_action: str = Form(""),
     spare_parts: str = Form(""),
 ):
+    """Two actions from one form (see CLAUDE.md's ticket-result redesign):
+    `save` records progress without closing (e.g. "ส่งซ่อมเพื่อประเมินราคา
+    อะไหล่ก่อน" the moment a "รออะไหล่" ticket goes out, before the real
+    cause is even known yet) and never requires Root Cause/Preventive
+    Action regardless of the chosen option; `save_and_close` is the
+    original resolve behavior, gated by the chosen TicketResultOption's
+    own `requires_root_cause` flag instead of a hardcoded DUPLICATE check.
+    """
     ticket = db.get(Ticket, ticket_id)
     if not ticket:
         return flash(f"/tickets/{ticket_id}", "ไม่พบใบงาน", "danger")
-    if result not in TicketResult.ALL:
+    if action not in ("save", "save_and_close"):
+        return flash(f"/tickets/{ticket_id}", "คำสั่งไม่ถูกต้อง", "danger")
+    is_closing = action == "save_and_close"
+
+    option = db.query(TicketResultOption).filter(
+        TicketResultOption.value == result, TicketResultOption.enabled.is_(True),
+    ).first()
+    if not option:
         return flash(f"/tickets/{ticket_id}", "กรุณาเลือกผลการแก้ไข", "danger")
-    if result != TicketResult.DUPLICATE:
+    if is_closing and not option.allow_save_and_close:
+        return flash(f"/tickets/{ticket_id}",
+                     f"ตัวเลือก '{option.name}' ไม่รองรับปุ่มบันทึกและปิดงาน", "danger")
+    if not is_closing and not option.allow_save:
+        return flash(f"/tickets/{ticket_id}",
+                     f"ตัวเลือก '{option.name}' ไม่รองรับปุ่มบันทึก", "danger")
+    # Root Cause/Preventive Action are only ever required at the moment a
+    # ticket actually closes -- "บันทึก" is explicitly for jotting progress
+    # before the real cause is known yet, so it never requires them, no
+    # matter which option is selected.
+    if is_closing and option.requires_root_cause:
         if not root_cause.strip():
             return flash(f"/tickets/{ticket_id}?highlight=root_cause", "กรุณาระบุสาเหตุที่แท้จริง (Root Cause)", "danger")
         if not preventive_action.strip():
@@ -2558,43 +2627,58 @@ def ticket_resolve(
     ticket.result = result
     ticket.verified_by = verified_by.strip() or None
 
-    if result == TicketResult.DUPLICATE:
-        # งานซ้ำ: ปิดงานโดยไม่บันทึก IATF และไม่คำนวณเวลา
+    if option.value == TicketResult.DUPLICATE:
+        # งานซ้ำ: ไม่บันทึก IATF และไม่คำนวณเวลา -- unchanged special case,
+        # regardless of action (a duplicate never has a real downtime to
+        # measure even mid-way through).
         ticket.resolution = resolution.strip() or "งานซ้ำ"
         ticket.downtime_minutes = None
     else:
-        # เสร็จสิ้น / รออะไหล่: บันทึก IATF + คำนวณ downtime
         ticket.resolution = resolution.strip() or None
         ticket.root_cause = root_cause.strip() or None
         ticket.preventive_action = preventive_action.strip() or None
         ticket.spare_parts = spare_parts.strip() or None
-        if ticket.created_at:
+        if is_closing and ticket.created_at:
             # Always the real elapsed time from report to actual close --
             # a due_date is an SLA target, not a stand-in for when the
             # equipment was actually back up. Using the due date here used
             # to report a ticket closed in minutes as tens of hours of
-            # "downtime" whenever it had a due_date in the future.
+            # "downtime" whenever it had a due_date in the future. Never
+            # computed on a non-closing "save" -- the ticket isn't done yet.
             elapsed = datetime.now() - ticket.created_at
             ticket.downtime_minutes = max(0, int(elapsed.total_seconds() / 60))
 
-    assignment.change_status(db, ticket, TicketStatus.DONE,
+    # Whoever submits either action becomes responsible for the ticket if
+    # nobody is yet -- prevents a ticket someone is clearly, actively
+    # working on (they just filled out this very form) from still showing
+    # as unclaimed in the Manual Queue pool, which is exactly what would
+    # happen if a technician opened an unclaimed ticket straight from its
+    # detail page and resolved it without ever pressing "รับงาน" first.
+    me = db.get(User, request.session.get("user_id"))
+    if not ticket.assigned_user_id and me:
+        assignment.claim_ticket(db, ticket, me)
+
+    new_status = TicketStatus.DONE if is_closing else TicketStatus.STALLED
+    assignment.change_status(db, ticket, new_status,
                              by=request.session.get("user", "web"),
                              note=ticket.resolution)
     db.commit()
 
-    # AI Mode: feed this resolved ticket into the similar-case knowledge
-    # base. Runs after the ticket's own commit so a flaky AI provider can
-    # never block or roll back the actual resolve.
-    try:
-        knowledge.index_resolved_ticket(db, ticket)
-    except Exception:
-        logging.getLogger("uvicorn.error").exception(
-            "ai knowledge indexing failed for ticket %s", ticket.code)
+    if is_closing:
+        # AI Mode: feed this resolved ticket into the similar-case
+        # knowledge base (index_resolved_ticket itself checks the option's
+        # include_in_ai flag). Runs after the ticket's own commit so a
+        # flaky AI provider can never block or roll back the actual resolve.
+        try:
+            knowledge.index_resolved_ticket(db, ticket)
+        except Exception:
+            logging.getLogger("uvicorn.error").exception(
+                "ai knowledge indexing failed for ticket %s", ticket.code)
+        # Back to the ticket list (not this same ticket's detail page) --
+        # once it's resolved and closed there's nothing more to do here.
+        return flash("/tickets", "บันทึกผลการแก้ไขแล้ว")
 
-    # Back to the ticket list (not this same ticket's detail page) -- once
-    # it's resolved and closed there's nothing more to do on this ticket,
-    # so returning to the list is the more useful landing spot.
-    return flash("/tickets", "บันทึกผลการแก้ไขแล้ว")
+    return flash(f"/tickets/{ticket_id}", "บันทึกข้อมูลแล้ว (ยังไม่ปิดงาน)")
 
 
 # --- reports ---------------------------------------------------------------
@@ -2651,15 +2735,17 @@ def report_tickets(
         db.query(func.count(Ticket.id))
     ).filter(Ticket.status == TicketStatus.DONE).scalar() or 0
 
-    # MTTR = avg(resolved_at - created_at) in seconds. Duplicate tickets are
-    # excluded. Portable across MySQL/Postgres via _elapsed_seconds_expr().
+    # MTTR = avg(resolved_at - created_at) in seconds. Results with
+    # count_in_mttr=False (TicketResultOption, e.g. "งานซ้ำ") are excluded.
+    # Portable across MySQL/Postgres via _elapsed_seconds_expr().
+    mttr_excluded = _mttr_excluded_result_values(db)
     _elapsed_seconds = _elapsed_seconds_expr(db, Ticket.created_at, Ticket.resolved_at)
     mttr_seconds = _period_filter(
         db.query(func.avg(_elapsed_seconds))
     ).filter(
         Ticket.status == TicketStatus.DONE,
         Ticket.resolved_at.isnot(None),
-        Ticket.result != TicketResult.DUPLICATE,
+        Ticket.result.notin_(mttr_excluded),
     ).scalar()
     mttr_minutes = round(mttr_seconds / 60) if mttr_seconds else None
 
@@ -2691,17 +2777,32 @@ def report_tickets(
         label = cat_labels.get(cat, "อื่น ๆ")
         by_category[label] = by_category.get(label, 0) + int(cnt)
 
-    # By result (done only)
+    # By result (done only) -- built generically from live TicketResultOption
+    # rows (admin-managed, see CLAUDE.md's ticket-result redesign) instead of
+    # 4 hardcoded named buckets, so a newly-added custom option shows up here
+    # automatically with no further code changes. A small fixed color map
+    # keeps the 3 original built-ins' exact badge colors; anything else
+    # (a new custom option, or a truly orphaned legacy value like the old
+    # "breakdown") falls back to a plain grey badge.
     result_rows = _period_filter(
         db.query(Ticket.result, func.count(Ticket.id))
     ).filter(Ticket.status == TicketStatus.DONE).group_by(Ticket.result).all()
-    result_map = {r: int(n) for r, n in result_rows}
-    # Count new + legacy result values so old data is still visible in reports
-    resolved_count = result_map.get("done", 0) + result_map.get("resolved", 0)
-    breakdown_count = result_map.get("breakdown", 0)
-    waiting_parts_count = result_map.get("waiting_parts", 0)
-    duplicate_count = result_map.get("duplicate", 0)
-    no_result_count = done_count - resolved_count - breakdown_count - waiting_parts_count - duplicate_count
+    result_counts = {r: int(n) for r, n in result_rows}
+    no_result_count = result_counts.pop(None, 0)
+    result_labels = _ticket_result_labels(db)
+    _RESULT_BADGE_CLASS = {
+        TicketResult.DONE: "text-bg-success",
+        "resolved": "text-bg-success",
+        TicketResult.WAITING_PARTS: "text-bg-warning text-dark",
+        TicketResult.DUPLICATE: "text-bg-secondary",
+        "breakdown": "text-bg-danger",
+    }
+    result_breakdown = [
+        {"label": result_labels.get(value, value), "count": count,
+         "badge_class": _RESULT_BADGE_CLASS.get(value, "text-bg-secondary")}
+        for value, count in sorted(result_counts.items(), key=lambda kv: -kv[1])
+        if count
+    ]
 
     # ── Detail table: lightweight query, no relationship loading ─────────────
     tickets_in_period = _period_filter(
@@ -2724,12 +2825,9 @@ def report_tickets(
         total_downtime=int(total_downtime),
         top_causes=top_causes,
         by_category=by_category,
-        resolved_count=resolved_count,
-        breakdown_count=breakdown_count,
-        waiting_parts_count=waiting_parts_count,
-        duplicate_count=duplicate_count,
+        result_breakdown=result_breakdown,
         no_result_count=no_result_count,
-        TICKET_RESULT_LABELS=TicketResult.LABELS,
+        TICKET_RESULT_LABELS=result_labels,
         tickets=tickets_in_period,
     ))
 
@@ -3053,7 +3151,7 @@ def print_template_edit(template_id: int, request: Request, db: Session = Depend
         ctx(request, db, template=tpl, grid=grid, sheet_names=sheet_names, current_page=current_page,
             col_letters=col_letters,
             FIELD_CATALOG=print_templates.FIELD_CATALOG,
-            MARK_FIELD_VALUE_SOURCES={k: v() for k, v in print_templates.MARK_FIELD_VALUE_SOURCES.items()},
+            MARK_FIELD_VALUE_SOURCES={k: v(db) for k, v in print_templates.MARK_FIELD_VALUE_SOURCES.items()},
             field_label=print_templates.field_label,
             field_kind=print_templates.field_kind),
     )
@@ -4586,6 +4684,11 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
     topics = (db.query(TicketTopic)
               .order_by(TicketTopic.is_active.desc(),
                         TicketTopic.sort_order, TicketTopic.id).all())
+    ticket_result_options = (
+        db.query(TicketResultOption)
+        .order_by(TicketResultOption.enabled.desc(),
+                  TicketResultOption.sort_order, TicketResultOption.id).all()
+    )
     valid_tabs = {"mode", "staff", "options", "topics", "system", "print_template"}
     session_role = request.session.get("role", "")
     if session_role == "supervisor":
@@ -4719,6 +4822,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         active_branches=active_branches,
         antiviruses=antiviruses,
         topics=topics,
+        ticket_result_options=ticket_result_options,
         ROLES=UserRole.SELECTABLE,
         staff_employee_options=_employees_for_picker(db),
         utc_now=datetime.utcnow(),
@@ -5583,6 +5687,109 @@ def options_av_delete(aid: int, db: Session = Depends(get_db)):
     db.delete(av)
     db.commit()
     return flash(_OPTIONS_FLASH_URL, f"ลบ '{av.name}' แล้ว")
+
+
+# === Ticket result options (Settings → ตัวเลือก → ผลการดำเนินการ) ==========
+# Replaces the old hardcoded TicketResult class -- see CLAUDE.md's
+# ticket-result redesign write-up. No hard-delete route: only Add / Edit /
+# Toggle (enabled), same reasoning as TicketTopic's own soft-delete-when-
+# in-use -- a `Ticket.result` value should never just vanish out from under
+# historical tickets that already reference it. The 3 built-in rows
+# (`is_system`) additionally can't be disabled at all (see the toggle route)
+# since hiding "เสร็จสิ้น ปิดงาน" would leave no way to normally close a ticket.
+def _ticket_result_option_flags(
+    requires_root_cause: str, count_in_mttr: str, include_in_ai: str,
+    allow_save: str, allow_save_and_close: str,
+) -> dict:
+    return {
+        "requires_root_cause": bool(requires_root_cause),
+        "count_in_mttr": bool(count_in_mttr),
+        "include_in_ai": bool(include_in_ai),
+        "allow_save": bool(allow_save),
+        "allow_save_and_close": bool(allow_save_and_close),
+    }
+
+
+@router.post("/options/ticket-result/new")
+def options_ticket_result_new(
+    request: Request, db: Session = Depends(get_db),
+    name: str = Form(""),
+    requires_root_cause: str = Form(default=""),
+    count_in_mttr: str = Form(default=""),
+    include_in_ai: str = Form(default=""),
+    allow_save: str = Form(default=""),
+    allow_save_and_close: str = Form(default=""),
+):
+    n = name.strip()
+    if not n:
+        return _settings_error(request, db, "options", open_modal="ticketResultNewModal",
+                               errors={"name": "ใส่ชื่อผลการดำเนินการก่อน"}, values={"name": name})
+    if db.query(TicketResultOption).filter(func.lower(TicketResultOption.name) == n.lower()).first():
+        return _settings_error(request, db, "options", open_modal="ticketResultNewModal",
+                               errors={"name": f"มี '{n}' อยู่แล้ว"}, values={"name": name})
+    flags = _ticket_result_option_flags(
+        requires_root_cause, count_in_mttr, include_in_ai, allow_save, allow_save_and_close)
+    if not flags["allow_save"] and not flags["allow_save_and_close"]:
+        return _settings_error(request, db, "options", open_modal="ticketResultNewModal",
+                               errors={"name": "ต้องเปิดใช้งานอย่างน้อยหนึ่งปุ่ม (บันทึก หรือ บันทึกและปิดงาน)"},
+                               values={"name": name})
+    # A fresh, short, guaranteed-unique slug -- not derived from the Thai
+    # name (no transliteration needed) since nothing outside this table
+    # ever needs to read this value back out as human-readable text.
+    value = f"custom_{secrets.token_hex(4)}"
+    max_order = db.query(func.coalesce(func.max(TicketResultOption.sort_order), -1)).scalar()
+    db.add(TicketResultOption(name=n, value=value, sort_order=max_order + 1, **flags))
+    db.commit()
+    return flash(_OPTIONS_FLASH_URL, f"เพิ่มผลการดำเนินการ '{n}' แล้ว")
+
+
+@router.post("/options/ticket-result/{oid}/edit")
+def options_ticket_result_edit(
+    oid: int, request: Request, db: Session = Depends(get_db),
+    name: str = Form(""),
+    requires_root_cause: str = Form(default=""),
+    count_in_mttr: str = Form(default=""),
+    include_in_ai: str = Form(default=""),
+    allow_save: str = Form(default=""),
+    allow_save_and_close: str = Form(default=""),
+):
+    opt = db.get(TicketResultOption, oid)
+    if not opt:
+        return flash(_OPTIONS_FLASH_URL, "ไม่พบผลการดำเนินการนี้", "danger")
+    new_name = name.strip()
+    if not new_name:
+        return _settings_error(request, db, "options", open_modal=f"ticketResultEditModal-{oid}",
+                               errors={"name": "ชื่อต้องไม่ว่าง"}, values={"name": name})
+    if db.query(TicketResultOption).filter(
+        func.lower(TicketResultOption.name) == new_name.lower(), TicketResultOption.id != oid,
+    ).first():
+        return _settings_error(request, db, "options", open_modal=f"ticketResultEditModal-{oid}",
+                               errors={"name": f"มี '{new_name}' อยู่แล้ว"}, values={"name": name})
+    flags = _ticket_result_option_flags(
+        requires_root_cause, count_in_mttr, include_in_ai, allow_save, allow_save_and_close)
+    if not flags["allow_save"] and not flags["allow_save_and_close"]:
+        return _settings_error(request, db, "options", open_modal=f"ticketResultEditModal-{oid}",
+                               errors={"name": "ต้องเปิดใช้งานอย่างน้อยหนึ่งปุ่ม (บันทึก หรือ บันทึกและปิดงาน)"},
+                               values={"name": name})
+    opt.name = new_name
+    for k, v in flags.items():
+        setattr(opt, k, v)
+    db.commit()
+    return flash(_OPTIONS_FLASH_URL, f"แก้ไข '{new_name}' แล้ว")
+
+
+@router.post("/options/ticket-result/{oid}/toggle")
+def options_ticket_result_toggle(oid: int, db: Session = Depends(get_db)):
+    opt = db.get(TicketResultOption, oid)
+    if not opt:
+        return flash(_OPTIONS_FLASH_URL, "ไม่พบผลการดำเนินการนี้", "danger")
+    if opt.is_system and opt.enabled:
+        return flash(_OPTIONS_FLASH_URL,
+                     f"ปิดใช้งาน '{opt.name}' ไม่ได้ — เป็นตัวเลือกหลักของระบบ", "danger")
+    opt.enabled = not opt.enabled
+    db.commit()
+    state = "เปิดใช้งาน" if opt.enabled else "ปิดใช้งาน"
+    return flash(_OPTIONS_FLASH_URL, f"{state}'{opt.name}' แล้ว")
 
 
 # === Ticket topics (Settings → หัวข้อแจ้งซ่อม) =============================

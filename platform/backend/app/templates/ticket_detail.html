@@ -119,16 +119,20 @@
     <div class="card mb-3">
       <div class="card-body">
         <h3 class="card-title">เปลี่ยนสถานะ</h3>
+        <p class="small text-muted mb-2">
+          ใช้สำหรับพัก/กลับมาทำงานต่อ หรือเปิดใบงานที่ปิดไปแล้วขึ้นมาใหม่ —
+          การปิดงานจริง (เสร็จแล้ว) ทำผ่านการ์ด "ปิดงาน / บันทึกผลการแก้ไข" ด้านล่างเท่านั้น
+        </p>
         <form method="post" action="/tickets/{{ ticket.id }}/status" class="row g-2">
           <div class="col-sm-5">
             <select class="form-select" name="status" required>
-              {% for s in TICKET_STATUSES %}
+              {% for s in TICKET_MANUAL_STATUSES %}
               <option value="{{ s }}" {% if ticket.status==s %}selected{% endif %}>{{ STATUS_LABELS.get(s, s) }}</option>
               {% endfor %}
             </select>
           </div>
           <div class="col-sm-7"><input class="form-control" name="note" placeholder="หมายเหตุ (ไม่บังคับ)"></div>
-          <div class="col-12 d-grid"><button class="btn btn-outline-primary">บันทึก</button></div>
+          <div class="col-12 d-grid"><button class="btn btn-outline-primary">อัปเดตสถานะ</button></div>
         </form>
       </div>
     </div>
@@ -137,14 +141,18 @@
       <div class="card-body">
         <h3 class="card-title text-success">ปิดงาน / บันทึกผลการแก้ไข</h3>
         <form method="post" action="/tickets/{{ ticket.id }}/resolve" id="resolveForm" novalidate>
+          <input type="hidden" name="action" id="resolveActionInput" value="save_and_close">
           <div class="row g-2 mb-3">
             <div class="col-sm-6">
               <label class="form-label fw-semibold">ผลการดำเนินการ <span class="text-danger">*</span></label>
               <select class="form-select" name="result" id="resultSelect" required>
                 <option value="">-- เลือกผล --</option>
-                {% for r in TICKET_RESULTS %}
-                <option value="{{ r }}" {% if ticket.result==r %}selected{% endif %}>
-                  {{ TICKET_RESULT_LABELS.get(r, r) }}
+                {% for o in ticket_result_options %}
+                <option value="{{ o.value }}" {% if ticket.result==o.value %}selected{% endif %}
+                        data-requires-rc="{{ '1' if o.requires_root_cause else '0' }}"
+                        data-allow-save="{{ '1' if o.allow_save else '0' }}"
+                        data-allow-close="{{ '1' if o.allow_save_and_close else '0' }}">
+                  {{ o.name }}
                 </option>
                 {% endfor %}
               </select>
@@ -182,27 +190,65 @@
             </div>
           </div>
           <div id="duplicateNote" class="alert alert-warning py-2 mb-3" style="display:none">
-            <i class="bi bi-info-circle"></i> งานซ้ำ — จะปิดงานโดยไม่บันทึกข้อมูล IATF และไม่คำนวณเวลาหยุดทำงาน
+            <i class="bi bi-info-circle"></i> ตัวเลือกนี้ไม่บังคับกรอกข้อมูล IATF และไม่คำนวณเวลาหยุดทำงาน
           </div>
-          <button class="btn btn-success w-100"><i class="bi bi-check2-circle"></i> บันทึกผลและปิดงาน</button>
+          <div class="d-flex gap-2">
+            <button type="submit" class="btn btn-warning" style="flex: 0 0 32%"
+                    id="btnSaveOnly" data-action-value="save">
+              <i class="bi bi-save"></i> บันทึก
+            </button>
+            <button type="submit" class="btn btn-success flex-grow-1"
+                    id="btnSaveAndClose" data-action-value="save_and_close">
+              <i class="bi bi-check2-circle"></i> บันทึกและปิดงาน
+            </button>
+          </div>
         </form>
         <script>
         (function(){
+          // Two submit buttons share one form -- `action` travels via this hidden
+          // input, set by whichever [data-action-value] button was clicked, NOT
+          // via each button's own name/value pair (see CLAUDE.md "Modal
+          // validation UX" -- a submit button's value can get silently dropped
+          // if the double-submit guard disables it mid-submit).
           var sel = document.getElementById('resultSelect');
           var iatf = document.getElementById('iatfSection');
           var dupNote = document.getElementById('duplicateNote');
           var rcField = document.getElementById('rootCauseField');
           var paField = document.getElementById('preventiveActionField');
-          function toggle(){
-            var v = sel.value;
-            var isDup = v === 'duplicate';
-            iatf.style.display = isDup ? 'none' : '';
-            dupNote.style.display = isDup ? '' : 'none';
-            rcField.required = !isDup;
-            paField.required = !isDup;
+          var actionInput = document.getElementById('resolveActionInput');
+          var btnSave = document.getElementById('btnSaveOnly');
+          var btnClose = document.getElementById('btnSaveAndClose');
+
+          function selectedOption() {
+            return sel.options[sel.selectedIndex] || null;
           }
-          sel.addEventListener('change', toggle);
-          toggle();
+          function attrIsFalse(el, attr) {
+            return !!el && el.getAttribute(attr) === '0';
+          }
+          function updateButtons() {
+            var opt = selectedOption();
+            btnSave.disabled = attrIsFalse(opt, 'data-allow-save');
+            btnClose.disabled = attrIsFalse(opt, 'data-allow-close');
+          }
+          function updateRequired() {
+            var opt = selectedOption();
+            var requiresRc = !attrIsFalse(opt, 'data-requires-rc');
+            var closing = actionInput.value === 'save_and_close';
+            var needed = closing && requiresRc;
+            iatf.style.display = requiresRc ? '' : 'none';
+            dupNote.style.display = requiresRc ? 'none' : '';
+            rcField.required = needed;
+            paField.required = needed;
+          }
+          sel.addEventListener('change', function () { updateButtons(); updateRequired(); });
+          [btnSave, btnClose].forEach(function (btn) {
+            btn.addEventListener('click', function () {
+              actionInput.value = btn.dataset.actionValue;
+              updateRequired();
+            });
+          });
+          updateButtons();
+          updateRequired();
         })();
         (function(){
           var KEY = 'verified_by_history';

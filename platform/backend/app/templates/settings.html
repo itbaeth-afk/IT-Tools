@@ -526,7 +526,176 @@
         </div>
       </div>
     </div>
+
+    <div class="row g-3 mt-1">
+      <div class="col-12">
+        <div class="card">
+          <div class="card-body">
+            <h2 class="card-title">ผลการดำเนินการ</h2>
+            <p class="text-muted small mb-3">ตัวเลือกที่แสดงในฟอร์ม "ปิดงาน / บันทึกผลการแก้ไข" ของใบแจ้งซ่อม</p>
+            <div class="table-responsive">
+              <table class="table table-sm align-middle">
+                <thead>
+                  <tr>
+                    <th>ชื่อ</th>
+                    <th class="text-center">บังคับกรอก<br>Root Cause</th>
+                    <th class="text-center">นับใน<br>MTTR</th>
+                    <th class="text-center">เก็บเข้า<br>AI</th>
+                    <th class="text-center">ปุ่ม<br>"บันทึก"</th>
+                    <th class="text-center">ปุ่ม<br>"บันทึกและปิดงาน"</th>
+                    <th class="text-center">สถานะ</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for o in ticket_result_options %}
+                  <tr>
+                    <td>
+                      {{ o.name }}
+                      {% if o.is_system %}<span class="badge bg-secondary">ระบบ</span>{% endif %}
+                    </td>
+                    <td class="text-center">{% if o.requires_root_cause %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
+                    <td class="text-center">{% if o.count_in_mttr %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
+                    <td class="text-center">{% if o.include_in_ai %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
+                    <td class="text-center">{% if o.allow_save %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
+                    <td class="text-center">{% if o.allow_save_and_close %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
+                    <td class="text-center">
+                      <form method="post" action="/options/ticket-result/{{ o.id }}/toggle" class="d-inline">
+                        <button class="btn btn-sm {{ 'btn-success' if o.enabled else 'btn-secondary' }}"
+                                {% if o.is_system and o.enabled %}disabled title="เป็นตัวเลือกหลักของระบบ ปิดใช้งานไม่ได้"{% endif %}>
+                          {{ 'เปิดใช้งาน' if o.enabled else 'ปิดใช้งาน' }}
+                        </button>
+                      </form>
+                    </td>
+                    <td>
+                      <button type="button" class="btn btn-sm btn-outline-secondary"
+                              data-bs-toggle="modal" data-bs-target="#ticketResultEditModal-{{ o.id }}">
+                        <i class="bi bi-pencil"></i>
+                      </button>
+                    </td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm mt-2"
+                    data-bs-toggle="modal" data-bs-target="#ticketResultNewModal">
+              <i class="bi bi-plus"></i> เพิ่มผลการดำเนินการ
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
+
+  {# ===== ผลการดำเนินการ: เพิ่ม/แก้ไข modals ===== #}
+  {% set trn_open = (open_modal == 'ticketResultNewModal') %}
+  <div class="modal fade" id="ticketResultNewModal" tabindex="-1" aria-hidden="true"
+       data-reopen="{% if trn_open %}true{% endif %}">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <form method="post" action="/options/ticket-result/new">
+          <div class="modal-header">
+            <h5 class="modal-title">เพิ่มผลการดำเนินการ</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+          </div>
+          <div class="modal-body">
+            <div class="mb-3">
+              <label class="form-label">ชื่อ</label>
+              <input class="form-control {% if trn_open and 'name' in form_errors %}is-invalid{% endif %}"
+                     name="name" required
+                     value="{{ form_values.name if (trn_open and form_values) else '' }}">
+              {% if trn_open and 'name' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.name }}</div>{% endif %}
+            </div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" name="requires_root_cause" value="1"
+                     id="trnRc" checked>
+              <label class="form-check-label" for="trnRc">บังคับกรอกสาเหตุที่แท้จริงและการป้องกัน</label>
+            </div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" name="count_in_mttr" value="1"
+                     id="trnMttr" checked>
+              <label class="form-check-label" for="trnMttr">นับในรายงานเวลาเฉลี่ยซ่อม (MTTR)</label>
+            </div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" name="include_in_ai" value="1"
+                     id="trnAi" checked>
+              <label class="form-check-label" for="trnAi">บันทึกเข้าระบบแนะนำเคสคล้ายกัน (AI)</label>
+            </div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" name="allow_save" value="1"
+                     id="trnSave" checked>
+              <label class="form-check-label" for="trnSave">เปิดใช้งานปุ่ม "บันทึก"</label>
+            </div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" name="allow_save_and_close" value="1"
+                     id="trnClose" checked>
+              <label class="form-check-label" for="trnClose">เปิดใช้งานปุ่ม "บันทึกและปิดงาน"</label>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+            <button class="btn btn-primary">เพิ่ม</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  {% for o in ticket_result_options %}
+  {% set toe_open = (open_modal == 'ticketResultEditModal-' ~ o.id) %}
+  <div class="modal fade" id="ticketResultEditModal-{{ o.id }}" tabindex="-1" aria-hidden="true"
+       data-reopen="{% if toe_open %}true{% endif %}">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <form method="post" action="/options/ticket-result/{{ o.id }}/edit">
+          <div class="modal-header">
+            <h5 class="modal-title">แก้ไขผลการดำเนินการ</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+          </div>
+          <div class="modal-body">
+            <div class="mb-3">
+              <label class="form-label">ชื่อ</label>
+              <input class="form-control {% if toe_open and 'name' in form_errors %}is-invalid{% endif %}"
+                     name="name" required
+                     value="{{ form_values.name if (toe_open and form_values) else o.name }}">
+              {% if toe_open and 'name' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.name }}</div>{% endif %}
+            </div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" name="requires_root_cause" value="1"
+                     id="toeRc-{{ o.id }}" {% if o.requires_root_cause %}checked{% endif %}>
+              <label class="form-check-label" for="toeRc-{{ o.id }}">บังคับกรอกสาเหตุที่แท้จริงและการป้องกัน</label>
+            </div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" name="count_in_mttr" value="1"
+                     id="toeMttr-{{ o.id }}" {% if o.count_in_mttr %}checked{% endif %}>
+              <label class="form-check-label" for="toeMttr-{{ o.id }}">นับในรายงานเวลาเฉลี่ยซ่อม (MTTR)</label>
+            </div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" name="include_in_ai" value="1"
+                     id="toeAi-{{ o.id }}" {% if o.include_in_ai %}checked{% endif %}>
+              <label class="form-check-label" for="toeAi-{{ o.id }}">บันทึกเข้าระบบแนะนำเคสคล้ายกัน (AI)</label>
+            </div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" name="allow_save" value="1"
+                     id="toeSave-{{ o.id }}" {% if o.allow_save %}checked{% endif %}>
+              <label class="form-check-label" for="toeSave-{{ o.id }}">เปิดใช้งานปุ่ม "บันทึก"</label>
+            </div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" name="allow_save_and_close" value="1"
+                     id="toeClose-{{ o.id }}" {% if o.allow_save_and_close %}checked{% endif %}>
+              <label class="form-check-label" for="toeClose-{{ o.id }}">เปิดใช้งานปุ่ม "บันทึกและปิดงาน"</label>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
+            <button class="btn btn-primary">บันทึก</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
 
   {# Shared rename modal for department / branch / antivirus #}
   {% set rename_open = (open_modal == 'renameOptionModal') %}

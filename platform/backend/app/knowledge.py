@@ -19,7 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from . import ai_providers, runtime_config
-from .models import KnowledgeImportBatch, KnowledgeSource, Ticket, TicketKnowledge, TicketResult
+from .models import KnowledgeImportBatch, KnowledgeSource, Ticket, TicketKnowledge, TicketResultOption
 
 log = logging.getLogger("uvicorn.error")
 
@@ -47,12 +47,16 @@ def _chunks(items: list, size: int) -> list[list]:
 def index_resolved_ticket(db: Session, ticket: Ticket) -> None:
     """Call after a ticket transitions to DONE with real IATF content.
     No-ops silently (not an error) whenever AI Mode is off/unconfigured —
-    that's the expected steady state for most installs. Duplicates are
-    excluded: they have no independent root_cause/preventive_action (see
-    TicketResult.DUPLICATE), so there's nothing useful to index. Upserts by
-    source_ticket_id so re-resolving a ticket never accumulates duplicate
-    knowledge rows."""
-    if ticket.result == TicketResult.DUPLICATE:
+    that's the expected steady state for most installs. Excluded whenever
+    the ticket's own TicketResultOption row has `include_in_ai=False`
+    (built-in default: "งานซ้ำ" — no independent root_cause/preventive_action,
+    so there's nothing useful to index; admin-configurable per option
+    otherwise). A `Ticket.result` with no matching option row at all (a
+    legacy pre-table value) defaults to included, same as before this
+    table existed. Upserts by source_ticket_id so re-resolving a ticket
+    never accumulates duplicate knowledge rows."""
+    option = db.query(TicketResultOption).filter(TicketResultOption.value == ticket.result).first()
+    if option and not option.include_in_ai:
         return
     provider_cfg = runtime_config.ai_active_provider_config(db)
     if not provider_cfg:

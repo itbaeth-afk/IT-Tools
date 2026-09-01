@@ -112,17 +112,59 @@ class TicketCategory:
 
 
 class TicketResult:
+    """Literal `value` identifiers for the 3 built-in, always-seeded
+    TicketResultOption rows (see that model below) -- kept as plain
+    constants (not a full behavior-holding class anymore) only for the
+    handful of spots that still need to name one of these 3 specifically
+    (seeding, and DUPLICATE's hardcoded downtime=None special case in
+    ticket_resolve()). Everything else (which values exist, whether a
+    given value requires root_cause, counts in MTTR, etc.) now comes from
+    TicketResultOption rows, admin-managed from Settings, not this class.
+    """
     DONE = "done"                     # เสร็จสิ้น ปิดงาน
-    DUPLICATE = "duplicate"           # งานซ้ำ (ปิดโดยไม่บันทึก IATF)
-    WAITING_PARTS = "waiting_parts"   # รออะไหล่ (คำนวณ downtime)
-    ALL = (DONE, DUPLICATE, WAITING_PARTS)
-    LABELS = {
-        "done": "เสร็จสิ้น ปิดงาน",
-        "duplicate": "งานซ้ำ",
-        "waiting_parts": "รออะไหล่",
+    DUPLICATE = "duplicate"           # งานซ้ำ (ปิดโดยไม่บันทึก IATF, downtime เป็น NULL เสมอ)
+    WAITING_PARTS = "waiting_parts"   # รออะไหล่
+    # Fallback display labels for `Ticket.result` values that predate the
+    # TicketResultOption table (old rows written before the 2026-09-01
+    # "เสร็จสิ้น (เก่า)" naming ever existed as an admin-managed option) --
+    # looked up only when no live TicketResultOption row matches the value,
+    # so historical tickets keep rendering a Thai label instead of the raw
+    # DB string.
+    LEGACY_LABELS = {
         "resolved": "เสร็จสิ้น (เก่า)",
         "breakdown": "Break Down (เก่า)",
     }
+
+
+class TicketResultOption(Base):
+    """Admin-managed "ผลการดำเนินการ" options for the ticket resolve form
+    (Settings → ตัวเลือก) -- replaces what used to be the hardcoded
+    TicketResult.ALL/LABELS. The 3 built-ins (เสร็จสิ้น/งานซ้ำ/รออะไหล่,
+    `is_system=True`) are auto-seeded on boot (see main.py) with `value`
+    fixed to TicketResult.DONE/DUPLICATE/WAITING_PARTS -- every other spot
+    in the app that special-cases one of these 3 literal strings keeps
+    working unchanged. A custom option added later (e.g. "ส่งเคลมประกัน")
+    gets a freshly generated `value` slug and is otherwise a first-class
+    row with the exact same flags as a built-in one.
+
+    Each flag is independently admin-configurable (explicit design
+    decision, not derived from another) so a new custom option can mix and
+    match freely -- e.g. "ส่งเคลมประกัน" might skip Root Cause but still
+    count toward MTTR, unlike "งานซ้ำ" which skips both.
+    """
+    __tablename__ = "ticket_result_options"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), unique=True, nullable=False)
+    value = Column(String(50), unique=True, nullable=False)
+    requires_root_cause = Column(Boolean, default=True, nullable=False)
+    count_in_mttr = Column(Boolean, default=True, nullable=False)
+    include_in_ai = Column(Boolean, default=True, nullable=False)
+    allow_save = Column(Boolean, default=True, nullable=False)
+    allow_save_and_close = Column(Boolean, default=True, nullable=False)
+    is_system = Column(Boolean, default=False, nullable=False)
+    enabled = Column(Boolean, default=True, nullable=False)
+    sort_order = Column(Integer, default=0, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
 
 
 class Priority:

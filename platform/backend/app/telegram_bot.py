@@ -561,7 +561,20 @@ def _ask_due_date_month(token, chat_id, message_id, category: str,
                         asset_note: str | None = None):
     """Step 3 of the due-date picker -- pick the month. Year is never
     asked (see _resolve_due_date); once picked, the flow goes straight
-    into the description step."""
+    into the description step.
+
+    Only offers months where `day` actually falls on or after today --
+    a real production report: showing the full Jan-Dec grid regardless of
+    the current date let a reporter pick an already-passed month (e.g.
+    picking "ม.ค." in September), which _resolve_due_date's own rollover
+    logic then silently resolved to NEXT YEAR's January -- a "ด่วน" ticket
+    meant to be urgent ending up with a deadline ~4 months away with no
+    indication that happened. Building a rolling 12-month window starting
+    at the current month (wrapping into next year near December) instead
+    of a fixed Jan-Dec grid means every button shown is guaranteed to
+    resolve to the nearest real occurrence of that day/month, in
+    chronological order -- never a hidden trap into next year for a month
+    that reads as "already happened"."""
     _chat_state[chat_id] = {
         "flow": "new_ticket",
         "step": "due_month",
@@ -572,10 +585,21 @@ def _ask_due_date_month(token, chat_id, message_id, category: str,
         "day": day,
         "message_id": message_id,
     }
+    today = date.today()
+    valid_months = []
+    for offset in range(12):
+        total = today.month - 1 + offset
+        year = today.year + total // 12
+        month = total % 12 + 1
+        try:
+            if date(year, month, day) >= today:
+                valid_months.append(month)
+        except ValueError:
+            continue  # day doesn't exist in this month (e.g. 31 in April)
     rows = [
         [{"text": _THAI_MONTHS[m], "callback_data": f"duem:{m}"}
-         for m in range(start, min(start + 3, 13))]
-        for start in range(1, 13, 3)
+         for m in valid_months[i:i + 3]]
+        for i in range(0, len(valid_months), 3)
     ]
     rows.append([{"text": "❌ ยกเลิก", "callback_data": "end"}])
     edit(token, chat_id, message_id,

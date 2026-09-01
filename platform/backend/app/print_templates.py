@@ -23,6 +23,7 @@ from .models import (
     Ticket,
     TicketCategory,
     TicketResult,
+    TicketResultOption,
     TicketStatus,
     User,
 )
@@ -118,10 +119,18 @@ FIELD_CATALOG = OrderedDict([
 # field_keys that need `expected_value` -- one physical checkbox mark per
 # possible enum value, not one field bound to the whole enum. Used to
 # populate the "which value does this checkbox represent" picker in the UI.
+# Every source takes `db` (even the two that don't need it) for a uniform
+# calling convention at the one call site (web.py) -- "result.mark" is the
+# only one that genuinely needs a query, since TicketResultOption rows are
+# admin-managed (Settings), not a fixed Python constant like the other two.
 MARK_FIELD_VALUE_SOURCES = {
-    "ticket.category_mark": lambda: [(c, _CATEGORY_LABELS.get(c, c)) for c in TicketCategory.ALL],
-    "ticket.priority_mark": lambda: [(p, Priority.LABELS.get(p, p)) for p in Priority.ALL],
-    "result.mark": lambda: [(r, TicketResult.LABELS.get(r, r)) for r in TicketResult.ALL],
+    "ticket.category_mark": lambda db: [(c, _CATEGORY_LABELS.get(c, c)) for c in TicketCategory.ALL],
+    "ticket.priority_mark": lambda db: [(p, Priority.LABELS.get(p, p)) for p in Priority.ALL],
+    "result.mark": lambda db: [
+        (o.value, o.name) for o in db.query(TicketResultOption)
+        .filter(TicketResultOption.enabled.is_(True))
+        .order_by(TicketResultOption.sort_order, TicketResultOption.id).all()
+    ],
 }
 
 
@@ -300,7 +309,10 @@ def resolve_text_value(db: Session, field: PrintTemplateField, ticket: Ticket) -
         h, m = divmod(ticket.downtime_minutes, 60)
         return f"{h} ชั่วโมง {m} นาที"
     if key == "result.text":
-        return TicketResult.LABELS.get(ticket.result, ticket.result or "")
+        if not ticket.result:
+            return ""
+        option = db.query(TicketResultOption).filter(TicketResultOption.value == ticket.result).first()
+        return option.name if option else TicketResult.LEGACY_LABELS.get(ticket.result, ticket.result)
     if key == "result.verified_by":
         return ticket.verified_by or ""
     if key == "static.org_name":
