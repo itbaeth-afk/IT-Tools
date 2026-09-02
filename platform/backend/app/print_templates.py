@@ -6,6 +6,7 @@ Kept out of routers/web.py (already huge) same as knowledge.py/ai_providers.py.
 """
 from __future__ import annotations
 
+import base64
 import io
 from collections import OrderedDict
 from datetime import datetime
@@ -364,6 +365,34 @@ def field_kind(field_key: str) -> str:
     if field_key in MARK_FIELD_KEYS:
         return "mark"
     return "text"
+
+
+def resolve_fields(db: Session, fields: list[PrintTemplateField], ticket: Ticket,
+                    verifier: "User | None") -> list[dict]:
+    """Resolves every field's live value against `ticket` -- shared by the
+    print-time renderer and the editor's inline live-data preview, so the
+    two can never show different content for the same field/ticket pair."""
+    resolved = []
+    for f in fields:
+        kind = field_kind(f.field_key)
+        item = {
+            "id": f.id,
+            "x_pct": f.x_pct / 10, "y_pct": f.y_pct / 10,
+            "width_pct": f.width_pct / 10, "height_pct": f.height_pct / 10,
+            "page_number": f.page_number, "kind": kind,
+            "align": f.align, "font_size_pt": f.font_size_pt,
+            "erase_background": f.erase_background,
+        }
+        if kind == "text":
+            item["text"] = resolve_text_value(db, f, ticket)
+        elif kind == "mark":
+            item["checked"] = resolve_mark_checked(f, ticket)
+        elif kind == "image":
+            img = resolve_image_bytes(db, f, ticket, verifier)
+            if img:
+                item["image_data_uri"] = f"data:{img[1]};base64,{base64.b64encode(img[0]).decode()}"
+        resolved.append(item)
+    return resolved
 
 
 # --- Excel fill (cell mode) ----------------------------------------------------

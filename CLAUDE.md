@@ -3526,6 +3526,90 @@ different existing paper forms.
     can, and reopening the original file (rather than converting it to an
     image first) is what keeps the org's own borders/merges/formatting
     exactly intact instead of rasterizing them away.
+
+### Reposition an already-placed field + live-data preview merged into the editor (2026-09-02)
+
+Real user question, reached after re-reading the actual code together
+before proposing anything: **coordinate-mode** tagging used to be
+create-once-only — drawing a new box worked, but an already-placed
+marker could only be deleted and redrawn from scratch to move or resize
+it, and the tagging page itself only ever showed a colored box + a
+field-name label, never what would actually print (a separate,
+read-only "ดูตัวอย่าง" page was the only place real ticket data showed
+up). The gap this closes: a field landing in the wrong spot (a signature
+sitting slightly off, say) can now be dragged/resized in place, and the
+admin sees real data while doing it instead of guessing from a label.
+
+- **`print_templates.resolve_fields(db, fields, ticket, verifier)`** —
+  factored out of what used to be `_render_print_template()`'s own inline
+  loop (`web.py`), now the *only* place that turns a `PrintTemplateField`
+  row into its printable value (text/mark/image). `_render_print_template()`
+  and `print_template_edit()` both call it, so the editor's inline preview
+  and the real printed output can never show different content for the
+  same field/ticket pair — one resolver, two callers.
+- **`print_template_edit()` picks a preview ticket** the same way the
+  existing `/preview` route already did (`_pt_pick_preview_ticket(db,
+  None)` — most recently created ticket, reused rather than adding a
+  second "which ticket" convention) and renders each coordinate-mode
+  marker's *real* resolved value (text, checkmark, or signature/logo
+  image) directly inside the box, instead of just a colored rectangle +
+  field-name badge. **Excel-mode (cell-mode) editing is untouched** — its
+  markers are real spreadsheet cells with their own values already
+  visible in the rendered grid; there's no separate "preview overlay" to
+  merge there.
+- **No tickets in the system yet** (fresh install, nothing to preview
+  against) is handled explicitly, not a crash — `preview_ticket` is
+  `None`, the editor shows a plain warning banner instead of the "กำลัง
+  แสดงตัวอย่างจากใบงาน…" line, and every marker just falls back to its old
+  colored-box-plus-label look (no live content) until a real ticket
+  exists.
+- **New `POST /settings/print-templates/{id}/fields/{field_id}/reposition`**
+  — a small JSON endpoint (returns `{"ok": ...}`, not a redirect, same
+  convention as `/settings/ai/test-provider`) called via `fetch()` from
+  the editor's own drag/resize JS on mouseup, so dragging never reloads
+  the page mid-gesture. Coordinate-mode only (Excel fields have no
+  `x_pct`/`y_pct` to move). Rejects a field that doesn't belong to the
+  given `template_id`, and a non-numeric coordinate, without 500ing —
+  both return `{"ok": false}` so the caller can just reload and resync
+  instead of crashing.
+- **Drag-to-move / drag-to-resize is plain vanilla JS on the existing
+  `#ptOverlay` stage**, not a new canvas library — a `.pt-marker`'s
+  `mousedown` starts a move (guarded to skip clicks on its own delete
+  `<form>` or its resize handle), a small `.pt-resize-handle` div at the
+  bottom-right corner starts a resize, and both track percentage deltas
+  against `#ptOverlay`'s own bounding rect — the exact same `pct()` math
+  the pre-existing "draw a new box" flow already used, just applied to
+  moving/resizing an existing box instead of creating one. `mousemove`/
+  `mouseup` listen on `window` (not the overlay) so a fast drag that
+  briefly leaves the stage bounds doesn't drop the gesture. The inner
+  content wrapper that renders the live text/image/mark has
+  `pointer-events:none` so a drag started anywhere inside a filled-in
+  box (not just its empty border) still moves the marker instead of
+  being swallowed by the content underneath.
+- **This only ever changes `x_pct`/`y_pct`/`width_pct`/`height_pct`** —
+  which field is bound to that box, its font size, alignment, and
+  `erase_background` are still only set once at creation time via the
+  field-picker modal (delete + redraw to change any of those). Not in
+  scope for this pass; revisit only if asked.
+
+**Tested**: end-to-end via `TestClient` against a real temp SQLite DB —
+the editor renders a coordinate-mode field's live resolved text inside
+its marker plus the "กำลังแสดงตัวอย่างจากใบงาน" banner naming the real
+picked ticket; `reposition` updates `x_pct`/`y_pct`/`width_pct`/
+`height_pct` in the DB correctly (percentage-times-10 storage verified
+directly); a field/template id mismatch and a non-numeric coordinate
+both return `{"ok": false}` without a 500; the real print-time `/preview`
+route still renders correctly after `_render_print_template()`'s
+refactor onto the shared `resolve_fields()` helper; a template with zero
+tickets in the system shows the "ยังไม่มีใบงานในระบบ" fallback instead of
+crashing; the pre-existing Excel cell-mode editor page (untouched by
+this change) still renders its grid correctly. **Not tested**: the
+actual drag/resize mouse gesture in a real browser (no GUI display this
+session) — the JS was reviewed but not click-tested; confirm on a real
+machine that dragging a marker (including one containing a real
+signature image) visually tracks the mouse and lands at the expected
+position after the `fetch()` round-trip.
+
 - **Every field must bind to a catalog key, never a raw expression the
   admin types.** `print_templates.FIELD_CATALOG` (grouped by
   ticket/reporter/asset/IATF/result/signature/static) is the *only*
@@ -5852,22 +5936,36 @@ reasons above, not just preference.
   รับแจ้งเตือน Telegram, รับแจ้งเตือนทาง Email) — ใช้งานบัญชี and
   ใช้ลายเซ็น were removed from it entirely, not duplicated.
 - **The remaining "ว่างรับงาน" row itself stayed in the modal** (unlike
-  ใช้งานบัญชี/ใช้ลายเซ็น above, this one was never moved to the table) but
-  was separately relabeled **"Auto Queue"** and restyled from the icon
-  toggle to the same `.status-toggle-btn` On/Off pill used in "Staff
-  table สถานะ column" above (explicit user decision, same session as the
-  Auto Queue/Manual Queue rename below) — its
+  ใช้งานบัญชี/ใช้ลายเซ็น above, this one was never moved to the table),
+  restyled from the icon toggle to the same `.status-toggle-btn` On/Off
+  pill used in "Staff table สถานะ column" above (explicit user decision,
+  same session as the Auto Queue/Manual Queue rename below) — its
   `/users/{id}/toggle-available` route and `User.is_available` semantics
-  are completely unchanged, only the label text and control shape. Don't
-  read "Auto Queue" here as the same thing as the org-wide "Auto Queue"
-  radio on `/settings?tab=mode` below — this one is per-person
-  (`is_available`, whether *this admin* participates in
-  auto-assignment/pool notifications right now), that one is org-wide
-  (`assignment_mode`, *how* the org distributes tickets at all). The
-  shared English name is intentional (this toggle literally controls
-  whether the person is queued automatically) but they are two different
-  settings on two different tables — don't merge them or assume setting
-  one implies the other.
+  are completely unchanged, only the control shape and (see next bullet)
+  its label.
+- **Label history for this per-person toggle: "ว่างรับงาน" → "Auto Queue"
+  → "พร้อมรับงาน" (2026-09-02, current)**. It was briefly relabeled "Auto
+  Queue" in the same session the org-wide `/settings?tab=mode` radio was
+  renamed to "Auto Queue"/"Manual Queue" (see "โหมดรับงาน" below) — a
+  **real user later reported genuine confusion** from seeing "Auto Queue"
+  in two different places in the UI (this per-person toggle in the staff
+  modal, and the org-wide assignment-mode radio) and asked whether they
+  were the same setting and could be merged into one. They're not
+  mergeable — `eligible_admins()` (the round-robin picker **and** the
+  self-pull pool-notification target list, confirmed via `assignment.py`/
+  `telegram_bot.py`) filters on `User.is_available` regardless of which
+  org-wide `assignment_mode` is active, so a per-person "away" flag is
+  meaningful under *either* mode and can't collapse into the org-wide
+  setting. The actual problem was purely the **shared label text**, not
+  the architecture — fixed by renaming just this per-person toggle to
+  **"พร้อมรับงาน"** (Available), leaving the org-wide radio's "Auto
+  Queue"/"Manual Queue" labels untouched. **Don't rename it back to
+  "Auto Queue"** on the theory that the shared name was ever the point —
+  it wasn't; the two settings living on two different tables and
+  answering two different questions (org policy vs. one person's current
+  status) is what always mattered, and giving them visibly different
+  names is what actually stops the confusion, not a coincidental naming
+  match.
 
 ### A lone account in the system is always Manager
 
@@ -6173,7 +6271,7 @@ The convention above only ever reopened a modal on a **validation error**
 (`form_error()`, a direct re-render, no redirect). The per-user edit
 modal on `/settings?tab=staff` needed the same "stay open" behavior for
 **every** action fired from inside it — save ข้อมูลพื้นฐาน, save
-Telegram ID, every Auto Queue/notify-Telegram/notify-Email toggle,
+Telegram ID, every พร้อมรับงาน/notify-Telegram/notify-Email toggle,
 signature upload/delete, password reset, unlock, disable-2FA — including
 on plain success and on non-validation errors ("ไม่พบผู้ใช้", "นี่คือ
 แอดมินคนสุดท้าย", etc.), not just field-validation failures. Those all go
@@ -7672,21 +7770,30 @@ installer, just repointed at `{app}\Dashboard\...`).
   column" above. This was a scoped, explicit request for these two
   specific controls, not a system-wide toggle-component redesign.
 - Don't reintroduce a `.form-check.form-switch` input for ใช้งานบัญชี/
-  ใช้ลายเซ็น/Auto Queue (a real switch was tried and replaced) — see
+  ใช้ลายเซ็น/พร้อมรับงาน (a real switch was tried and replaced) — see
   "Staff table สถานะ column" above. A colored switch track read as
   ambiguous in practice, especially once dimmed by Bootstrap's
   disabled-state opacity; the explicit "On"/"Off" text pill
   (`.status-toggle-btn`) is the fix, not a styling tweak to the switch.
 - Don't give `.status-toggle-btn`'s "Off" state (ใช้งานบัญชี/ใช้ลายเซ็น/
-  Auto Queue) the same red treatment as `.switch-provider` (AI Mode) —
+  พร้อมรับงาน) the same red treatment as `.switch-provider` (AI Mode) —
   see "Staff table สถานะ column" above. "Off" for these isn't a danger
   state, just the normal inactive state; use plain `.btn-secondary`
   (grey), matching this page's own `badge.bg-secondary` convention for
   "ปิดใช้งาน".
-- Don't move the "ว่างรับงาน"/"Auto Queue" toggle out of the per-user edit
+- Don't move the "ว่างรับงาน"/"พร้อมรับงาน" toggle out of the per-user edit
   modal into the staff table — see "โหมดรับงาน" above. Unlike ใช้งานบัญชี/
   ใช้ลายเซ็น, this one was explicitly kept in the modal; only its label
   and control shape changed.
+- Don't relabel the per-person "พร้อมรับงาน" toggle back to "Auto Queue"
+  — see "โหมดรับงาน" above (label history bullet). It was briefly called
+  that, but a real user got genuinely confused seeing "Auto Queue" in two
+  unrelated places (this per-person toggle and the org-wide assignment
+  mode radio below) and asked to merge them; they can't be merged
+  (`is_available` gates round-robin *and* self-pull pool notifications
+  regardless of which org-wide mode is active), so the fix was giving
+  them different names instead — don't undo that by reusing the same
+  label again.
 - Don't revert `/settings?tab=mode`'s radio labels back to "ตามลำดับ
   (มอบหมายเวียนคน)"/"ดึงเอง (แอดมินรับงานเอง)" — see "โหมดรับงาน" above.
   They read "Auto Queue"/"Manual Queue" now (explicit user decision); the
@@ -7785,6 +7892,24 @@ installer, just repointed at `{app}\Dashboard\...`).
   (a sample logo/date/signature already printed on an uploaded *filled*
   form) at a marked position; new content will visually stack on top of
   whatever's already there unless that option is on.
+- Don't duplicate the field-value-resolution loop instead of calling
+  `print_templates.resolve_fields()` — see "Reposition an already-placed
+  field + live-data preview merged into the editor". Both
+  `_render_print_template()` (the real print/preview output) and
+  `print_template_edit()` (the editor's inline live-data preview) must
+  call the same function, or the two can silently drift and show
+  different content for the same field.
+- Don't drop the `pointer-events:none` on a coordinate-mode marker's
+  inner live-value content wrapper in `print_template_editor.html` — see
+  the same section. Without it, a drag started on top of a filled-in
+  box's rendered text/image is swallowed by that content instead of
+  moving the marker.
+- Don't skip the `template_id` match check in
+  `print_template_field_reposition()` — see the same section. It's a
+  JSON endpoint driven by `fetch()`, not a validated `<form>`, so it must
+  keep rejecting (returning `{"ok": false}`, not 500ing) a `field_id`
+  that doesn't belong to the given template, and a non-numeric
+  coordinate.
 - Don't rasterize an Excel-sourced print template to an image — see
   "Print Template Designer". `fill_excel_template()` reopens the
   *original* workbook and writes values straight into the tagged cells so

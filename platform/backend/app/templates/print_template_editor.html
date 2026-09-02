@@ -65,22 +65,51 @@
       {% endfor %}
     </div>
     {% endif %}
-    <p class="text-secondary">ลากวาดกรอบทับตำแหน่งที่ต้องการ แล้วเลือก field จาก popup ที่ขึ้นมา</p>
+    <p class="text-secondary">
+      ลากพื้นที่ว่างเพื่อวาดกรอบใหม่ แล้วเลือก field จาก popup — กรอบที่มีอยู่แล้วลากที่ตัวกรอบเพื่อย้าย
+      หรือลากจุดมุมล่างขวาเพื่อปรับขนาด
+    </p>
+    {% if preview_ticket %}
+    <p class="small text-secondary mb-2">
+      <i class="bi bi-eye"></i> กำลังแสดงข้อมูลตัวอย่างจากใบงาน <strong>{{ preview_ticket.code }}</strong>
+      ที่ปรากฏในกรอบคือค่าจริงที่จะพิมพ์ออกมา
+    </p>
+    {% else %}
+    <p class="small text-warning mb-2">
+      <i class="bi bi-exclamation-triangle"></i> ยังไม่มีใบงานในระบบให้แสดงตัวอย่าง — จะเห็นแค่กรอบเปล่าจนกว่าจะมีใบงานอย่างน้อย 1 ใบ
+    </p>
+    {% endif %}
     <div id="ptStage" style="position:relative; display:inline-block; max-width:100%;">
       <img id="ptBg" src="/settings/print-templates/{{ template.id }}/background?page={{ current_page }}"
            style="max-width:100%; display:block; user-select:none;" draggable="false">
       <div id="ptOverlay" style="position:absolute; top:0; left:0; width:100%; height:100%; cursor:crosshair;">
         {% for f in template.fields if f.page_number == current_page %}
-        <div class="pt-marker" style="position:absolute;
+        {% set r = resolved_by_id.get(f.id) %}
+        <div class="pt-marker" data-field-id="{{ f.id }}" style="position:absolute;
               left:{{ f.x_pct/10 }}%; top:{{ f.y_pct/10 }}%; width:{{ f.width_pct/10 }}%; height:{{ f.height_pct/10 }}%;
-              border:2px solid #dc3545; background:rgba(220,53,69,0.15); overflow:visible;">
-          <span class="badge bg-danger" style="position:absolute; top:-1.5em; left:0; white-space:nowrap; font-size:10px;">
+              border:2px solid #dc3545; background:rgba(220,53,69,0.08); overflow:visible; cursor:move;">
+          <span class="badge bg-danger" style="position:absolute; top:-1.5em; left:0; white-space:nowrap; font-size:10px; cursor:move;">
             {{ field_label(f.field_key) }}{% if f.expected_value %} = {{ f.expected_value }}{% endif %}
           </span>
           <form action="/settings/print-templates/{{ template.id }}/fields/{{ f.id }}/delete" method="post"
                 style="position:absolute; top:-1.5em; right:-1.2em;">
             <button type="submit" class="btn btn-sm btn-danger py-0 px-1" style="font-size:10px; line-height:1;" title="ลบ">×</button>
           </form>
+
+          <div style="width:100%; height:100%; overflow:hidden; pointer-events:none;">
+            {% if r and r.kind == 'text' %}
+            <div style="font-size:{{ r.font_size_pt }}pt; text-align:{{ r.align }};
+                        white-space:pre-wrap; word-break:break-word; line-height:1.15;">{{ r.text }}</div>
+            {% elif r and r.kind == 'image' and r.image_data_uri %}
+            <img src="{{ r.image_data_uri }}" style="width:100%; height:100%; object-fit:contain;">
+            {% elif r and r.kind == 'mark' %}
+            <div style="width:100%; height:100%; display:flex; align-items:center; justify-content:center;
+                        font-weight:bold; font-size:{{ r.font_size_pt }}pt;">{{ '✓' if r.checked else '' }}</div>
+            {% endif %}
+          </div>
+
+          <div class="pt-resize-handle" style="position:absolute; right:-5px; bottom:-5px;
+                width:10px; height:10px; background:#dc3545; border:1px solid #fff; cursor:nwse-resize;"></div>
         </div>
         {% endfor %}
       </div>
@@ -276,6 +305,80 @@
     expWrap.style.display = 'none';
     customWrap.style.display = 'none';
     bootstrap.Modal.getOrCreateInstance(document.getElementById('fieldPickerModal')).show();
+  });
+
+  // Drag an already-placed marker to move it, or its bottom-right handle
+  // to resize it -- lets a field (e.g. a signature landing in the wrong
+  // spot) be nudged into place instead of deleted and redrawn from scratch.
+  let activeMarker = null, activeMode = null; // mode: 'move' | 'resize'
+  let dragStartX = 0, dragStartY = 0;
+  let startLeftPct = 0, startTopPct = 0, startWidthPct = 0, startHeightPct = 0;
+
+  function markerPct(marker) {
+    return {
+      left: parseFloat(marker.style.left) || 0,
+      top: parseFloat(marker.style.top) || 0,
+      width: parseFloat(marker.style.width) || 0,
+      height: parseFloat(marker.style.height) || 0,
+    };
+  }
+  function beginDrag(e, marker, mode) {
+    e.preventDefault();
+    e.stopPropagation();
+    activeMarker = marker;
+    activeMode = mode;
+    dragStartX = e.clientX; dragStartY = e.clientY;
+    const p = markerPct(marker);
+    startLeftPct = p.left; startTopPct = p.top; startWidthPct = p.width; startHeightPct = p.height;
+  }
+
+  document.querySelectorAll('.pt-marker').forEach(function (marker) {
+    marker.addEventListener('mousedown', function (e) {
+      if (e.target.closest('.pt-resize-handle') || e.target.closest('form')) return;
+      beginDrag(e, marker, 'move');
+    });
+    const handle = marker.querySelector('.pt-resize-handle');
+    if (handle) handle.addEventListener('mousedown', function (e) { beginDrag(e, marker, 'resize'); });
+  });
+
+  window.addEventListener('mousemove', function (e) {
+    if (!activeMarker) return;
+    const rect = overlay.getBoundingClientRect();
+    const dxPct = ((e.clientX - dragStartX) / rect.width) * 100;
+    const dyPct = ((e.clientY - dragStartY) / rect.height) * 100;
+    if (activeMode === 'move') {
+      const left = Math.max(0, Math.min(100 - startWidthPct, startLeftPct + dxPct));
+      const top = Math.max(0, Math.min(100 - startHeightPct, startTopPct + dyPct));
+      activeMarker.style.left = left + '%';
+      activeMarker.style.top = top + '%';
+    } else {
+      const width = Math.max(2, Math.min(100 - startLeftPct, startWidthPct + dxPct));
+      const height = Math.max(2, Math.min(100 - startTopPct, startHeightPct + dyPct));
+      activeMarker.style.width = width + '%';
+      activeMarker.style.height = height + '%';
+    }
+  });
+
+  window.addEventListener('mouseup', function () {
+    if (!activeMarker) return;
+    const marker = activeMarker;
+    const fieldId = marker.dataset.fieldId;
+    const p = markerPct(marker);
+    activeMarker = null;
+    activeMode = null;
+    const body = new URLSearchParams();
+    body.append('x_pct', p.left.toFixed(1));
+    body.append('y_pct', p.top.toFixed(1));
+    body.append('width_pct', p.width.toFixed(1));
+    body.append('height_pct', p.height.toFixed(1));
+    fetch('/settings/print-templates/{{ template.id }}/fields/' + fieldId + '/reposition', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body,
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) { if (!d.ok) window.location.reload(); })
+      .catch(function () { window.location.reload(); });
   });
   {% endif %}
 })();

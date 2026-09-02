@@ -304,7 +304,7 @@
                       <div class="d-flex flex-column">
 
                         <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
-                          <span class="small">Auto Queue</span>
+                          <span class="small">พร้อมรับงาน</span>
                           <form method="post" action="/users/{{ u.id }}/toggle-available" class="m-0">
                             <button type="submit" class="btn btn-sm rounded-pill status-toggle-btn {{ 'btn-success' if u.is_available else 'btn-secondary' }}">
                               {{ 'On' if u.is_available else 'Off' }}

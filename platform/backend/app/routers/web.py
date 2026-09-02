@@ -1,7 +1,6 @@
 """Web dashboard (Jinja2 + Bootstrap). Session-protected by AuthGuard."""
 from __future__ import annotations
 
-import base64
 import gzip
 import io
 import json
@@ -3235,16 +3234,30 @@ def print_template_edit(template_id: int, request: Request, db: Session = Depend
     grid = None
     sheet_names = []
     col_letters = []
+    preview_ticket = None
+    resolved_by_id = {}
     current_page = max(1, min(page, tpl.page_count))
     if tpl.source_type == PrintTemplateSourceType.EXCEL:
         sheet_names = print_templates.excel_sheet_names(tpl.source_file)
         sheet_name = request.query_params.get("sheet") or sheet_names[0]
         grid = print_templates.excel_sheet_grid(tpl.source_file, sheet_name)
         col_letters = [get_column_letter(i) for i in range(1, grid["n_cols"] + 1)]
+    else:
+        # Coordinate mode only -- render each marked field's real value from
+        # the most recent ticket right inside its box, so repositioning it
+        # here shows exactly what will print (same resolver the print-time
+        # renderer/preview use, via resolve_fields()) instead of a bare
+        # colored box + field-name label.
+        preview_ticket = _pt_pick_preview_ticket(db, None)
+        if preview_ticket:
+            verifier_id = runtime_config.verifier_signature_user_id(db)
+            verifier = db.get(User, verifier_id) if verifier_id else None
+            resolved = print_templates.resolve_fields(db, tpl.fields, preview_ticket, verifier)
+            resolved_by_id = {r["id"]: r for r in resolved}
     return templates.TemplateResponse(
         "print_template_editor.html",
         ctx(request, db, template=tpl, grid=grid, sheet_names=sheet_names, current_page=current_page,
-            col_letters=col_letters,
+            col_letters=col_letters, preview_ticket=preview_ticket, resolved_by_id=resolved_by_id,
             FIELD_CATALOG=print_templates.FIELD_CATALOG,
             MARK_FIELD_VALUE_SOURCES={k: v(db) for k, v in print_templates.MARK_FIELD_VALUE_SOURCES.items()},
             field_label=print_templates.field_label,
@@ -3311,6 +3324,28 @@ def print_template_field_delete(template_id: int, field_id: int, db: Session = D
     return RedirectResponse(f"/settings/print-templates/{template_id}/edit", status_code=303)
 
 
+@router.post("/settings/print-templates/{template_id}/fields/{field_id}/reposition")
+async def print_template_field_reposition(template_id: int, field_id: int, request: Request,
+                                            db: Session = Depends(get_db)):
+    """Called via fetch() from the editor's drag/resize handles on an
+    already-placed marker -- a small JSON endpoint (not a redirect) so
+    dragging doesn't reload the page mid-gesture. Coordinate-mode fields
+    only (Excel cell-mode fields have no x/y_pct to move)."""
+    row = db.get(PrintTemplateField, field_id)
+    if not row or row.template_id != template_id:
+        return {"ok": False, "error": "ไม่พบ field นี้"}
+    form = await request.form()
+    try:
+        row.x_pct = int(float(form.get("x_pct")) * 10)
+        row.y_pct = int(float(form.get("y_pct")) * 10)
+        row.width_pct = int(float(form.get("width_pct")) * 10)
+        row.height_pct = int(float(form.get("height_pct")) * 10)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "ค่าตำแหน่งไม่ถูกต้อง"}
+    db.commit()
+    return {"ok": True}
+
+
 def _pt_pick_preview_ticket(db: Session, ticket_id: int | None) -> Ticket | None:
     if ticket_id:
         t = db.get(Ticket, ticket_id)
@@ -3345,25 +3380,7 @@ def _render_print_template(request: Request, db: Session, tpl: PrintTemplate, ti
         )
     verifier_id = runtime_config.verifier_signature_user_id(db)
     verifier = db.get(User, verifier_id) if verifier_id else None
-    resolved = []
-    for f in tpl.fields:
-        kind = print_templates.field_kind(f.field_key)
-        item = {
-            "x_pct": f.x_pct / 10, "y_pct": f.y_pct / 10,
-            "width_pct": f.width_pct / 10, "height_pct": f.height_pct / 10,
-            "page_number": f.page_number, "kind": kind,
-            "align": f.align, "font_size_pt": f.font_size_pt,
-            "erase_background": f.erase_background,
-        }
-        if kind == "text":
-            item["text"] = print_templates.resolve_text_value(db, f, ticket)
-        elif kind == "mark":
-            item["checked"] = print_templates.resolve_mark_checked(f, ticket)
-        elif kind == "image":
-            img = print_templates.resolve_image_bytes(db, f, ticket, verifier)
-            if img:
-                item["image_data_uri"] = f"data:{img[1]};base64,{base64.b64encode(img[0]).decode()}"
-        resolved.append(item)
+    resolved = print_templates.resolve_fields(db, tpl.fields, ticket, verifier)
     pages = list(range(1, (tpl.page_count if tpl.source_type == PrintTemplateSourceType.PDF else 1) + 1))
     return templates.TemplateResponse(
         "print_template_render.html",
