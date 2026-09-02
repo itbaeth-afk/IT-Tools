@@ -22,6 +22,7 @@ will stay web-only per the explicit product decision.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import secrets
 from dataclasses import dataclass
@@ -33,7 +34,17 @@ from fastapi import Header, HTTPException
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .models import AuthAttempt, LoginQrToken, PasswordResetToken, User
+from .models import (
+    AuthAttempt,
+    LoginQrToken,
+    Notification,
+    NotificationKind,
+    NotificationOutbox,
+    PasswordResetToken,
+    TotpRecoveryCode,
+    User,
+    WebNotificationKind,
+)
 
 settings = get_settings()
 
@@ -111,6 +122,51 @@ def log_attempt(
     ))
 
 
+# === account-lockout notification =========================================
+def _notify_account_locked(db: Session, user: User) -> None:
+    """Fired the instant this specific account's own failed-attempt
+    counter just tripped the lockout threshold (`locked_until` freshly
+    set) -- from either a wrong password (`authenticate()`) or a wrong
+    TOTP code (`authenticate_totp()`).
+
+    Deliberately reaches the affected account directly via Telegram (if
+    linked), not the web bell alone -- the whole point is telling them
+    *while they're still locked out and can't log in to see the bell*.
+    Unlike `assignment.web_notify()`'s generic mirror, this bypasses
+    `user.notify_telegram` on purpose: that toggle is a preference for
+    routine notifications, and a possible-brute-force alert isn't
+    something to let someone opt out of. See CLAUDE.md "Account-lockout
+    notification + TOTP recovery codes" for why this exists instead of
+    switching lockout to a per-IP/per-machine scheme (which a distributed
+    attacker rotating source IPs would trivially defeat).
+
+    Still adds a `Notification` bell row too (WebNotificationKind.SYSTEM,
+    already reserved for exactly this) so the account has a record of it
+    once they're unlocked and back in, even though they can't see it yet.
+    """
+    title = "บัญชีของคุณถูกล็อกชั่วคราว"
+    body = (
+        f"มีการพยายามเข้าสู่ระบบผิดพลาดหลายครั้งติดต่อกัน บัญชี \"{user.username}\" "
+        f"จึงถูกล็อกชั่วคราว {settings.lockout_minutes} นาที "
+        "หากไม่ใช่คุณ แนะนำให้เปลี่ยนรหัสผ่านทันทีที่กลับเข้าระบบได้"
+        + (
+            " และตรวจสอบว่าไม่มีใครเข้าถึงแอป Authenticator ของคุณ"
+            if user.totp_enabled else
+            " และเปิดใช้งานยืนยันตัวตน 2 ขั้น (2FA) เพื่อความปลอดภัยเพิ่มเติม"
+        )
+    )
+    db.add(Notification(
+        user_id=user.id, kind=WebNotificationKind.SYSTEM,
+        title=title, body=body,
+    ))
+    if user.telegram_chat_id:
+        db.add(NotificationOutbox(
+            kind=NotificationKind.BELL_MIRROR,
+            chat_id=user.telegram_chat_id,
+            payload=json.dumps({"title": title, "body": body}, ensure_ascii=False),
+        ))
+
+
 # === authentication =======================================================
 @dataclass
 class AuthResult:
@@ -123,6 +179,10 @@ class AuthResult:
     error: str | None
     must_change_password: bool = False
     totp_required: bool = False
+    # Set only by authenticate_recovery_code() on success -- how many
+    # recovery codes this user has left, so the login route can nudge
+    # them to regenerate once running low.
+    recovery_codes_remaining: int | None = None
 
 
 def authenticate(
@@ -177,6 +237,7 @@ def authenticate(
         if user.failed_attempts >= settings.lockout_attempts:
             user.locked_until = now + timedelta(minutes=settings.lockout_minutes)
             user.failed_attempts = 0   # reset; the gate is now locked_until
+            _notify_account_locked(db, user)
             return fail("locked_now")
         return fail("wrong_password")
 
@@ -226,6 +287,7 @@ def authenticate_totp(
         if user.failed_attempts >= settings.lockout_attempts:
             user.locked_until = now + timedelta(minutes=settings.lockout_minutes)
             user.failed_attempts = 0
+            _notify_account_locked(db, user)
             log_attempt(db, user.username, ip, user_agent,
                         success=False, reason="totp_locked_now")
         else:
@@ -241,6 +303,38 @@ def authenticate_totp(
     db.commit()
     return AuthResult(
         user, None, must_change_password=user.must_change_password,
+    )
+
+
+def authenticate_recovery_code(
+    db: Session, user: User, code: str,
+    ip: str | None = None, user_agent: str | None = None,
+) -> AuthResult | None:
+    """Redeem a recovery code as a substitute for a live TOTP code on
+    /totp-challenge -- for someone who's lost their authenticator device.
+    Same session-granting shape as authenticate_totp() on success.
+
+    Returns None (not an AuthResult) when `code` doesn't match any unused
+    recovery code of this user's -- the caller should then fall through
+    to authenticate_totp() for the normal wrong-code/lockout handling.
+    Deliberately does NOT touch failed_attempts itself on a non-match, so
+    a mistyped/reused recovery code doesn't burn the lockout counter
+    twice (once here, once in the authenticate_totp() fallback the
+    caller makes next).
+    """
+    if not user or not user.totp_enabled:
+        return None
+    remaining = consume_recovery_code(db, user, code)
+    if remaining is None:
+        return None
+    user.failed_attempts = 0
+    user.locked_until = None
+    user.last_login_at = datetime.utcnow()
+    log_attempt(db, user.username, ip, user_agent, success=True, reason="ok_recovery_code")
+    db.commit()
+    return AuthResult(
+        user, None, must_change_password=user.must_change_password,
+        recovery_codes_remaining=remaining,
     )
 
 
@@ -313,6 +407,68 @@ def consume_password_reset_token(db: Session, raw: str) -> User | None:
         return None
     row.used_at = datetime.utcnow()
     return row.user
+
+
+# === TOTP recovery codes ===================================================
+# Numeric-only on purpose -- deliberately NOT hex/alphanumeric -- so the
+# existing 6-digit-code input on /totp-challenge (inputmode="numeric",
+# digits-only keypad on mobile) works for these too with just a wider
+# maxlength/pattern, no separate field or input-mode switch needed. A
+# wrong recovery-code guess falls through to the normal authenticate_totp()
+# check, so it's already covered by the same lockout counter as a wrong
+# live code -- no separate rate limit needed for guessing these.
+_RECOVERY_CODE_COUNT = 10
+
+
+def _new_recovery_code() -> str:
+    return f"{secrets.randbelow(10 ** 10):010d}"
+
+
+def format_recovery_code(raw: str) -> str:
+    """Display-only grouping ("12345-67890") -- purely cosmetic, the
+    hyphen is stripped again before hashing/comparing."""
+    return f"{raw[:5]}-{raw[5:]}"
+
+
+def generate_recovery_codes(db: Session, user: User, count: int = _RECOVERY_CODE_COUNT) -> list[str]:
+    """Issue a fresh set of single-use recovery codes for `user`, deleting
+    every prior row for them first -- old codes stop working the instant
+    new ones are issued, same "regenerating invalidates everything old"
+    precedent as the Endpoint Smart Guard Api Key. Returns the raw codes;
+    the caller must show them to the user exactly once (only the hash is
+    ever persisted) and never log or re-display them again.
+    """
+    db.query(TotpRecoveryCode).filter(TotpRecoveryCode.user_id == user.id).delete()
+    raw_codes = []
+    for _ in range(count):
+        raw = _new_recovery_code()
+        raw_codes.append(raw)
+        db.add(TotpRecoveryCode(user_id=user.id, code_hash=_hash_token(raw)))
+    return raw_codes
+
+
+def consume_recovery_code(db: Session, user: User, raw: str) -> int | None:
+    """Redeem a recovery code as a substitute for a live TOTP code on
+    /totp-challenge. Returns the number of recovery codes this user has
+    left (so the caller can warn them to regenerate when running low), or
+    None if `raw` doesn't match any unused code of theirs. Caller commits.
+    """
+    digits = re.sub(r"\D", "", raw or "")
+    if not digits:
+        return None
+    row = (db.query(TotpRecoveryCode)
+           .filter(TotpRecoveryCode.user_id == user.id,
+                   TotpRecoveryCode.code_hash == _hash_token(digits),
+                   TotpRecoveryCode.used_at.is_(None))
+           .first())
+    if not row:
+        return None
+    row.used_at = datetime.utcnow()
+    remaining = (db.query(TotpRecoveryCode)
+                 .filter(TotpRecoveryCode.user_id == user.id,
+                         TotpRecoveryCode.used_at.is_(None))
+                 .count()) - 1  # this row isn't committed yet, so subtract it ourselves
+    return remaining
 
 
 # === QR "Smart Login" tokens (employee self-service, see CLAUDE.md) ======

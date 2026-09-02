@@ -260,6 +260,126 @@ Two distinct paths through the same route, both gated on
   inline JS at the bottom of `change_password.html`) — present in both
   the forced and voluntary views. `current_password` doesn't get one.
 
+## Login lockout: per-account, not per-IP/per-machine (2026-09-02)
+
+**Confirmed decision, discussed explicitly with the user**: `authenticate()`'s
+lockout in `auth.py` locks a `username` account-wide (any IP/machine),
+not per-source. The user asked whether it should instead lock only the
+specific machine an attacker is guessing from, so a legitimate admin on a
+different machine could keep working — **this was evaluated and rejected**:
+a per-IP/per-machine-only lockout is trivially defeated by an attacker with
+access to more than one IP (VPN, proxy, botnet — exactly the "what if
+machines 2, 3, 4, 5, 6... also try" follow-up the user raised themselves) —
+each new source gets a fresh allowance of `settings.lockout_attempts` (5)
+tries before it locks, so a distributed attacker could brute-force
+indefinitely. Account-wide lockout is the correct backstop against that;
+weakening it to fix the "attacker can lock out the real admin" annoyance
+would trade a real, working defense for one that no longer defends
+anything against a moderately-resourced attacker.
+
+**What was built instead** (mitigates the actual annoyance without
+weakening the lockout):
+- The lock is **already temporary** (`locked_until = now + lockout_minutes`,
+  default 15 min — not permanent; only `is_locked` is admin-set-permanent)
+  and any other still-logged-in supervisor/admin can clear it early via
+  the pre-existing `/users/{id}/unlock` — neither of these needed building,
+  just re-confirming they already cover this.
+- **New: the affected account is notified directly the instant the lock
+  trips** — `auth.py`'s `_notify_account_locked()`, called from both
+  `authenticate()`'s wrong-password lockout branch and
+  `authenticate_totp()`'s wrong-TOTP-code lockout branch. Reaches them via
+  **Telegram** (if `telegram_chat_id` is linked) precisely because that's
+  the one channel that still works while they're locked out of the web
+  dashboard and can't see the bell — a plain `Notification` bell row
+  (`WebNotificationKind.SYSTEM`, a kind reserved for exactly this since
+  before this feature existed but never used until now) is added too, so
+  there's a record once they're back in. **Deliberately bypasses
+  `user.notify_telegram`** (unlike `assignment.web_notify()`'s generic
+  mirror) — that toggle is a preference for routine notifications, not
+  something a possible-brute-force alert should be silenceable by.
+  Message recommends changing the password once back in, and — if TOTP
+  isn't already on — enabling it, since that's the strongest actual
+  mitigation available (see below).
+- **New: self-service TOTP recovery codes**, since 2FA already existed
+  (scan QR → enter 6-digit code → done, unchanged) but had no backup path
+  if the phone/app was ever lost — an admin's only recourse before this
+  was asking another admin to disable 2FA for them via
+  `/users/{id}/disable-totp`.
+
+## TOTP recovery codes
+
+`TotpRecoveryCode` (new table) — one single-use backup code per row, a
+set of 10 issued the moment `totp_setup_submit()` successfully turns TOTP
+on, or via the new self-service `POST /totp-setup/recovery-codes/regenerate`
+(password re-auth required, same reasoning as `/totp-disable` — a
+hijacked session shouldn't be able to quietly mint a fresh set for itself
+to read). **Numeric-only, not hex/alphanumeric** — deliberately, so the
+existing 6-digit-code input on `/totp-challenge` (`inputmode="numeric"`)
+keeps working for these too with only a wider `maxlength`/`pattern`
+(6→14), no separate field or input-mode switch needed. Displayed grouped
+as `12345-67890` for readability (`format_recovery_code()`); the hyphen
+is stripped again before hashing/comparing.
+
+- **Same "never store the raw value, only its hash" precedent as
+  `PasswordResetToken`** (`auth.py`'s `_hash_token()`, reused directly).
+  Shown to the user **exactly once** — `totp_setup_submit()` and the
+  regenerate route both render `totp_setup.html` directly (not a
+  redirect — a redirect can't carry the raw codes safely, and the DB
+  already only holds their hash by the time the response is built) with
+  a "คัดลอกทั้งหมด" (clipboard) button and a "ดาวน์โหลดเป็นไฟล์ .txt" button.
+  The download button builds a plain `Blob`/`URL.createObjectURL()`, not
+  a base64 `data:` URI — see the Endpoint Smart Guard `.itkey` bug
+  write-up elsewhere in this file for why a base64 `data:` URI is the
+  wrong tool whenever the goal is a file whose saved bytes must literally
+  match a string.
+- **Regenerating deletes every prior row for that user first** — old
+  codes stop working the instant new ones are issued, same
+  "regenerating invalidates everything old" precedent as the Endpoint
+  Smart Guard Api Key.
+- **`auth.authenticate_recovery_code(db, user, code, ip, user_agent)`**
+  is tried first in `totp_challenge_submit()`, before the normal
+  `authenticate_totp()` call — returns `None` (not an `AuthResult`) on a
+  non-match, so the caller falls through to `authenticate_totp()` for the
+  usual wrong-code/lockout handling. This means **a wrong or reused
+  recovery-code guess is NOT a separate, unlimited attack surface** — it
+  just falls through and gets counted by the exact same
+  `failed_attempts`/lockout logic a wrong 6-digit code already uses, with
+  no extra rate-limiting code needed.
+- On a successful redemption, `AuthResult.recovery_codes_remaining` is
+  set (a new field on the dataclass, `None` on every other path) so
+  `totp_challenge_submit()` can flash "เข้าสู่ระบบด้วยรหัสสำรอง เหลืออีก N
+  ชุด" — nudging the admin to regenerate once running low, rather than
+  silently letting them run out with no warning.
+
+**DB migration** (run once on each environment; a fresh install's
+`create_all()` makes this table automatically):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+CREATE TABLE IF NOT EXISTS totp_recovery_codes (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  code_hash VARCHAR(64) NOT NULL UNIQUE,
+  used_at TIMESTAMP,
+  created_at TIMESTAMP DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_totp_recovery_codes_user_id ON totp_recovery_codes (user_id);
+CREATE INDEX IF NOT EXISTS ix_totp_recovery_codes_code_hash ON totp_recovery_codes (code_hash);
+"
+```
+
+**Tested**: full `TestClient` run against a temp SQLite DB — enable 2FA →
+10 recovery codes shown once; log in via a recovery code (bypassing the
+live 6-digit code entirely) grants a session and flashes the correct
+remaining-count warning; that same code is rejected on reuse; a normal
+6-digit TOTP login still works unaffected; regenerating invalidates every
+previously-shown code immediately; 5 wrong passwords lock the account,
+fire a bell notification (`WebNotificationKind.SYSTEM`) and a Telegram
+outbox row (only when `telegram_chat_id` is set — confirmed a user with
+none gets just the bell, no crash, no phantom outbox row) and correctly
+keep rejecting the *correct* password while still locked; 5 wrong TOTP
+codes trigger the same lockout+notification path; a supervisor's existing
+`/users/{id}/unlock` still clears the lock early exactly as before.
+
 ## Server-authenticity signing (anti-piracy)
 
 Lets the collector `.exe` refuse to talk to any backend that isn't yours —
@@ -6029,6 +6149,355 @@ with engine.begin() as c:
 "
 ```
 
+## Staff-note rename, AI panel relocation, settings/Endpoint Control list UX, transfer + timeline permissions (2026-09-02, built)
+
+**All 6 parts below are implemented, same session.** The design write-up
+that follows is kept as-is (it's what this was actually built from) —
+only this status line changed. What shipped, matching each numbered
+item's own design exactly:
+
+1. `ticket_detail.html`'s comment card retitled "เพิ่มบันทึกของเจ้าหน้าที่"
+   with a placeholder ("บันทึกสถานะงานหรือรายละเอียดที่ต้องการส่งต่อให้
+   เจ้าหน้าที่คนถัดไป") — cosmetic only, `ticket_note()` untouched.
+2. The "มอบหมาย" button's icon is now
+   `bi-arrow-right-circle-fill text-success` (was `bi-person-plus`).
+3. The AI Mode "แผงเคสที่คล้ายกัน" panel moved from `ticket_new.html` to
+   `ticket_detail.html` — auto-fetches once on load from
+   `ticket.description` (no debounce, unlike the old typed-field
+   version), gated on the same `ai_mode_available` check
+   (`runtime_config.ai_config(db)["enabled"]`, computed in
+   `ticket_detail()` now instead of `ticket_new_form()`/
+   `ticket_new_submit()`, both of which had it removed). `GET
+   /api/ai/similar-tickets` and `knowledge.search_similar()` both gained
+   a `case_date` (`COALESCE(t.resolved_at, t.created_at)`, formatted
+   `dd/mm/yyyy`, shown only for `source == 'ticket'`) —
+   `_format_knowledge_case_date()` in `web.py` handles both a real
+   `datetime` (Postgres/MySQL's raw-SQL driver behavior) and a plain ISO
+   string (SQLite dev's raw-SQL behavior via `text()`), found while
+   testing against a temp SQLite DB — the naive `.strftime()` call
+   500'd there even though it would have worked fine against
+   Postgres/MySQL.
+4. `.list-wrap.scrollable` (parallel to the existing `.table-wrap
+   .scrollable`) added to `app.css`. Department/Branch/Antivirus's
+   `<ul class="list-group">` lists and the ผลการดำเนินการ table
+   (`settings.html`, tab `options`) each got a plain client-side
+   search-as-you-type input (`data-list-filter="<target id>"`, one
+   generic script wires up every `[data-list-filter]` input — no
+   server round-trip) plus the scroll cap.
+5. `/endpoint-control` gained `q`/`department` filters + real pagination
+   (`paginate()`, `per_page=24`), mirroring `/assets`' own filter-row +
+   `data-auto-submit` + `_pagination.html` pattern — added for fleet
+   scale (500+ devices), where the old unfiltered flat grid was
+   impractical.
+6. `User.can_transfer_tickets` (default `False`) / `User.can_view_timeline`
+   (default `True`) — two new columns, two new dedicated staff-table
+   columns ("โอนงานได้"/"ดูประวัติได้", same On/Off `.status-toggle-btn`
+   pill pattern as ใช้งานบัญชี/ใช้ลายเซ็น) and toggle routes
+   (`/users/{id}/toggle-transfer-tickets`,
+   `/users/{id}/toggle-view-timeline`). `ticket_assign()`'s check
+   broadened from `require_supervisor()` to a new `_can_transfer_tickets(me)`
+   helper (`me.role == SUPERVISOR or me.can_transfer_tickets`); the
+   "ประวัติ" timeline card in `ticket_detail.html` is now wrapped in
+   `{% if can_view_timeline %}`, computed the same way via
+   `_can_view_timeline(me)`. A supervisor always passes both checks
+   regardless of either column's value on their own row — **both
+   staff-table cells render as a plain disabled, always-"On" pill for a
+   supervisor row**, not an editable toggle, since toggling either off
+   would have had no real effect anyway (a confusing, do-nothing control
+   otherwise). **No explanatory tooltip on it** — a first version added
+   one ("หัวหน้ามีสิทธิ์นี้เสมอ ปิดไม่ได้"), removed at the user's explicit
+   request during a wider UI-copy audit for information disclosure (see
+   "UI copy audit" below) — the disabled state control itself already
+   communicates "can't be changed here" without narrating the underlying
+   permission-bypass rule. Self-claim (`/tickets/{id}/claim`) is
+   untouched.
+
+**Migration** (existing deployments — a fresh install's `create_all()`
+adds both columns automatically):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE users ADD COLUMN IF NOT EXISTS can_transfer_tickets BOOLEAN DEFAULT FALSE NOT NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_timeline BOOLEAN DEFAULT TRUE NOT NULL;
+"
+```
+
+**Tested**: full `TestClient` run against a temp SQLite DB — note title/
+placeholder/button text and assign-button icon changed; a plain admin
+sees the restricted-assign message and gets a 403 from `/assign` until
+granted `can_transfer_tickets` (then 303); toggling `can_view_timeline`
+off hides the "ประวัติ" card for that admin while a supervisor still
+sees it regardless; the AI panel renders on `/tickets/{id}` when AI Mode
+is enabled and is completely absent from `/tickets/new`;
+`/api/ai/similar-tickets` returns a correctly-formatted `case_date` for
+a real ticket-sourced match; the staff table shows both new columns;
+`/endpoint-control`'s `q`/`department` filters and empty-result state
+work; the Department/Branch/Antivirus/ผลการดำเนินการ lists render their
+search inputs and `list-wrap scrollable`/`table-wrap scrollable`
+wrappers. **Not tested**: a real browser click-through of the new
+search-as-you-type inputs (client-side JS, not exercised by
+`TestClient`) — the wiring is the same generic, already-proven pattern
+used elsewhere in this app, but confirm visually before relying on it.
+
+**UI copy audit (2026-09-02, same day, follow-up)**: the user flagged the
+supervisor-row tooltip above ("หัวหน้ามีสิทธิ์นี้เสมอ ปิดไม่ได้") as
+unnecessary detail and asked for a wider pass over the app's UI text for
+anything that discloses internal permission/security logic. Removed that
+tooltip outright (see item 6 above). Broader grep sweep across every
+`title="..."` attribute in `templates/` plus the login/forgot-password/
+reset-password flows found nothing else worth changing:
+- `authenticate()` in `auth.py` already returns one generic
+  `GENERIC_FAIL_MSG` ("ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง") for every failure
+  reason (unknown user, wrong password, locked, disabled) — no username
+  enumeration, already documented in its own docstring.
+- `forgot_password_submit()` already always shows the same "ถ้าบัญชีมีอยู่
+  จริง..." message regardless of whether the account exists — same
+  no-enumeration property, also already documented.
+- The handful of other disabled-state tooltips already in this app
+  (`"จำเป็นต้อง upload รูปภาพลายเซ็นก่อน"`, `"เป็นตัวเลือกหลักของระบบ
+  ปิดใช้งานไม่ได้"`, `"ผู้ใช้คนเดียวในระบบต้องเป็น Manager เสมอ"`, etc.)
+  are pre-existing, visible only to an already-logged-in admin/supervisor
+  viewing their own internal settings tables, and describe ordinary
+  business rules rather than an exploitable bypass — left as-is.
+No external tool/skill was needed for this pass — it's the same
+"no operational details, no internal terminology" discipline this file's
+own "UI text conventions" section already documents; applying it to a
+new tooltip is not a new skill, just the existing convention.
+
+<details>
+<summary>Original design write-up this was built from</summary>
+
+**Confirmed design for a 6-part batch, discussed and signed off with the
+user across two rounds of questions.** Resume with the keyword **"ทำ 6
+งานที่ค้างใน CLAUDE.md ตาม checkpoint 2026-09-02"** (or just point at
+this section by name) if any of it ever needs revisiting — every open
+question below has an answer.
+
+### 1. Rename "เพิ่มความเห็น" → "เพิ่มบันทึกของเจ้าหน้าที่"
+
+Cosmetic only. `ticket_detail.html`'s comment card title + placeholder/
+button text. The route (`POST /tickets/{id}/note`) and its
+`EventType.COMMENT` logging are unchanged — this was never anything
+more than an internal staff note that happens to render in the "ประวัติ"
+timeline; the old label just undersold what it's for.
+
+**Confirmed the two properties the user specifically asked about are
+already true today, by reading the code — no extra work needed beyond
+the label itself**, for the real use case this is for (technician #1
+hands a case to technician #2, and writes what the problem is / where
+they got to, so #2 doesn't start from zero):
+- **Who wrote it + when, already shown**: `ticket_detail.html:79-81`
+  renders `{{ e.actor or 'system' }}` and
+  `{{ e.created_at.strftime('%Y-%m-%d %H:%M') }}` for every event in the
+  "ประวัติ" list, comments included — `ticket_note()`'s
+  `assignment.add_event(..., actor=request.session.get("user", "web"),
+  note=note.strip())` already stamps both. This already answers "ใครส่งต่องาน
+  ให้ใคร เมื่อไร" with zero new code.
+- **Already staff-only, structurally**: an `employee_session`/QR-login/
+  Staff-role reporter can never reach `/tickets/{id}` at all (see
+  "Employee self-service login (QR)" / "Staff role" — their allow-list is
+  only `/tickets/new` + `/logout`), so neither the note nor the "ประวัติ"
+  card it lives in can ever be seen by a reporter. A plain `COMMENT`
+  event also never triggers `enqueue_status_notification()` (only a real
+  status change does) — so a staff note never leaks out to the reporter
+  via Telegram either. "เห็นกันแค่ภายในเท่านั้น" is already the case.
+
+### 2. "มอบหมาย" button icon
+
+`ticket_detail.html:109` — swap `<i class="bi bi-person-plus">` for a
+green arrow icon (e.g. `bi-arrow-right-circle-fill` + a `text-success`
+class, keeping the button's own `btn-primary` background) — user's own
+words: "รูปคนที่มีเครื่องหมาย + เป็นรูปลูกศรสีเขียวจะเข้าใจง่ายกว่า".
+Purely cosmetic, no behavior change.
+
+### 3. AI Mode "แผงเคสที่คล้ายกัน" panel moves from `/tickets/new` to `/tickets/{id}` (an already-created ticket)
+
+**Current behavior** (confirmed by reading the code, not assumed):
+- Renders **only** on `ticket_new.html:177-191`, gated by
+  `ai_mode_available` (`web.py:2135-2138` and the validation-error
+  re-render at `:2346-2349`):
+  ```python
+  ai_mode_available = (
+      not is_employee_session
+      and runtime_config.ai_config(db)["enabled"]
+  )
+  ```
+  `ai_config(db)["enabled"]` can only ever be `True` if the active
+  provider already has a key + both model ids saved (`settings_ai_save()`
+  refuses to persist `enabled=true` otherwise, `web.py:3356-3360`) — so
+  there is no state where the panel shows but has nothing configured to
+  actually query.
+- Backing endpoint `GET /api/ai/similar-tickets` (`web.py:3510-3531`) is
+  generic — takes free-text `q`, returns up to 5 matches via
+  `knowledge.search_similar()`. No ticket-new-specific logic lives in the
+  endpoint itself, so reusing it from `ticket_detail.html` needs no
+  backend change beyond wiring up a new caller.
+- **Confirmed answer to "does it show which case / what date"**: each
+  result already shows the problem + solution text **verbatim** (no AI
+  paraphrasing), a similarity %, and — only when `source == 'ticket'` —
+  the source ticket's code (`ticket_new.html:575-576`:
+  `` ใกล้เคียง ${m.similarity}% · จากใบงาน #${m.ticket_code} `` or
+  `· จากข้อมูลนำเข้า` for an Excel-imported legacy case with no real
+  ticket behind it), plus a "คัดลอก" button that copies the solution
+  text. **It does NOT currently show a date at all** —
+  `knowledge.search_similar()`'s raw SQL (`knowledge.py:133-143`) never
+  selects `created_at`/`resolved_at`, so there is nothing to show yet.
+  **Plan**: add the source ticket's `resolved_at` (fall back to
+  `created_at` if somehow null) to that SQL's `SELECT`, thread it through
+  `search_similar()`'s returned dict and `/api/ai/similar-tickets`'s
+  JSON, and render it next to the ticket code (e.g. "แก้ไขเมื่อ
+  12/03/2026") — only for `source == 'ticket'` rows, since an imported
+  legacy row has no real ticket date to show at all.
+
+**What's changing**: the panel's whole reason for existing shifts from
+"help while typing a brand-new ticket's description" to "help a
+technician who's actively working an EXISTING ticket look up how similar
+past cases were actually fixed" — the user's own framing: "เอาไว้ใช้เป็น
+Tooltip สำหรับเจ้าหน้าที่เท่านั้นที่จะเห็น เพื่อดูข้อมูลเก่าๆที่เคยแก้ไปจะได้
+ทราบถึงปัญหาและแก้ไขได้ตรงจุด". Concretely:
+
+- Remove the panel + its JS entirely from `ticket_new.html` (177-191 and
+  the fetch/render script around line 544+) — the user was explicit this
+  is instead-of, not also-on-ticket-new.
+- Add it to `ticket_detail.html`, staff-only — already implicitly
+  guaranteed: an `employee_session`/QR-login/Staff-role session can only
+  ever reach `/tickets/new` + `/logout` (see "Employee self-service login
+  (QR)" and "Staff role" — `/tickets/{id}` is never in that allow-list),
+  so no new gate is needed beyond `ai_mode_available`'s existing
+  `runtime_config.ai_config(db)["enabled"]` check; `ticket_detail()`
+  needs to compute and pass that same variable into its own context.
+- **Trigger: auto-fetch once on page load using `ticket.description`**,
+  not a live-typed debounced search like `ticket_new.html`'s — the
+  description is already fixed the moment the ticket exists, so there's
+  no reason to wait for the admin to type anything. (`ticket_new.html`'s
+  500ms-debounce/15-char-minimum pattern was built for a still-being-typed
+  field; that reasoning doesn't apply here.) Simplest implementation:
+  render the box with a loading spinner, fire the same
+  `/api/ai/similar-tickets?q=<ticket.description>` call on
+  `DOMContentLoaded`, render results the same way `ticket_new.html`
+  already does (verbatim text, similarity %, source label + date, copy
+  button) — reuse that exact rendering logic/markup rather than
+  reinventing it.
+- Fails silently (hides the box) on any fetch error/timeout or an empty
+  result list, same defensive shape `ticket_new.html`'s version already
+  has — never blocks anything on the page.
+
+### 4. Settings option lists (Department/Branch/Antivirus/ผลการดำเนินการ): search + height cap — confirmed
+
+The existing `.table-wrap.scrollable` convention (`app.css:153-166`, see
+"Long tables & scroll-to-top button") only targets `.table-responsive`/
+`<table>` markup — the Settings option lists are plain
+`<ul class="list-group">` (`settings.html`, e.g. Department ~line 419,
+Branch ~460, Antivirus ~506, the new ผลการดำเนินการ table added
+2026-09-01), so the existing CSS selectors don't apply as-is. Plan:
+
+- A parallel `.list-wrap.scrollable` CSS rule (or an equivalently-scoped
+  selector) capping a `<ul class="list-group">` at roughly the same
+  ~50-65vh with `overflow-y: auto`, mirroring `.table-wrap.scrollable`'s
+  intent for list markup instead of table markup.
+- A small live-filter text input above each list — pure client-side
+  (`input` event, filter `<li>` rows by matching text content, no server
+  round-trip) — no new pattern invented here, this is the same
+  "search-as-you-type, no page reload" idea already used elsewhere in
+  this app (e.g. the various typeahead/autocomplete fields), just applied
+  to filtering an existing list instead of suggesting values.
+- Applies to **all** of Department, Branch, Antivirus, and the
+  ผลการดำเนินการ table (2026-09-01's new addition) — the user explicitly
+  asked for every long-list page to get this, not just Department.
+- Endpoint Control's device grid gets the same scroll-cap/search-input
+  visual treatment too (see item 5 below for its *filtering* logic,
+  which is a separate, server-side concern) — the user's own framing was
+  "ปรับทุกหน้าเลย" (fix this on every page), not just Settings.
+
+### 5. Endpoint Control (`/endpoint-control`) filters for scale (500 devices) — confirmed
+
+Confirmed by reading the code: `endpoint_control_list()`
+(`web.py:4999-5032`) currently takes **zero** query params and renders
+every device in one flat, unfiltered grid — `endpoint_control_list.html`
+has no search box, no department dropdown, no pagination at all.
+`/assets` already has the exact shape this needs
+(`assets_list()`, `web.py:3895-3907` signature — `type, status,
+department, branch, q, av, warranty, stale, page` — department/branch
+filters at `:3935-3941`, free-text `q` via `ilike` over device_code/
+serial_number/employee name/pc_name/brand/model at `:3960-3972`,
+`paginate(..., per_page=50)` at `:3985-3988`; template filter-row at
+`assets_list.html:21-62`, a GET form with a text input + `<select
+data-auto-submit>`s, `data-auto-submit` triggering an immediate
+resubmit on change so the URL stays shareable/bookmarkable).
+
+**Plan**: mirror that pattern exactly onto `/endpoint-control` — add `q`
+(free text over device_code/pc_name and the owning employee's name) and
+`department` params to `endpoint_control_list()`, add the same
+filter-row markup (search input + department `<select
+data-auto-submit>`) to `endpoint_control_list.html`, and wire up
+`paginate()` + `_pagination.html` the same way `/assets` already does.
+No new UI pattern to invent — this is a direct reuse of a
+already-proven, already-styled existing pattern.
+
+### 6. Ticket transfer + timeline-visibility permissions — confirmed, all sub-questions answered
+
+**Confirmed with the user, all three of their own answers preserved
+verbatim in intent:**
+- **(4.1) Timeline**: purely a visibility restriction on the *existing*
+  "ประวัติ" history card (`ticket_detail.html:67-88`, currently renders
+  unconditionally for anyone who can view the ticket at all — confirmed
+  no gate exists today). **No new timeline UI, no new log table** — the
+  existing `TicketEvent`-backed history (CREATED/ASSIGNED/CLAIMED/
+  REASSIGNED/STATUS_CHANGED/COMMENT, already spanning "from opening to
+  closing") is exactly what the user wants gated, not replaced.
+- **(4.2) Transfer**: reuses the *existing* "มอบหมาย / เปลี่ยนผู้รับผิดชอบ"
+  card and its `POST /tickets/{id}/assign` route
+  (`ticket_assign()`, `web.py:2508-2524`, currently `require_supervisor()`
+  only at line 2516) — just broadened to also allow a non-supervisor
+  admin who has the new permission checked. **Not a new/separate
+  transfer feature or route** — same form, same picker, same event
+  logging (`EventType.REASSIGNED`), just relaxed gating.
+- **(4.3) Self-claim untouched**: `POST /tickets/{id}/claim`
+  (`ticket_claim()`, `web.py:2527-2542`) has no role/permission check
+  today and stays exactly that way — the new permission only ever
+  controls handing a ticket to *someone else*, never pulling one in for
+  yourself.
+
+**New `User` columns** (`models.py`, same plain-Boolean style as
+`is_available`/`notify_telegram`):
+- `can_transfer_tickets` — gates broadened access to the assign card:
+  `ticket_assign()`'s check becomes `is_supervisor or (me and
+  me.can_transfer_tickets)`, and the template's `{% if is_supervisor %}`
+  wrapper around the assign form (`ticket_detail.html:98`) needs the
+  same broadened condition passed into context. A supervisor already has
+  this via `is_supervisor` regardless of the flag's value — the flag only
+  ever *adds* permission to a non-supervisor admin, never removes
+  anything from a supervisor.
+- `can_view_timeline` — gates the "ประวัติ" card's visibility. **Must
+  default `True`** (`Column(Boolean, default=True, nullable=False)`,
+  same precedent as `notify_telegram`) — every admin already sees this
+  card today with zero restriction, so a `default=False` column would
+  silently hide it from every existing account the instant this ships.
+  The checkbox is there to let a supervisor *remove* it from someone
+  later, not to make everyone re-opt-in. Supervisors always see it
+  regardless of their own flag's value, same reasoning as above.
+- **UI placement**: two more dedicated columns on the `/settings?tab=staff`
+  table (not stuffed into the per-user edit modal) — same "give each
+  boolean its own column with a compact On/Off `.status-toggle-btn` pill"
+  pattern already settled in "Staff table columns" above, for the same
+  reason that redesign happened (a modal already carrying several toggles
+  reads as cluttered/empty-in-the-wrong-place; a dedicated column with the
+  column header as the label doesn't). New toggle routes
+  `/users/{id}/toggle-transfer-tickets` / `/users/{id}/toggle-view-timeline`
+  (bare flips, no body param, matching every other toggle route's shape
+  in this file).
+
+**DB migration** (both new columns, once `create_all()` has made the
+table itself on a fresh install — an *existing* deployment needs the
+`ALTER TABLE`):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE users ADD COLUMN IF NOT EXISTS can_transfer_tickets BOOLEAN DEFAULT FALSE NOT NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS can_view_timeline BOOLEAN DEFAULT TRUE NOT NULL;
+"
+```
+
+</details>
+
 ## Common tasks
 
 **Add a route**: drop a function in `routers/web.py` (or `legacy.py` /
@@ -6759,6 +7228,38 @@ installer, just repointed at `{app}\Dashboard\...`).
   path, which has no `current_password` field at all. Compare against
   `user.password_hash` via `verify_password()` instead, which works on
   both paths.
+- Don't switch login lockout from per-account to per-IP/per-machine — see
+  "Login lockout: per-account, not per-IP/per-machine". This was
+  explicitly evaluated and rejected: an attacker with more than one
+  source IP (VPN, proxy, botnet) would get a fresh `lockout_attempts`
+  allowance per source, making brute force effectively unlimited instead
+  of stopped. If the "locks out the real admin" annoyance ever needs
+  revisiting, the answer is better notification/faster manual unlock/2FA
+  adoption (all already built), not a weaker lockout scope.
+- Don't gate `_notify_account_locked()`'s Telegram push on
+  `user.notify_telegram` — see "Login lockout" above. That toggle is a
+  preference for routine bell-mirror notifications; a possible-brute-force
+  alert must reach the account regardless, since the whole point is
+  telling them while they're still locked out and can't see the bell.
+- Don't let a wrong/reused TOTP recovery code become a separate,
+  unlimited guessing surface — see "TOTP recovery codes". A non-match in
+  `authenticate_recovery_code()` must return `None` and let the caller
+  fall through to the normal `authenticate_totp()` call, which already
+  counts it against the same `failed_attempts`/lockout a wrong live code
+  uses. Don't add a second, separate rate limit for this.
+- Don't make TOTP recovery codes hex/alphanumeric — see "TOTP recovery
+  codes". They're numeric-only on purpose so `/totp-challenge`'s existing
+  6-digit input (`inputmode="numeric"`) keeps working for both without a
+  separate field or input-mode switch — only widen `maxlength`/`pattern`.
+- Don't show TOTP recovery codes more than once, and don't render them
+  via a redirect — see "TOTP recovery codes". Only the hash is ever
+  persisted; `totp_setup_submit()` and the regenerate route both render
+  `totp_setup.html` directly in the same response that generated them.
+- Don't build a "download this generated value as a file" feature for
+  recovery codes (or anything similar) using a base64 `data:` URI — see
+  the Endpoint Smart Guard `.itkey` bug write-up elsewhere in this file.
+  Use `new Blob([theString])` + `URL.createObjectURL()`, same as the
+  recovery-codes download button already does.
 - Don't build any client-side (or server-side) storage of the login
   password itself — see "จดจำ ID" under "Branding" above. The browser's
   own password manager already does this securely (OS-backed encryption);
@@ -7268,6 +7769,26 @@ installer, just repointed at `{app}\Dashboard\...`).
   under "PowerShell quirks" — twice over now for this exact item, since
   the first fix attempt turned out to be version/build-dependent and
   wasn't actually universally verified the first time either.
+- Don't bring the AI Mode "แผงเคสที่คล้ายกัน" panel back to `ticket_new.html`
+  — see "Staff-note rename, AI panel relocation...". It lives on
+  `ticket_detail.html` now (auto-fetches once from `ticket.description`
+  on load, no debounce), since it's meant for a technician actively
+  working an *existing* ticket, not someone still typing a brand-new one.
+- Don't call `.strftime()` directly on a raw-SQL `case_date` value
+  without going through `_format_knowledge_case_date()` — see the same
+  section. Postgres/MySQL's DBAPI hands back a real `datetime` for a raw
+  `text()` query's timestamp column, but SQLite's driver (dev only) hands
+  back a plain ISO string instead; the naive call 500s against SQLite
+  even though it works fine in production.
+- Don't default `User.can_view_timeline` to `False` — see the same
+  section. Every admin already sees the "ประวัติ" card today with zero
+  restriction; a `False` default would silently hide it from every
+  existing account the moment a migration runs. The checkbox is for a
+  supervisor to *remove* it later, not to make everyone re-opt-in.
+- Don't gate `ticket_assign()` back to a bare `require_supervisor()` — a
+  supervisor can broaden it to a specific admin via
+  `User.can_transfer_tickets`, checked through `_can_transfer_tickets(me)`
+  instead. Self-claim (`/tickets/{id}/claim`) is unaffected either way.
 
 ## Useful one-liners
 

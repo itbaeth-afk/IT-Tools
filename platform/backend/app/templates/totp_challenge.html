@@ -14,7 +14,7 @@
         <label class="form-label" for="totp-code">รหัส 6 หลัก</label>
         <input class="form-control text-center" id="totp-code" name="code"
                inputmode="numeric" autocomplete="one-time-code"
-               pattern="[0-9 \-]{6,10}" maxlength="10"
+               pattern="[0-9 \-]{6,14}" maxlength="14"
                style="font-size:1.4rem; letter-spacing:.3em; font-weight:600"
                autofocus required>
       </div>
@@ -27,7 +27,8 @@
       <a href="/logout" class="text-decoration-none text-muted">ยกเลิก / ออกจากระบบ</a>
     </div>
     <div class="mt-2 text-center text-muted" style="font-size:.78rem">
-      ใส่ผิดติดต่อกัน บัญชีจะถูกล็อกชั่วคราว
+      ใส่ผิดติดต่อกัน บัญชีจะถูกล็อกชั่วคราว —
+      ถ้ามือถือหายหรือหาแอปไม่เจอ ใส่รหัสสำรอง (Recovery code) ในช่องนี้แทนได้
     </div>
   </div>
 </div>

@@ -164,6 +164,11 @@ h3.card-title { font-size: 1rem; }
    different elements leaves the header scrolling away with the body. */
 .table-wrap.scrollable .table-responsive { max-height: 65vh; overflow-y: auto; }
 .table-wrap.scrollable .table thead th { position: sticky; top: 0; z-index: 1; }
+/* Same intent as .table-wrap.scrollable above, for plain <ul class="list-group">
+   option lists (Department/Branch/Antivirus/etc. on Settings) instead of
+   table markup -- caps a long list at a fixed height with its own scrollbar
+   instead of stretching the whole page. */
+.list-wrap.scrollable { max-height: 60vh; overflow-y: auto; }
 .table thead th {
   background: var(--surface-soft); color: #475569; font-weight: 600;
   font-size: .82rem; text-transform: uppercase; letter-spacing: .04em;

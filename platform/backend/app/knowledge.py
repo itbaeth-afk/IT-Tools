@@ -133,6 +133,7 @@ def search_similar(db: Session, query_text: str, limit: int = 5) -> list[dict]:
     rows = db.execute(
         text(
             "SELECT k.id, k.source, k.source_ticket_id, t.code AS ticket_code, "
+            "       COALESCE(t.resolved_at, t.created_at) AS case_date, "
             "       k.problem_text, k.solution_text, k.embedding "
             "FROM ticket_knowledge k "
             "LEFT JOIN tickets t ON t.id = k.source_ticket_id "

@@ -9,10 +9,31 @@
   </div>
 </div>
 
+<form class="filter-row row g-2" method="get">
+  <div class="col-12 col-md-5">
+    <div class="input-group">
+      <input class="form-control" name="q" value="{{ filters.q or '' }}" placeholder="ค้น รหัสเครื่อง / PC name / ผู้ใช้">
+      <button class="btn btn-primary" type="submit"><i class="bi bi-search" aria-hidden="true"></i> ค้นหา</button>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <select class="form-select" name="department" data-auto-submit>
+      <option value="">-- แผนก --</option>
+      {% for d in departments %}
+      <option value="{{ d }}" {% if filters.department==d %}selected{% endif %}>{{ d }}</option>
+      {% endfor %}
+    </select>
+  </div>
+</form>
+
 {% if not devices %}
 <div class="card">
   <div class="card-body text-muted text-center py-5">
+    {% if filters.q or filters.department %}
+    ไม่พบเครื่องที่ตรงกับตัวกรอง
+    {% else %}
     ยังไม่มีเครื่องที่ซิงค์ข้อมูลเข้ามา
+    {% endif %}
   </div>
 </div>
 {% else %}
@@ -61,6 +82,7 @@
   </div>
   {% endfor %}
 </div>
+{% include "_pagination.html" %}
 {% endif %}
 
 <style>

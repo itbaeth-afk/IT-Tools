@@ -28,10 +28,13 @@ from sqlalchemy.orm import Session
 from .. import ai_providers, assignment, endpoint_control, knowledge, print_templates, runtime_config, telegram_bot
 from ..auth import (
     authenticate,
+    authenticate_recovery_code,
     authenticate_totp,
     consume_password_reset_token,
     create_login_qr_token,
     create_password_reset_token,
+    format_recovery_code,
+    generate_recovery_codes,
     generate_totp_secret,
     hash_password,
     resolve_login_qr_token,
@@ -218,6 +221,23 @@ def require_supervisor(request: Request, db: Session) -> User:
         raise HTTPException(status_code=403,
                             detail="หน้านี้สำหรับหัวหน้าเท่านั้น")
     return me
+
+
+def _can_transfer_tickets(me: User | None) -> bool:
+    """Manual "มอบหมาย" (reassign to someone else) is หัวหน้า-only by
+    default, but a supervisor can broaden it to a specific admin via the
+    ใช้งานบัญชี-style toggle on /settings?tab=staff -- see CLAUDE.md
+    "Ticket transfer + timeline-visibility permissions". Self-claim
+    (/tickets/{id}/claim) is unaffected either way."""
+    return bool(me) and (me.role == UserRole.SUPERVISOR or me.can_transfer_tickets)
+
+
+def _can_view_timeline(me: User | None) -> bool:
+    """See CLAUDE.md "Ticket transfer + timeline-visibility permissions" --
+    gates the ticket detail page's "ประวัติ" history card. Defaults True on
+    the User column itself so every existing account keeps seeing it
+    unchanged; a supervisor can later uncheck it for a specific admin."""
+    return bool(me) and (me.role == UserRole.SUPERVISOR or me.can_view_timeline)
 
 
 def flash(url: str, msg: str, kind: str = "success", open_modal: str | None = None) -> RedirectResponse:
@@ -491,7 +511,13 @@ def totp_challenge_submit(
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
     ip, ua = _client_signals(request)
-    result = authenticate_totp(db, user, code, ip=ip, user_agent=ua)
+    # Try a recovery code first -- for someone who's lost their
+    # authenticator device. A non-match falls through to the normal
+    # 6-digit check below rather than failing outright here, so a
+    # mistyped/reused recovery code still gets the usual lockout counting.
+    result = authenticate_recovery_code(db, user, code, ip=ip, user_agent=ua)
+    if result is None:
+        result = authenticate_totp(db, user, code, ip=ip, user_agent=ua)
     if not result.user:
         # Wrong code -> stay on the challenge, generic message. authenticate_totp
         # already bumped failed_attempts; if it triggered a lockout the session
@@ -504,6 +530,13 @@ def totp_challenge_submit(
     _grant_full_session(request, result.user, result.must_change_password)
     if result.must_change_password:
         return RedirectResponse("/change-password", status_code=303)
+    if result.recovery_codes_remaining is not None:
+        return flash(
+            "/",
+            f"เข้าสู่ระบบด้วยรหัสสำรอง เหลืออีก {result.recovery_codes_remaining} ชุด "
+            "แนะนำให้สร้างชุดใหม่ที่หน้ายืนยันตัวตน 2 ขั้น",
+            "warning",
+        )
     return RedirectResponse("/", status_code=303)
 
 
@@ -766,11 +799,44 @@ def totp_setup_submit(
         )
     user.totp_secret = secret
     user.totp_enabled = True
+    raw_codes = generate_recovery_codes(db, user)
     db.commit()
     request.session.pop("totp_setup_secret", None)
-    return RedirectResponse(
-        "/?msg=เปิด Google Authenticator (2FA) เรียบร้อย&kind=success",
-        status_code=303,
+    # Render directly (not a redirect) -- the raw codes only ever exist in
+    # this one response; a redirect can't carry them safely and the DB now
+    # only holds their hash. See totp_setup.html's recovery_codes branch.
+    return templates.TemplateResponse(
+        "totp_setup.html",
+        ctx(request, db, already_enabled=True,
+            recovery_codes=[format_recovery_code(c) for c in raw_codes]),
+    )
+
+
+@router.post("/totp-setup/recovery-codes/regenerate")
+def totp_recovery_codes_regenerate(
+    request: Request, db: Session = Depends(get_db),
+    password: str = Form(...),
+):
+    """Self-service: replace this user's recovery codes with a fresh set
+    (e.g. after using several, or suspecting the old list leaked).
+    Requires the account password (re-auth), same reasoning as
+    /totp-disable -- a hijacked session shouldn't be able to silently
+    invalidate codes the real owner already saved and mint new ones the
+    hijacker can read (they're shown once, right here, only to whoever
+    is holding this exact request)."""
+    user = db.get(User, request.session.get("user_id"))
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    if not user.totp_enabled:
+        return flash("/totp-setup", "ยังไม่ได้เปิดใช้งาน 2FA", "danger")
+    if not verify_password(password, user.password_hash):
+        return flash("/totp-setup", "รหัสผ่านไม่ถูกต้อง", "danger")
+    raw_codes = generate_recovery_codes(db, user)
+    db.commit()
+    return templates.TemplateResponse(
+        "totp_setup.html",
+        ctx(request, db, already_enabled=True,
+            recovery_codes=[format_recovery_code(c) for c in raw_codes]),
     )
 
 
@@ -1391,6 +1457,32 @@ def users_toggle_notify_email(user_id: int, db: Session = Depends(get_db)):
         user.notify_email = not user.notify_email
         db.commit()
     return flash(_USERS_FLASH_URL, "อัปเดตการรับแจ้งเตือนทางอีเมลแล้ว", open_modal=f"editModal-{user_id}")
+
+
+@router.post("/users/{user_id}/toggle-transfer-tickets")
+def users_toggle_transfer_tickets(user_id: int, db: Session = Depends(get_db)):
+    """Broadens the "มอบหมาย" (transfer to someone else) card, normally
+    หัวหน้า-only, to this specific admin -- see CLAUDE.md "Ticket transfer +
+    timeline-visibility permissions". Lives in its own staff-table column,
+    not the per-user edit modal (see "Staff table columns"), so no
+    open_modal on the flash."""
+    user = db.get(User, user_id)
+    if user:
+        user.can_transfer_tickets = not user.can_transfer_tickets
+        db.commit()
+    return flash(_USERS_FLASH_URL, "อัปเดตสิทธิ์การมอบหมายงานแล้ว")
+
+
+@router.post("/users/{user_id}/toggle-view-timeline")
+def users_toggle_view_timeline(user_id: int, db: Session = Depends(get_db)):
+    """Gates the ticket detail page's "ประวัติ" history card for this
+    specific admin -- see CLAUDE.md "Ticket transfer + timeline-visibility
+    permissions". Own staff-table column, same reasoning as above."""
+    user = db.get(User, user_id)
+    if user:
+        user.can_view_timeline = not user.can_view_timeline
+        db.commit()
+    return flash(_USERS_FLASH_URL, "อัปเดตสิทธิ์การดูประวัติงานแล้ว")
 
 
 @router.post("/users/{user_id}/basic")
@@ -2128,14 +2220,6 @@ def ticket_new_form(request: Request, db: Session = Depends(get_db)):
     departments = db.query(Department).order_by(Department.name).all()
     branches = db.query(Branch).filter(Branch.enabled == True).order_by(Branch.name).all()
     is_employee_session = bool(request.session.get("employee_session"))
-    # The similar-cases panel is an admin/supervisor triage aid -- an
-    # employee reporting their own problem has no use for "here's how
-    # someone else's ticket like this was solved", and it'd be the only
-    # thing on this page that leaks other people's ticket history to them.
-    ai_mode_available = (
-        not is_employee_session
-        and runtime_config.ai_config(db)["enabled"]
-    )
     form_values = {}
     employee_assets = []
     if is_employee_session:
@@ -2167,7 +2251,6 @@ def ticket_new_form(request: Request, db: Session = Depends(get_db)):
         "ticket_new.html",
         ctx(request, db, departments=departments, branches=branches,
             form_values=form_values, form_errors={},
-            ai_mode_available=ai_mode_available,
             employee_session=is_employee_session,
             employee_assets=employee_assets),
     )
@@ -2342,11 +2425,7 @@ def ticket_new_submit(
                 },
                 form_errors=errors,
                 employee_session=is_employee_session,
-                employee_assets=employee_assets,
-                ai_mode_available=(
-                    not is_employee_session
-                    and runtime_config.ai_config(db)["enabled"]
-                )),
+                employee_assets=employee_assets),
             status_code=400,
         )
 
@@ -2467,6 +2546,13 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
         .filter(TicketResultOption.enabled.is_(True))
         .order_by(TicketResultOption.sort_order, TicketResultOption.id).all()
     )
+    # The AI Mode similar-cases panel lives here now, not on ticket_new.html
+    # -- see CLAUDE.md "AI Mode 'แผงเคสที่คล้ายกัน' panel moves from
+    # /tickets/new to /tickets/{id}". Staff-only is already guaranteed
+    # structurally (an employee_session/QR/Staff-role reporter can never
+    # reach /tickets/{id} at all), so this only re-checks the same
+    # AI-configured gate ticket_new.html used to.
+    ai_mode_available = runtime_config.ai_config(db)["enabled"]
     return templates.TemplateResponse(
         "ticket_detail.html",
         ctx(request, db, ticket=ticket, staff=staff,
@@ -2476,7 +2562,10 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
             current_user_name=current_user_name,
             root_cause_suggestions=root_cause_suggestions,
             preventive_action_suggestions=preventive_action_suggestions,
-            supervisor_usernames=supervisor_usernames),
+            supervisor_usernames=supervisor_usernames,
+            can_transfer_tickets=_can_transfer_tickets(me),
+            can_view_timeline=_can_view_timeline(me),
+            ai_mode_available=ai_mode_available),
     )
 
 
@@ -2510,10 +2599,15 @@ def ticket_assign(
     ticket_id: int, request: Request, db: Session = Depends(get_db),
     staff_id: int = Form(...),
 ):
-    # Manually picking who handles a ticket is a หัวหน้า-only action (unlike
-    # /claim, which any admin can use to self-pull from the pool) -- see
-    # CLAUDE.md "Manual ticket assignment (หัวหน้า only)".
-    require_supervisor(request, db)
+    # Manually picking who handles a ticket is หัวหน้า-only by default (unlike
+    # /claim, which any admin can use to self-pull from the pool), but a
+    # supervisor can broaden it to a specific admin via can_transfer_tickets
+    # -- see CLAUDE.md "Ticket transfer + timeline-visibility permissions".
+    me = db.get(User, request.session.get("user_id"))
+    if not _can_transfer_tickets(me):
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403,
+                            detail="หน้านี้สำหรับหัวหน้าเท่านั้น")
     ticket = db.get(Ticket, ticket_id)
     target = db.get(User, staff_id)
     if not ticket or not target:
@@ -3507,6 +3601,21 @@ def settings_ai_import_confirm(
     )
 
 
+def _format_knowledge_case_date(value) -> str | None:
+    """Postgres/MySQL DBAPI drivers hand back a real `datetime` for a raw
+    SQL timestamp column; SQLite's driver (dev only) hands back a plain
+    ISO-format string instead when the query goes through `text()` rather
+    than the ORM. Handle both so this doesn't 500 in local dev."""
+    if not value:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return value.strftime("%d/%m/%Y")
+
+
 @router.get("/api/ai/similar-tickets")
 def api_ai_similar_tickets(q: str = "", db: Session = Depends(get_db)):
     """Backs ticket_new.html's "แผงเคสที่คล้ายกัน" panel. Always returns an
@@ -3522,6 +3631,12 @@ def api_ai_similar_tickets(q: str = "", db: Session = Depends(get_db)):
                 "id": m["id"],
                 "source": m["source"],
                 "ticket_code": m.get("ticket_code"),
+                # Only meaningful for a real ticket -- an Excel-imported
+                # legacy case has no real ticket date to show.
+                "case_date": (
+                    _format_knowledge_case_date(m.get("case_date"))
+                    if m["source"] == "ticket" else None
+                ),
                 "problem": m["problem_text"],
                 "solution": m["solution_text"],
                 "similarity": round(float(m["similarity"]) * 100, 1),
@@ -4997,7 +5112,10 @@ def settings_endpoint_export_download(
 
 
 @router.get("/endpoint-control", response_class=HTMLResponse)
-def endpoint_control_list(request: Request, db: Session = Depends(get_db)):
+def endpoint_control_list(
+    request: Request, db: Session = Depends(get_db),
+    q: str | None = None, department: str | None = None, page: int = 1,
+):
     """Device browser -- one card per synced machine (has a real
     serial_number), icon by asset_type, owner + online/offline at a
     glance. Click through to endpoint_control_detail for the actual
@@ -5010,12 +5128,30 @@ def endpoint_control_list(request: Request, db: Session = Depends(get_db)):
     no loading state of its own: a plain reload already reflects live
     status, which is why the template just has a "รีเฟรช" link rather than
     a progress indicator.
+
+    q/department + pagination mirror /assets' own filter pattern --
+    added once a fleet-scale org (500+ devices) made one flat, unfiltered
+    grid impractical, see CLAUDE.md "Endpoint Control (/endpoint-control)
+    filters for scale".
     """
     require_supervisor(request, db)
-    assets = (
-        db.query(Asset)
-        .filter(Asset.serial_number.isnot(None), Asset.serial_number != "")
-        .order_by(Asset.device_code, Asset.pc_name).all()
+    query = db.query(Asset).filter(
+        Asset.serial_number.isnot(None), Asset.serial_number != "",
+    )
+    if department or q:
+        query = query.outerjoin(Employee, Asset.employee_id == Employee.id)
+    if department:
+        query = query.filter(Employee.department == department)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(or_(
+            Asset.device_code.ilike(like),
+            Asset.pc_name.ilike(like),
+            Employee.name.ilike(like),
+        ))
+    assets, pagination = paginate(
+        query.order_by(Asset.device_code, Asset.pc_name),
+        page=page, per_page=24,
     )
     statuses = endpoint_control.device_statuses(db, [a.id for a in assets])
     devices = [
@@ -5027,8 +5163,13 @@ def endpoint_control_list(request: Request, db: Session = Depends(get_db)):
         }
         for a in assets
     ]
+    departments = [d.name for d in db.query(Department).order_by(Department.name).all()]
+    filters = {"q": q, "department": department}
     return templates.TemplateResponse(
-        "endpoint_control_list.html", ctx(request, db, devices=devices),
+        "endpoint_control_list.html",
+        ctx(request, db, devices=devices, departments=departments,
+            filters=filters, pagination=pagination,
+            page_query=build_query_string(filters)),
     )
 
 

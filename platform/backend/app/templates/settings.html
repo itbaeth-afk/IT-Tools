@@ -111,6 +111,8 @@
               <th class="text-center">สถานะ</th>
               <th class="text-center">ใช้งานบัญชี</th>
               <th class="text-center">ใช้ลายเซ็น</th>
+              <th class="text-center">โอนงานได้</th>
+              <th class="text-center">ดูประวัติได้</th>
               <th class="text-end" style="min-width: 160px">จัดการ</th>
             </tr>
           </thead>
@@ -172,6 +174,30 @@
                 </form>
                 {% else %}
                 <span class="text-muted">—</span>
+                {% endif %}
+              </td>
+              <td class="text-center">
+                {% if u.role == 'supervisor' %}
+                <button type="button" class="btn btn-sm rounded-pill status-toggle-btn btn-success" disabled>On</button>
+                {% else %}
+                <form method="post" action="/users/{{ u.id }}/toggle-transfer-tickets" class="m-0">
+                  <button type="submit"
+                          class="btn btn-sm rounded-pill status-toggle-btn {{ 'btn-success' if u.can_transfer_tickets else 'btn-secondary' }}">
+                    {{ 'On' if u.can_transfer_tickets else 'Off' }}
+                  </button>
+                </form>
+                {% endif %}
+              </td>
+              <td class="text-center">
+                {% if u.role == 'supervisor' %}
+                <button type="button" class="btn btn-sm rounded-pill status-toggle-btn btn-success" disabled>On</button>
+                {% else %}
+                <form method="post" action="/users/{{ u.id }}/toggle-view-timeline" class="m-0">
+                  <button type="submit"
+                          class="btn btn-sm rounded-pill status-toggle-btn {{ 'btn-success' if u.can_view_timeline else 'btn-secondary' }}">
+                    {{ 'On' if u.can_view_timeline else 'Off' }}
+                  </button>
+                </form>
                 {% endif %}
               </td>
               <td class="text-end">
@@ -416,7 +442,10 @@
               {% if dept_new_open and 'name' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.name }}</div>{% endif %}
             </form>
             {% if departments %}
-            <ul class="list-group">
+            <input type="text" class="form-control form-control-sm mb-2"
+                   placeholder="ค้นหาแผนก..." data-list-filter="deptList">
+            <div class="list-wrap scrollable">
+            <ul class="list-group" id="deptList">
               {% for d in departments %}
               <li class="list-group-item d-flex justify-content-between align-items-center">
                 <span>
@@ -438,6 +467,7 @@
               </li>
               {% endfor %}
             </ul>
+            </div>
             {% endif %}
           </div>
         </div>
@@ -457,7 +487,10 @@
               {% if branch_new_open and 'name' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.name }}</div>{% endif %}
             </form>
             {% if branches %}
-            <ul class="list-group">
+            <input type="text" class="form-control form-control-sm mb-2"
+                   placeholder="ค้นหาสาขา..." data-list-filter="branchList">
+            <div class="list-wrap scrollable">
+            <ul class="list-group" id="branchList">
               {% for b in branches %}
               <li class="list-group-item d-flex justify-content-between align-items-center">
                 <span>
@@ -484,6 +517,7 @@
               </li>
               {% endfor %}
             </ul>
+            </div>
             {% endif %}
           </div>
         </div>
@@ -503,7 +537,10 @@
               {% if av_new_open and 'name' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.name }}</div>{% endif %}
             </form>
             {% if antiviruses %}
-            <ul class="list-group">
+            <input type="text" class="form-control form-control-sm mb-2"
+                   placeholder="ค้นหา Antivirus..." data-list-filter="avList">
+            <div class="list-wrap scrollable">
+            <ul class="list-group" id="avList">
               {% for av in antiviruses %}
               <li class="list-group-item d-flex justify-content-between align-items-center">
                 <span>{{ av.name }}</span>
@@ -521,6 +558,7 @@
               </li>
               {% endfor %}
             </ul>
+            </div>
             {% endif %}
           </div>
         </div>
@@ -533,6 +571,9 @@
           <div class="card-body">
             <h2 class="card-title">ผลการดำเนินการ</h2>
             <p class="text-muted small mb-3">ตัวเลือกที่แสดงในฟอร์ม "ปิดงาน / บันทึกผลการแก้ไข" ของใบแจ้งซ่อม</p>
+            <input type="text" class="form-control form-control-sm mb-2"
+                   placeholder="ค้นหาผลการดำเนินการ..." data-list-filter="ticketResultList" data-list-filter-rows="tr">
+            <div class="table-wrap scrollable">
             <div class="table-responsive">
               <table class="table table-sm align-middle">
                 <thead>
@@ -547,7 +588,7 @@
                     <th></th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody id="ticketResultList">
                   {% for o in ticket_result_options %}
                   <tr>
                     <td>
@@ -577,6 +618,7 @@
                   {% endfor %}
                 </tbody>
               </table>
+            </div>
             </div>
             <button type="button" class="btn btn-primary btn-sm mt-2"
                     data-bs-toggle="modal" data-bs-target="#ticketResultNewModal">
@@ -768,6 +810,26 @@
     } else {
       prefixWrap.style.display = 'none';
     }
+  });
+  </script>
+
+  {# Generic search-as-you-type filter for a long <ul>/<tbody> list (Department/
+     Branch/Antivirus/ผลการดำเนินการ) -- purely client-side, no server round-trip,
+     same pattern already used elsewhere in this app for suggestion typeaheads.
+     data-list-filter names the target list's id; data-list-filter-rows (default
+     "li") is the row selector to filter within that target. #}
+  <script>
+  document.querySelectorAll('[data-list-filter]').forEach(function (input) {
+    var target = document.getElementById(input.dataset.listFilter);
+    if (!target) return;
+    var rowSelector = input.dataset.listFilterRows || 'li';
+    input.addEventListener('input', function () {
+      var q = input.value.trim().toLowerCase();
+      target.querySelectorAll(rowSelector).forEach(function (row) {
+        var text = row.textContent.toLowerCase();
+        row.style.display = (!q || text.indexOf(q) !== -1) ? '' : 'none';
+      });
+    });
   });
   </script>
 

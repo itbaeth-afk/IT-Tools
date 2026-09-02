@@ -47,6 +47,28 @@
       </div>
     </div>
 
+    {% if ai_mode_available %}
+    {# แผงเคสที่คล้ายกัน (AI Mode) — moved here from ticket_new.html:
+       helps a technician actively working THIS ticket look up how similar
+       past cases were actually fixed, not something typed while a brand-
+       new ticket is still being created. Auto-fetches once on load using
+       ticket.description (already fixed the moment the ticket exists),
+       no debounce/typing needed. Staff-only is already guaranteed
+       structurally — /tickets/{id} is never reachable from an
+       employee_session/QR/Staff-role login. #}
+    <div class="card mb-3" id="similar-cases-box" style="display:none;">
+      <div class="card-body">
+        <div class="d-flex align-items-center gap-2 mb-2">
+          <h3 class="card-title mb-0"><i class="bi bi-stars"></i> แผงเคสที่คล้ายกัน</h3>
+          <span class="search-spinner d-none" id="similar-spinner" aria-hidden="true">
+            <span class="spinner-border spinner-border-sm"></span>
+          </span>
+        </div>
+        <div class="list-group" id="similar-cases-list"></div>
+      </div>
+    </div>
+    {% endif %}
+
     {% if ticket.resolution or ticket.result %}
     <div class="card mb-3 border-success">
       <div class="card-body">
@@ -64,6 +86,7 @@
     </div>
     {% endif %}
 
+    {% if can_view_timeline %}
     <div class="card">
       <div class="card-body">
         <h3 class="card-title"><i class="bi bi-clock-history"></i> ประวัติ</h3>
@@ -86,6 +109,7 @@
         </ul>
       </div>
     </div>
+    {% endif %}
   </div>
 
   <div class="col-12 col-lg-5">
@@ -95,7 +119,7 @@
         <p class="mb-2">
           ปัจจุบัน: <strong>{{ (ticket.assignee.full_name or ticket.assignee.username) if ticket.assignee else 'ยังไม่มอบหมาย' }}</strong>
         </p>
-        {% if is_supervisor %}
+        {% if can_transfer_tickets %}
         <form method="post" action="/tickets/{{ ticket.id }}/assign" class="d-flex gap-2">
           <select class="form-select" name="staff_id" required>
             <option value="">-- เลือกแอดมิน --</option>
@@ -106,12 +130,12 @@
             {% endfor %}
           </select>
           <button class="btn btn-primary" aria-label="มอบหมาย">
-            <i class="bi bi-person-plus" aria-hidden="true"></i>
+            <i class="bi bi-arrow-right-circle-fill text-success" aria-hidden="true"></i>
             <span class="visually-hidden">มอบหมาย</span>
           </button>
         </form>
         {% else %}
-        <small class="text-muted">การมอบหมายงานทำได้เฉพาะหัวหน้าเท่านั้น</small>
+        <small class="text-muted">การมอบหมายงานทำได้เฉพาะหัวหน้าหรือผู้ที่ได้รับสิทธิ์เท่านั้น</small>
         {% endif %}
       </div>
     </div>
@@ -357,13 +381,91 @@
 
     <div class="card">
       <div class="card-body">
-        <h3 class="card-title">เพิ่มความเห็น</h3>
+        <h3 class="card-title">เพิ่มบันทึกของเจ้าหน้าที่</h3>
         <form method="post" action="/tickets/{{ ticket.id }}/note">
-          <textarea class="form-control mb-2" name="note" rows="3" required></textarea>
+          <textarea class="form-control mb-2" name="note" rows="3" required
+                    placeholder="บันทึกสถานะงานหรือรายละเอียดที่ต้องการส่งต่อให้เจ้าหน้าที่คนถัดไป"></textarea>
           <button class="btn btn-outline-primary w-100"><i class="bi bi-chat-left-text"></i> บันทึก</button>
         </form>
       </div>
     </div>
   </div>
 </div>
+{% if ai_mode_available %}
+<script>
+(function () {
+  const box     = document.getElementById('similar-cases-box');
+  const list    = document.getElementById('similar-cases-list');
+  const spinner = document.getElementById('similar-spinner');
+  // Fixed the moment the ticket exists -- unlike ticket_new.html's version,
+  // there's no still-being-typed field to debounce against, so this fetches
+  // once on load instead of on `input`.
+  const q = {{ (ticket.description or '') | tojson }};
+
+  function esc(s) {
+    return String(s || '').replace(/[&<>"]/g,
+      c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  }
+
+  async function runSearch() {
+    if (q.trim().length < 15) return;
+    spinner.classList.remove('d-none');
+    try {
+      const r = await fetch('/api/ai/similar-tickets?q=' + encodeURIComponent(q));
+      if (!r.ok) return;
+      const data = await r.json();
+      const results = data.results || [];
+      if (!results.length) return;
+      list.innerHTML = results.map((m, i) => `
+        <div class="list-group-item" data-case-item>
+          <div class="d-flex justify-content-between align-items-start gap-2">
+            <div class="flex-grow-1" style="cursor:pointer;" data-case-toggle="${i}">
+              <div class="small text-muted mb-1">
+                ใกล้เคียง ${m.similarity}%
+                ${m.source === 'ticket' && m.ticket_code ? ` · จากใบงาน #${esc(m.ticket_code)}` : ' · จากข้อมูลนำเข้า'}
+                ${m.case_date ? ` · แก้ไขเมื่อ ${esc(m.case_date)}` : ''}
+              </div>
+              <div class="fw-semibold small">${esc(m.problem).slice(0, 120)}${m.problem.length > 120 ? '…' : ''}</div>
+              <div class="small text-muted d-none" id="case-detail-${i}" style="white-space:pre-wrap;">
+                <div class="mt-1"><strong>ปัญหา:</strong> ${esc(m.problem)}</div>
+                <div class="mt-1"><strong>วิธีแก้:</strong> ${esc(m.solution)}</div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline-secondary flex-shrink-0"
+                    data-copy-solution="${i}" title="คัดลอกวิธีแก้">
+              <i class="bi bi-clipboard"></i>
+            </button>
+          </div>
+        </div>`).join('');
+      list.querySelectorAll('[data-case-toggle]').forEach(el => {
+        el.addEventListener('click', () => {
+          const detail = document.getElementById('case-detail-' + el.dataset.caseToggle);
+          if (detail) detail.classList.toggle('d-none');
+        });
+      });
+      list.querySelectorAll('[data-copy-solution]').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const idx = Number(btn.dataset.copySolution);
+          const solution = results[idx].solution;
+          try {
+            await navigator.clipboard.writeText(solution);
+            const icon = btn.querySelector('i');
+            icon.className = 'bi bi-clipboard-check';
+            setTimeout(() => { icon.className = 'bi bi-clipboard'; }, 1500);
+          } catch (_) { /* clipboard permission denied -- fail silently */ }
+        });
+      });
+      box.style.display = '';
+    } catch (_) {
+      // AI service hiccup -- fail silently, never block viewing the ticket.
+    } finally {
+      spinner.classList.add('d-none');
+    }
+  }
+
+  runSearch();
+})();
+</script>
+{% endif %}
 {% endblock %}

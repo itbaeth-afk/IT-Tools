@@ -909,6 +909,17 @@ class User(Base):
     # read-only) and this table is already covered by the mysqldump backup.
     signature = Column(_BigBinary)
     signature_mime = Column(String(30))
+    # Broadens two supervisor-only actions to a specific non-supervisor
+    # admin without making them a supervisor outright -- see CLAUDE.md
+    # "Ticket transfer + timeline-visibility permissions". A supervisor
+    # always has both regardless of either flag's value.
+    can_transfer_tickets = Column(Boolean, default=False, nullable=False)
+    # Must default True -- every admin already sees the "ประวัติ" timeline
+    # card today with zero restriction, so a False default would silently
+    # hide it from every existing account the moment this ships. The
+    # checkbox exists to let a supervisor *remove* it later, not to make
+    # everyone re-opt-in.
+    can_view_timeline = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
@@ -951,6 +962,25 @@ class PasswordResetToken(Base):
     created_at = Column(DateTime, server_default=func.now())
 
     user = relationship("User")
+
+
+class TotpRecoveryCode(Base):
+    """One single-use backup code per row. A full set (10) is issued the
+    moment a user turns on TOTP (see `totp_setup_submit()`), shown to them
+    exactly once, and usable as a substitute for a live 6-digit code on
+    `/totp-challenge` if they ever lose their authenticator device --
+    without needing an admin to disable 2FA for them first. Regenerating
+    (self-service, password re-auth) deletes every prior row for that user
+    and issues a fresh set, same "old values die immediately" precedent as
+    the Endpoint Smart Guard Api Key. Same "never store the raw value,
+    only its hash" precedent as `PasswordResetToken`.
+    """
+    __tablename__ = "totp_recovery_codes"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    code_hash = Column(String(64), nullable=False, unique=True, index=True)
+    used_at = Column(DateTime)
+    created_at = Column(DateTime, server_default=func.now())
 
 
 class LoginQrToken(Base):
