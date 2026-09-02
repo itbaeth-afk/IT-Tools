@@ -366,12 +366,51 @@
                           <span class="small text-muted">ยังไม่มีลายเซ็น</span>
                         {% endif %}
                       </div>
-                      <form method="post" action="/users/{{ u.id }}/signature" enctype="multipart/form-data" class="d-flex gap-2">
-                        <input class="form-control form-control-sm" type="file" name="file"
-                               accept="image/png,image/jpeg" style="max-width:220px">
-                        <button class="btn btn-sm btn-outline-secondary text-nowrap">อัปโหลด</button>
-                      </form>
-                      <div class="small text-muted mt-2">ไฟล์ .png หรือ .jpg เท่านั้น ขนาดไม่เกิน 300KB</div>
+
+                      <ul class="nav nav-pills mb-2" role="tablist">
+                        <li class="nav-item">
+                          <button class="nav-link active" data-bs-toggle="tab"
+                                  data-bs-target="#sigUpload-{{ u.id }}" type="button" role="tab">
+                            อัปโหลดรูปภาพ
+                          </button>
+                        </li>
+                        <li class="nav-item">
+                          <button class="nav-link" data-bs-toggle="tab"
+                                  data-bs-target="#sigDraw-{{ u.id }}" type="button" role="tab">
+                            วาดลายเซ็น
+                          </button>
+                        </li>
+                      </ul>
+
+                      <div class="tab-content">
+                        <div class="tab-pane fade show active" id="sigUpload-{{ u.id }}" role="tabpanel">
+                          <form method="post" action="/users/{{ u.id }}/signature" enctype="multipart/form-data" class="d-flex gap-2">
+                            <input class="form-control form-control-sm" type="file" name="file"
+                                   accept="image/png,image/jpeg" style="max-width:220px">
+                            <button class="btn btn-sm btn-outline-secondary text-nowrap">อัปโหลด</button>
+                          </form>
+                          <div class="small text-muted mt-2">ไฟล์ .png หรือ .jpg เท่านั้น ขนาดไม่เกิน 300KB</div>
+                        </div>
+
+                        <div class="tab-pane fade" id="sigDraw-{{ u.id }}" role="tabpanel">
+                          <div class="border rounded" style="background:#fff; width:320px; max-width:100%;">
+                            <canvas class="sig-pad-canvas" data-user-id="{{ u.id }}" width="320" height="120"
+                                    style="display:block; width:320px; max-width:100%; height:120px; touch-action:none; cursor:crosshair;"></canvas>
+                          </div>
+                          <div class="d-flex align-items-center gap-2 mt-2 flex-wrap">
+                            <span class="small text-muted">สี:</span>
+                            <button type="button" class="sig-color-swatch active-swatch" data-color="#000000"
+                                    style="width:22px;height:22px;border-radius:50%;background:#000000;border:2px solid #adb5bd;" aria-label="ดำ"></button>
+                            <button type="button" class="sig-color-swatch" data-color="#0d6efd"
+                                    style="width:22px;height:22px;border-radius:50%;background:#0d6efd;border:2px solid transparent;" aria-label="น้ำเงิน"></button>
+                            <button type="button" class="sig-color-swatch" data-color="#1a3a6b"
+                                    style="width:22px;height:22px;border-radius:50%;background:#1a3a6b;border:2px solid transparent;" aria-label="น้ำเงินเข้ม"></button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary ms-auto sig-clear-btn">ล้าง</button>
+                            <button type="button" class="btn btn-sm btn-outline-primary sig-save-btn" data-user-id="{{ u.id }}">บันทึก</button>
+                          </div>
+                          <div class="small text-danger mt-1 d-none sig-error"></div>
+                        </div>
+                      </div>
                     </div>
 
                     <div class="border rounded p-3 mb-3">
@@ -2386,6 +2425,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/signature_pad@4.1.7/dist/signature_pad.umd.min.js"></script>
 <script>
 // Edit-mode gate on the "ระบบ" tab cards: each card starts read-only (fieldset
 // disabled, action buttons hidden). Clicking "แก้ไข" unlocks the fieldset and
@@ -2576,6 +2616,78 @@ document.querySelectorAll('[data-ai-test]').forEach(function (btn) {
         btn.disabled = false;
         btn.innerHTML = original;
         if (result) { result.className = 'small ms-2 text-danger'; result.textContent = 'เกิดข้อผิดพลาดในการเชื่อมต่อ'; }
+      });
+  });
+});
+
+// Digital signature drawing ("วาดลายเซ็น" tab) -- an alternative input
+// method feeding the exact same upload endpoint a real file does, so no
+// backend change was needed. One SignaturePad instance per user, created
+// lazily the first time that user's draw tab is actually shown (creating
+// it against a hidden/zero-size canvas would leave it unusable).
+var sigPads = {};
+function sigPadFor(uid) {
+  if (sigPads[uid]) return sigPads[uid];
+  var canvas = document.querySelector('.sig-pad-canvas[data-user-id="' + uid + '"]');
+  if (!canvas || typeof SignaturePad === 'undefined') return null;
+  sigPads[uid] = new SignaturePad(canvas, { backgroundColor: 'rgba(0,0,0,0)', penColor: '#000000' });
+  return sigPads[uid];
+}
+document.querySelectorAll('[data-bs-target^="#sigDraw-"]').forEach(function (tabBtn) {
+  tabBtn.addEventListener('shown.bs.tab', function () {
+    sigPadFor(tabBtn.getAttribute('data-bs-target').replace('#sigDraw-', ''));
+  });
+});
+document.querySelectorAll('.sig-color-swatch').forEach(function (swatch) {
+  swatch.addEventListener('click', function () {
+    var pane = swatch.closest('.tab-pane');
+    var uid = pane.querySelector('.sig-pad-canvas').getAttribute('data-user-id');
+    var pad = sigPadFor(uid);
+    if (pad) pad.penColor = swatch.getAttribute('data-color');
+    pane.querySelectorAll('.sig-color-swatch').forEach(function (s) {
+      s.classList.remove('active-swatch');
+      s.style.borderColor = 'transparent';
+    });
+    swatch.classList.add('active-swatch');
+    swatch.style.borderColor = '#adb5bd';
+  });
+});
+document.querySelectorAll('.sig-clear-btn').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var pane = btn.closest('.tab-pane');
+    var uid = pane.querySelector('.sig-pad-canvas').getAttribute('data-user-id');
+    var pad = sigPadFor(uid);
+    if (pad) pad.clear();
+  });
+});
+document.querySelectorAll('.sig-save-btn').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var uid = btn.getAttribute('data-user-id');
+    var pad = sigPads[uid];
+    var pane = btn.closest('.tab-pane');
+    var errEl = pane.querySelector('.sig-error');
+    if (errEl) errEl.classList.add('d-none');
+    if (!pad || pad.isEmpty()) {
+      if (errEl) { errEl.textContent = 'กรุณาวาดลายเซ็นก่อนบันทึก'; errEl.classList.remove('d-none'); }
+      return;
+    }
+    var original = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'กำลังบันทึก…';
+    fetch(pad.toDataURL('image/png'))
+      .then(function (r) { return r.blob(); })
+      .then(function (blob) {
+        var fd = new FormData();
+        fd.append('file', blob, 'signature.png');
+        return fetch('/users/' + uid + '/signature', { method: 'POST', body: fd });
+      })
+      .then(function (r) {
+        window.location.href = r.url || window.location.href;
+      })
+      .catch(function () {
+        btn.disabled = false;
+        btn.textContent = original;
+        if (errEl) { errEl.textContent = 'เกิดข้อผิดพลาด กรุณาลองใหม่'; errEl.classList.remove('d-none'); }
       });
   });
 });

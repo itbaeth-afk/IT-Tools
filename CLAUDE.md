@@ -5927,6 +5927,176 @@ screen for these same two modes.
 - Both modes still allow a supervisor to override via the "มอบหมาย" card
   above at any time, regardless of how the ticket was originally assigned.
 
+## Assign-button fix + digital signature drawing (2026-09-02, built)
+
+**Both parts of this batch are implemented, matching the design write-up
+below exactly** — nothing was renegotiated during implementation.
+
+1. `ticket_detail.html`'s assign-form submit button: dropped the
+   `bi-arrow-right-circle-fill text-success` icon entirely, replaced with
+   plain text **"ยืนยัน"** on the same `btn-primary` background. Same
+   form/action, no behavior change.
+2. `settings.html`'s existing "ลายเซ็นสำหรับใบพิมพ์" card (per-user edit
+   modal, `/settings?tab=staff`) gained a **"อัปโหลดรูปภาพ" / "วาดลายเซ็น"**
+   Bootstrap nav-pills + tab-pane pair. The upload tab is the original
+   file-input form, untouched. The draw tab is a 320×120 `<canvas>` (a
+   `SignaturePad` instance, `backgroundColor: 'rgba(0,0,0,0)'`, created
+   lazily on `shown.bs.tab` so it's never sized against a hidden
+   element), the 3 confirmed color swatches (ดำ `#000000` / น้ำเงิน
+   `#0d6efd` / น้ำเงินเข้ม `#1a3a6b`), a "ล้าง" button, and a "บันทึก"
+   button. `signature_pad@4.1.7` loads from jsdelivr, same CDN this app
+   already uses for Bootstrap/ApexCharts. "บันทึก" does exactly what the
+   design called for: `pad.toDataURL('image/png')` → `fetch()` that URL
+   to get a `Blob` → `FormData` under the `file` key → `POST
+   /users/{id}/signature` (the *existing* upload endpoint, completely
+   unchanged) → on the 303 redirect, `window.location.href = r.url` so
+   the page reloads through the existing `flash(..., open_modal=...)`
+   mechanism and lands back on the same reopened modal, same as a normal
+   form submit. **No backend/model/route change anywhere** — confirmed
+   by the design below and true in the actual implementation too, since
+   the endpoint only ever cared about content-type + size, both of which
+   a small transparent-background canvas export satisfies trivially.
+
+**Re-confirmed with the user during implementation** (matches what this
+section already recorded below, asked again and the answer didn't
+change): "ผู้ตรวจสอบ" stays strictly Manager-only (the existing
+`KEY_VERIFIER_SIGNATURE_USER_ID` toggle, server-enforced); "ผู้ซ่อม"
+stays unrestricted — it shows whichever `User.signature` belongs to
+`ticket.assignee`, regardless of role, no new Admin-only gate. No
+assignment-eligibility code was touched.
+
+**Not yet tested in a live browser** (no GUI display this session) —
+Jinja-parsed both templates cleanly, but confirm on a real machine before
+relying on it: open `/settings?tab=staff`, edit a user, switch to "วาด
+ลายเซ็น", draw something, click "บันทึก", and confirm the image round-trips
+correctly onto a printed ticket.
+
+<details>
+<summary>Original design write-up this was built from</summary>
+
+**Confirmed design, discussed and signed off with the user.** Resume
+with the keyword **"ทำงานตาม checkpoint ลายเซ็นดิจิตอล 2026-09-02"** (or
+point at this section by name) if any of it ever needs revisiting.
+
+### 1. "มอบหมาย" button — fix the invisible icon
+
+`ticket_detail.html`'s assign-form submit button currently renders a
+green arrow icon (`bi-arrow-right-circle-fill text-success`) on the
+button's own blue (`btn-primary`) background — reported by the user as
+unreadable (green-on-blue, low contrast). **Fix**: drop the icon
+entirely, show plain visible text **"ยืนยัน"** instead (Bootstrap's
+`btn-primary` already renders white text by default, so removing the
+green icon class is enough — no new color needed). Purely cosmetic, same
+`btn-primary` background, same form/action, no behavior change.
+
+### 2. Digital ("drawn") signature — an alternative to image upload, not a new feature
+
+**Confirmed by re-reading the actual code before proposing anything**:
+almost everything the user described already exists and works —
+- "ผู้ซ่อม" already shows whoever `ticket.assignee` is, name + their own
+  `User.signature`, automatically (`ticket_print.html:257-267`) — no
+  ticket-by-ticket configuration needed, already dynamic.
+- "ผู้ตรวจสอบ" already shows one org-wide default Manager's signature
+  (`runtime_config.KEY_VERIFIER_SIGNATURE_USER_ID`, settable via the
+  "ใช้ลายเซ็น" toggle in the staff table — one Manager at a time, already
+  enforced) — see "Staff accounts: signatures" above.
+- Both the built-in F-IT-01 print (`ticket_print.html`) **and** the
+  Print Template Designer's custom-template renderer
+  (`print_templates.py`'s `signature.assignee`/`signature.verifier`
+  field resolvers) already read from the same `User.signature`/
+  `signature_mime` bytes generically — a digital signature lands in
+  **both** the moment it's saved, no template changes needed either
+  place.
+- The print-time `<img>` sizing (`max-height:16mm; max-width:100%;`,
+  `ticket_print.html:258-259`/`271-272`) already fits any image
+  proportionally without distortion — no changes needed for "แสดงในกรอบ
+  พอดีสวยงาม" either.
+
+**One nuance flagged and explicitly confirmed with the user (not a bug,
+not something to fix)**: "ผู้ตรวจสอบ" is strictly Manager-only, enforced
+server-side (`settings_verifier_signature()` rejects any target whose
+`role != UserRole.SUPERVISOR`) — that half matches the user's own
+framing exactly. "ผู้ซ่อม" is **not** structurally Admin-only, though —
+it's just "whoever `ticket.assignee` currently is," and ticket
+assignment eligibility (`UserRole.ALL`, both round-robin and self-pull)
+includes Manager accounts too, so a Manager who happens to be assigned a
+ticket would have *their* signature show at "ผู้ซ่อม", not just Admins.
+Raised this explicitly and the user confirmed: **leave as-is, no
+Admin-only restriction on "ผู้ซ่อม"** — in practice this is an Admin
+almost always anyway (Managers doing hands-on repair work assigned via
+round-robin is rare), and narrowing ticket-assignment eligibility itself
+was never asked for and is out of scope here regardless.
+
+So the **only genuinely new work** is: let a user *draw* a signature
+instead of uploading an image file, as an alternative input method
+feeding the exact same storage. **No backend route, model, or print
+template changes are needed at all** — a drawn signature becomes a PNG
+`Blob` client-side and gets POSTed to the *existing*
+`POST /users/{id}/signature` endpoint (`web.py`, `users_set_signature()`)
+exactly like a real file upload does today; that endpoint already only
+cares about content-type (`image/png`/`image/jpeg`) and size (≤300KB),
+both trivially satisfied by a small signature-sized canvas export.
+
+**Confirmed decisions** (from a 3-question round with the user):
+- **Drawing library: [signature_pad](https://github.com/szimek/signature_pad)
+  via CDN** (`https://cdn.jsdelivr.net/npm/signature_pad@4/dist/signature_pad.umd.min.js`
+  — pin the exact version at implementation time), not a hand-rolled
+  vanilla-canvas drawing loop — chosen over vanilla JS for noticeably
+  smoother, more natural-looking strokes (pressure/velocity-based line
+  width) with minimal added risk (one small, single-purpose, widely-used
+  library, loaded the same CDN-script way `base.html` already loads
+  Bootstrap/Bootstrap Icons/ApexCharts — this app has never restricted
+  itself to zero dependencies, just to *not reaching for a framework*).
+- **Signature colors: 3 fixed swatches, not a full color picker** — ดำ
+  `#000000`, น้ำเงิน `#0d6efd`, น้ำเงินเข้ม `#1a3a6b` — matches the pen
+  colors actually used on real paper signatures; a full color wheel
+  would be pointless choice for this use case. `signature_pad`'s
+  `penColor` option is reset live when a swatch is clicked.
+- **No live preview added to the "ปิดงาน / บันทึกผลการแก้ไข" resolve
+  card** — explicitly declined by the user; seeing the verifier's
+  signature for the first time on the actual printed F-IT-01 (existing
+  behavior, unchanged) is enough. Don't add a signature preview to
+  `ticket_detail.html`'s resolve form as part of this work.
+
+**Where the UI goes**: inside the *existing* "ลายเซ็นสำหรับใบพิมพ์" card
+in the per-user edit modal on `/settings?tab=staff`
+(`settings.html:356-375`) — already reachable by any logged-in admin for
+their own row (per-role split into ผู้ซ่อม/ผู้ตรวจสอบ happens entirely
+downstream, at print time, via the existing assignee/verifier logic
+above; there is nothing role-specific to build into the signature
+*input* UI itself). Add a small tab/toggle inside that same card:
+**"อัปโหลดรูปภาพ"** (the existing file input, untouched) vs. **"วาดลายเซ็น"**
+(new):
+- A `<canvas>` sized to roughly the print signature box's own aspect
+  ratio (the box renders at `max-height:16mm`, roughly a 8:3-ish wide
+  rectangle — pick concrete canvas pixel dimensions at implementation
+  time, e.g. ~320×120).
+- `SignaturePad` initialized with `backgroundColor: 'rgba(0,0,0,0)'`
+  (transparent canvas — a drawn signature should look identical to an
+  uploaded transparent-background PNG once printed, not carry a visible
+  white/colored rectangle behind the strokes).
+- 3 color-swatch buttons (see above) + "ล้าง" (clear the canvas,
+  `SignaturePad.clear()`) + "บันทึก" (export + upload).
+- On "บันทึก": `pad.toDataURL('image/png')` → convert to a `Blob` → build
+  a `FormData` with that blob under the `file` key (same field name the
+  existing upload form already posts) → `fetch(POST
+  /users/{id}/signature)` → reload the modal/page the same way the
+  existing upload form's normal submission already does (a real page
+  navigation is fine here, no need for this to feel like a SPA — matches
+  every other form in this app).
+- Whichever method (upload or draw) was used *last* is simply what's
+  currently stored — no `signature_source`/`is_digital` flag or any
+  other new column; the two input methods are indistinguishable once
+  saved, by design (the print/serving side never needs to know which one
+  produced the bytes).
+
+**Not part of this work** (explicitly out of scope, confirmed with the
+user): no resolve-form signature preview (see above); no per-ticket
+verifier override (still one org-wide default, unchanged); no
+`signature_source` tracking/badge in the settings UI.
+
+</details>
+
 ## Dashboard chart carousel
 
 Three-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend / Asset Status donut / Asset Type bar.
