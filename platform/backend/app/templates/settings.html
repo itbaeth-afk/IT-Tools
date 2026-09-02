@@ -583,7 +583,6 @@
                     <th class="text-center">นับใน<br>MTTR</th>
                     <th class="text-center">เก็บเข้า<br>AI</th>
                     <th class="text-center">ปุ่ม<br>"บันทึก"</th>
-                    <th class="text-center">ปุ่ม<br>"บันทึกและปิดงาน"</th>
                     <th class="text-center">สถานะ</th>
                     <th></th>
                   </tr>
@@ -599,7 +598,6 @@
                     <td class="text-center">{% if o.count_in_mttr %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
                     <td class="text-center">{% if o.include_in_ai %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
                     <td class="text-center">{% if o.allow_save %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
-                    <td class="text-center">{% if o.allow_save_and_close %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
                     <td class="text-center">
                       <form method="post" action="/options/ticket-result/{{ o.id }}/toggle" class="d-inline">
                         <button class="btn btn-sm {{ 'btn-success' if o.enabled else 'btn-secondary' }}"
@@ -669,11 +667,6 @@
                      id="trnSave" checked>
               <label class="form-check-label" for="trnSave">เปิดใช้งานปุ่ม "บันทึก"</label>
             </div>
-            <div class="form-check mb-2">
-              <input class="form-check-input" type="checkbox" name="allow_save_and_close" value="1"
-                     id="trnClose" checked>
-              <label class="form-check-label" for="trnClose">เปิดใช้งานปุ่ม "บันทึกและปิดงาน"</label>
-            </div>
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
@@ -722,11 +715,6 @@
               <input class="form-check-input" type="checkbox" name="allow_save" value="1"
                      id="toeSave-{{ o.id }}" {% if o.allow_save %}checked{% endif %}>
               <label class="form-check-label" for="toeSave-{{ o.id }}">เปิดใช้งานปุ่ม "บันทึก"</label>
-            </div>
-            <div class="form-check mb-2">
-              <input class="form-check-input" type="checkbox" name="allow_save_and_close" value="1"
-                     id="toeClose-{{ o.id }}" {% if o.allow_save_and_close %}checked{% endif %}>
-              <label class="form-check-label" for="toeClose-{{ o.id }}">เปิดใช้งานปุ่ม "บันทึกและปิดงาน"</label>
             </div>
           </div>
           <div class="modal-footer">

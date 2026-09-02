@@ -174,8 +174,7 @@
                 {% for o in ticket_result_options %}
                 <option value="{{ o.value }}" {% if ticket.result==o.value %}selected{% endif %}
                         data-requires-rc="{{ '1' if o.requires_root_cause else '0' }}"
-                        data-allow-save="{{ '1' if o.allow_save else '0' }}"
-                        data-allow-close="{{ '1' if o.allow_save_and_close else '0' }}">
+                        data-allow-save="{{ '1' if o.allow_save else '0' }}">
                   {{ o.name }}
                 </option>
                 {% endfor %}
@@ -241,7 +240,6 @@
           var paField = document.getElementById('preventiveActionField');
           var actionInput = document.getElementById('resolveActionInput');
           var btnSave = document.getElementById('btnSaveOnly');
-          var btnClose = document.getElementById('btnSaveAndClose');
 
           function selectedOption() {
             return sel.options[sel.selectedIndex] || null;
@@ -251,8 +249,9 @@
           }
           function updateButtons() {
             var opt = selectedOption();
+            // "บันทึกและปิดงาน" is always enabled -- every option must support
+            // closing (see CLAUDE.md); only "บันทึก" is admin-configurable.
             btnSave.disabled = attrIsFalse(opt, 'data-allow-save');
-            btnClose.disabled = attrIsFalse(opt, 'data-allow-close');
           }
           function updateRequired() {
             var opt = selectedOption();
@@ -265,7 +264,7 @@
             paField.required = needed;
           }
           sel.addEventListener('change', function () { updateButtons(); updateRequired(); });
-          [btnSave, btnClose].forEach(function (btn) {
+          document.querySelectorAll('#resolveForm [data-action-value]').forEach(function (btn) {
             btn.addEventListener('click', function () {
               actionInput.value = btn.dataset.actionValue;
               updateRequired();

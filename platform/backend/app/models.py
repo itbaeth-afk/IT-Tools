@@ -160,7 +160,6 @@ class TicketResultOption(Base):
     count_in_mttr = Column(Boolean, default=True, nullable=False)
     include_in_ai = Column(Boolean, default=True, nullable=False)
     allow_save = Column(Boolean, default=True, nullable=False)
-    allow_save_and_close = Column(Boolean, default=True, nullable=False)
     is_system = Column(Boolean, default=False, nullable=False)
     enabled = Column(Boolean, default=True, nullable=False)
     sort_order = Column(Integer, default=0, nullable=False)

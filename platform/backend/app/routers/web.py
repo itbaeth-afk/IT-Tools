@@ -2702,9 +2702,10 @@ def ticket_resolve(
     ).first()
     if not option:
         return flash(f"/tickets/{ticket_id}", "กรุณาเลือกผลการแก้ไข", "danger")
-    if is_closing and not option.allow_save_and_close:
-        return flash(f"/tickets/{ticket_id}",
-                     f"ตัวเลือก '{option.name}' ไม่รองรับปุ่มบันทึกและปิดงาน", "danger")
+    # "บันทึกและปิดงาน" is always available for every option -- unlike
+    # "บันทึก", closing must never be something a particular option can be
+    # configured to block, or a ticket could get stuck with no way to
+    # close it at all. Only "บันทึก" stays admin-configurable per option.
     if not is_closing and not option.allow_save:
         return flash(f"/tickets/{ticket_id}",
                      f"ตัวเลือก '{option.name}' ไม่รองรับปุ่มบันทึก", "danger")
@@ -5838,16 +5839,18 @@ def options_av_delete(aid: int, db: Session = Depends(get_db)):
 # historical tickets that already reference it. The 3 built-in rows
 # (`is_system`) additionally can't be disabled at all (see the toggle route)
 # since hiding "เสร็จสิ้น ปิดงาน" would leave no way to normally close a ticket.
+# "บันทึกและปิดงาน" itself is NOT configurable per option (explicit reversal,
+# 2026-09-02) -- every option must always support closing, or a ticket could
+# end up with no way to close it at all; only "บันทึก" stays admin-configurable.
 def _ticket_result_option_flags(
     requires_root_cause: str, count_in_mttr: str, include_in_ai: str,
-    allow_save: str, allow_save_and_close: str,
+    allow_save: str,
 ) -> dict:
     return {
         "requires_root_cause": bool(requires_root_cause),
         "count_in_mttr": bool(count_in_mttr),
         "include_in_ai": bool(include_in_ai),
         "allow_save": bool(allow_save),
-        "allow_save_and_close": bool(allow_save_and_close),
     }
 
 
@@ -5859,7 +5862,6 @@ def options_ticket_result_new(
     count_in_mttr: str = Form(default=""),
     include_in_ai: str = Form(default=""),
     allow_save: str = Form(default=""),
-    allow_save_and_close: str = Form(default=""),
 ):
     n = name.strip()
     if not n:
@@ -5869,11 +5871,7 @@ def options_ticket_result_new(
         return _settings_error(request, db, "options", open_modal="ticketResultNewModal",
                                errors={"name": f"มี '{n}' อยู่แล้ว"}, values={"name": name})
     flags = _ticket_result_option_flags(
-        requires_root_cause, count_in_mttr, include_in_ai, allow_save, allow_save_and_close)
-    if not flags["allow_save"] and not flags["allow_save_and_close"]:
-        return _settings_error(request, db, "options", open_modal="ticketResultNewModal",
-                               errors={"name": "ต้องเปิดใช้งานอย่างน้อยหนึ่งปุ่ม (บันทึก หรือ บันทึกและปิดงาน)"},
-                               values={"name": name})
+        requires_root_cause, count_in_mttr, include_in_ai, allow_save)
     # A fresh, short, guaranteed-unique slug -- not derived from the Thai
     # name (no transliteration needed) since nothing outside this table
     # ever needs to read this value back out as human-readable text.
@@ -5892,7 +5890,6 @@ def options_ticket_result_edit(
     count_in_mttr: str = Form(default=""),
     include_in_ai: str = Form(default=""),
     allow_save: str = Form(default=""),
-    allow_save_and_close: str = Form(default=""),
 ):
     opt = db.get(TicketResultOption, oid)
     if not opt:
@@ -5907,11 +5904,7 @@ def options_ticket_result_edit(
         return _settings_error(request, db, "options", open_modal=f"ticketResultEditModal-{oid}",
                                errors={"name": f"มี '{new_name}' อยู่แล้ว"}, values={"name": name})
     flags = _ticket_result_option_flags(
-        requires_root_cause, count_in_mttr, include_in_ai, allow_save, allow_save_and_close)
-    if not flags["allow_save"] and not flags["allow_save_and_close"]:
-        return _settings_error(request, db, "options", open_modal=f"ticketResultEditModal-{oid}",
-                               errors={"name": "ต้องเปิดใช้งานอย่างน้อยหนึ่งปุ่ม (บันทึก หรือ บันทึกและปิดงาน)"},
-                               values={"name": name})
+        requires_root_cause, count_in_mttr, include_in_ai, allow_save)
     opt.name = new_name
     for k, v in flags.items():
         setattr(opt, k, v)

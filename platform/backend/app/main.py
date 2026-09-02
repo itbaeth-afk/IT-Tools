@@ -189,11 +189,13 @@ _DEFAULT_TOPICS = (
 # that still special-cases one of these 3 literal strings (DUPLICATE's
 # downtime=None rule, the seeding check itself) keeps working unchanged.
 # (name, value, requires_root_cause, count_in_mttr, include_in_ai,
-#  allow_save, allow_save_and_close, sort_order)
+#  allow_save, sort_order) -- "บันทึกและปิดงาน" itself is not a per-option
+# flag (see _ticket_result_option_flags()'s own comment) -- every option
+# always supports closing.
 _DEFAULT_TICKET_RESULT_OPTIONS = (
-    ("เสร็จสิ้น ปิดงาน", TicketResult.DONE, True, True, True, True, True, 0),
-    ("งานซ้ำ", TicketResult.DUPLICATE, False, False, False, False, True, 1),
-    ("รออะไหล่", TicketResult.WAITING_PARTS, False, True, True, True, True, 2),
+    ("เสร็จสิ้น ปิดงาน", TicketResult.DONE, True, True, True, True, 0),
+    ("งานซ้ำ", TicketResult.DUPLICATE, False, False, False, False, 1),
+    ("รออะไหล่", TicketResult.WAITING_PARTS, False, True, True, True, 2),
 )
 
 settings = get_settings()
@@ -232,12 +234,12 @@ def _create_schema_and_seed() -> None:
             db.add(Setting(key="topics_seeded", value="1"))
         if not db.get(Setting, "ticket_result_options_seeded"):
             existing = {o.value for o in db.query(TicketResultOption).all()}
-            for name, value, req_rc, mttr, ai, save, close, order in _DEFAULT_TICKET_RESULT_OPTIONS:
+            for name, value, req_rc, mttr, ai, save, order in _DEFAULT_TICKET_RESULT_OPTIONS:
                 if value not in existing:
                     db.add(TicketResultOption(
                         name=name, value=value, requires_root_cause=req_rc,
                         count_in_mttr=mttr, include_in_ai=ai, allow_save=save,
-                        allow_save_and_close=close, is_system=True, sort_order=order,
+                        is_system=True, sort_order=order,
                     ))
             db.add(Setting(key="ticket_result_options_seeded", value="1"))
         # Bootstrap the first admin so a fresh database has someone to log in

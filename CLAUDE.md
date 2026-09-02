@@ -2453,11 +2453,14 @@ class TicketResultOption(Base):
     count_in_mttr: bool            # counted in dashboard/report MTTR + downtime aggregates?
     include_in_ai: bool            # indexed into the AI Mode similar-case knowledge base?
     allow_save: bool               # can this option be used with the "บันทึก" (non-closing) button?
-    allow_save_and_close: bool     # can it be used with "บันทึกและปิดงาน" (closing) button?
     is_system: bool                # one of the 3 built-ins — can't be disabled (see below)
     enabled: bool
     sort_order: int
 ```
+
+**There is deliberately no `allow_save_and_close` flag** — see "Real
+production bug (2026-09-02): 'บันทึกและปิดงาน' checkbox reversal never
+landed" further below for why one existed briefly and was removed.
 
 Every flag is **independently admin-configurable, not derived from
 another** — deliberate, explicit user decision, since a custom option
@@ -2483,11 +2486,11 @@ no manual migration needed, `Base.metadata.create_all()` creates the
 table and the seeding step inserts the rows on first boot after
 upgrading):
 
-| name | value | requires_root_cause | count_in_mttr | include_in_ai | allow_save | allow_save_and_close |
-|---|---|:---:|:---:|:---:|:---:|:---:|
-| เสร็จสิ้น ปิดงาน | `done` | ✅ | ✅ | ✅ | ✅ | ✅ |
-| งานซ้ำ | `duplicate` | ❌ | ❌ | ❌ | ❌ | ✅ |
-| รออะไหล่ | `waiting_parts` | ❌ | ✅ | ✅ | ✅ | ✅ |
+| name | value | requires_root_cause | count_in_mttr | include_in_ai | allow_save |
+|---|---|:---:|:---:|:---:|:---:|
+| เสร็จสิ้น ปิดงาน | `done` | ✅ | ✅ | ✅ | ✅ |
+| งานซ้ำ | `duplicate` | ❌ | ❌ | ❌ | ❌ |
+| รออะไหล่ | `waiting_parts` | ❌ | ✅ | ✅ | ✅ |
 
 All 3 are `is_system=True` — **the toggle route
 (`/options/ticket-result/{id}/toggle`) refuses to disable a system row**
@@ -2522,19 +2525,20 @@ silently dropped by the double-submit guard). Buttons sit on one row,
   .DONE`, computes `downtime_minutes` (same "always real elapsed time
   from creation, never the due_date" rule as before), and runs AI Mode
   indexing if `include_in_ai` is true.
-- **Both actions are further gated by the selected option's
-  `allow_save`/`allow_save_and_close` flags** — `ticket_resolve()`
-  rejects the request server-side if the chosen option doesn't permit the
-  requested action (never trust the client-side disabled button alone,
-  same principle as every other client/server dual-gated action in this
-  app). The client-side mirror lives in `ticket_detail.html`'s inline
-  script: `#resultSelect`'s `<option>`s carry `data-requires-rc`/
-  `data-allow-save`/`data-allow-close` attributes (populated from
-  `ticket_result_options`, the enabled-only list passed into this route's
-  context), and a `change`/`click` handler disables whichever button the
-  selected option doesn't allow and toggles `#rootCauseField`/
-  `#preventiveActionField`'s `required` attribute based on both the
-  selected option's flag *and* which button was actually clicked.
+- **Only "บันทึก" is gated by a per-option flag (`allow_save`) — "บันทึกและ
+  ปิดงาน" is always allowed for every option**, reversed 2026-09-02 (see
+  the real-bug write-up below). `ticket_resolve()` rejects the request
+  server-side if the chosen option doesn't permit "บันทึก" (never trust
+  the client-side disabled button alone, same principle as every other
+  client/server dual-gated action in this app). The client-side mirror
+  lives in `ticket_detail.html`'s inline script: `#resultSelect`'s
+  `<option>`s carry `data-requires-rc`/`data-allow-save` attributes
+  (populated from `ticket_result_options`, the enabled-only list passed
+  into this route's context), and a `change`/`click` handler disables
+  "บันทึก" whenever the selected option doesn't allow it, and toggles
+  `#rootCauseField`/`#preventiveActionField`'s `required` attribute based
+  on both the selected option's flag *and* which button was actually
+  clicked.
 - **Whoever submits either action becomes the ticket's assignee if
   nobody is yet** (`ticket_resolve()` calls `assignment.claim_ticket()`
   when `ticket.assigned_user_id` is `None`, before the status
@@ -2542,6 +2546,75 @@ silently dropped by the double-submit guard). Buttons sit on one row,
   detail page and resolved without ever pressing "รับงาน" first would
   stay showing as unclaimed in the pool despite someone clearly, actively
   working it. Confirmed with the user explicitly for this exact scenario.
+
+### Real production bug (2026-09-02): "บันทึกและปิดงาน" checkbox reversal never landed
+
+The original 2026-09-01 build gave every `TicketResultOption` an
+`allow_save_and_close` checkbox alongside `allow_save`, so an admin could
+in principle disable *either* button per option. The very next session,
+the user reviewed the live Settings page and explicitly reversed this:
+"ปุ่ม 'บันทึกและปิดงาน' มันจำเป็นต้องมีทุกตัวเลือก ผลการดำเนินการ เพราะฉะนั้น
+เอาออกจากตัวเลือกไปก็ได้" — every option must always be closable, full
+stop, so the checkbox should come out entirely rather than stay as a
+footgun an admin could misconfigure. **That confirmed decision was
+written into a later chat message but never made it into this file's
+"not yet built" checkpoint** (a separate 6-item batch was in flight at
+the time) — so when a fresh session picked up that checkpoint, it had no
+record of the reversal and shipped the other 6 items without it. The
+user then reported, correctly, that the Settings UI still showed the
+"เปิดใช้งานปุ่ม 'บันทึกและปิดงาน'" checkbox and unchecking it did nothing
+useful. **Lesson**: a decision confirmed in conversation is not durable
+until it is actually written into this file — don't let a decision
+"count as recorded" just because the user said it out loud earlier in
+the same thread.
+
+**Fixed**: `allow_save_and_close` removed entirely — the column
+(`models.py`), both settings routes' form params (`options_ticket_result
+_new`/`_edit`), the seeding tuple (`main.py`), the Settings table column
++ both Add/Edit modal checkboxes (`settings.html`), and the
+`data-allow-close` attribute + the `btnClose.disabled` gating in
+`ticket_detail.html`'s inline script. `ticket_resolve()` no longer checks
+anything before allowing `action=save_and_close` — only `allow_save`
+still gates `action=save`. Existing deployments keep the now-unused
+`allow_save_and_close` column in the DB (SQLAlchemy simply ignores a
+column not declared on the model) — no `DROP COLUMN` migration needed,
+though `ALTER TABLE ticket_result_options DROP COLUMN allow_save_and_close;`
+is safe to run if you want it gone.
+
+**Also fixed while tracing this**: removing the `btnClose` variable in
+`ticket_detail.html`'s JS left a stale reference
+(`[btnSave, btnClose].forEach(...)`) that would have thrown
+`ReferenceError: btnClose is not defined` the instant the script ran,
+breaking the *entire* resolve-form script block (including the
+root-cause-required toggling) — caught before it shipped by re-running
+the same jsdom check below, not by the user. Fixed by attaching the
+click handler via `document.querySelectorAll('#resolveForm
+[data-action-value]')` instead of naming each button — this also means
+any future third button added to this form needs no JS change to get
+the same `action`-setting behavior.
+
+**Verified for real, not just read** — a real jsdom `runScripts:
+'dangerously'` execution of the actual rendered `ticket_detail.html` (via
+`node_modules/jsdom`, not a mock) confirmed: no JS errors on load,
+selecting "รออะไหล่" leaves both buttons enabled and `rootCauseField
+.required === false` after clicking either button (matching its seeded
+`requires_root_cause = False`), and clicking either button correctly sets
+the hidden `#resolveActionInput`'s value. A parallel jsdom run of the
+real rendered Settings "ผลการดำเนินการ" search box also confirmed the
+existing `data-list-filter` JS (added in the same earlier session) does
+correctly hide/show `<tr>` rows on typing — that specific search box was
+never actually broken. `TestClient` end-to-end tests also confirmed:
+Settings no longer renders any `allow_save_and_close` string anywhere;
+closing a ticket succeeds regardless of `allow_save`; "บันทึก" is still
+correctly rejected when `allow_save=False`; editing an option without
+sending the removed field still works. Endpoint Control's `q=`/
+`department=` filters were independently re-verified via `TestClient`
+too (device-code search, employee-name search, department filter each
+correctly narrow the result set) — if search still doesn't work for the
+user in their real browser after this, the next thing to check is
+whether the production container has actually been rebuilt
+(`docker compose up -d --build app`) since the commit that added it,
+since code-level testing found no bug in either search feature.
 
 ### "เปลี่ยนสถานะ" no longer reaches DONE
 
@@ -6747,8 +6820,9 @@ installer, just repointed at `{app}\Dashboard\...`).
 - Don't hardcode a check against `TicketResult.DUPLICATE` (or any other
   literal result string) anywhere new — see "Ticket result options
   (`TicketResultOption`)". Query the option's flags instead
-  (`requires_root_cause`/`count_in_mttr`/`include_in_ai`/`allow_save`/
-  `allow_save_and_close`), using `_mttr_excluded_result_values()`/
+  (`requires_root_cause`/`count_in_mttr`/`include_in_ai`/`allow_save` —
+  there is no `allow_save_and_close`, closing is always allowed), using
+  `_mttr_excluded_result_values()`/
   `_root_cause_excluded_result_values()` (NOT-IN, not IN, so a legacy
   pre-table `Ticket.result` value still counts/requires by default) as
   the pattern for any new report/aggregate. This whole redesign exists so
@@ -6759,6 +6833,20 @@ installer, just repointed at `{app}\Dashboard\...`).
   "Two actions on one resolve form". That flag only gates the closing
   action; "บันทึก" exists specifically for recording progress before the
   real cause is known yet.
+- Don't reintroduce an `allow_save_and_close` flag on `TicketResultOption`
+  — see "Real production bug (2026-09-02): 'บันทึกและปิดงาน' checkbox
+  reversal never landed". Explicit, confirmed user decision: every option
+  must always support closing, no exceptions, or a ticket could end up
+  with no way to close it at all. Only `allow_save` is admin-configurable.
+- Don't build a completion callback / continuation scriptblock's array of
+  DOM-element variables (e.g. `[btnSave, btnClose].forEach(...)`) without
+  re-checking that every named variable in that array is still declared
+  after an edit — see the same real-bug write-up above. Removing one
+  variable's declaration but leaving a reference to it elsewhere throws a
+  `ReferenceError` that silently breaks the *entire* enclosing `<script>`
+  block, including code before the error in a different function that
+  hasn't run yet. Prefer `document.querySelectorAll('[data-foo]')` over a
+  named-variable array when the set of matching elements can change.
 - Don't let `/tickets/{id}/status` (the manual "เปลี่ยนสถานะ" dropdown)
   accept `TicketStatus.DONE` again — see "'เปลี่ยนสถานะ' no longer
   reaches DONE". That was a real bypass: an admin could close a ticket
