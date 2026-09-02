@@ -6306,12 +6306,46 @@ a real ticket-sourced match; the staff table shows both new columns;
 `/endpoint-control`'s `q`/`department` filters and empty-result state
 work; the Department/Branch/Antivirus/ผลการดำเนินการ lists render their
 search inputs and `list-wrap scrollable`/`table-wrap scrollable`
-wrappers. **Since verified for real** (2026-09-02, later same day, while
-tracing the "บันทึกและปิดงาน" checkbox bug below): a jsdom
-`runScripts: 'dangerously'` execution of the actual rendered Settings
-page confirmed the `data-list-filter` search input genuinely hides/shows
-`<tr>`/`<li>` rows on typing — this specific search box was never
-actually broken.
+wrappers.
+
+**Correction (2026-09-02, later same day) — the search input WAS
+actually broken, a real jsdom-vs-real-browser gap.** A jsdom
+`runScripts: 'dangerously'` execution of the rendered Settings page (see
+the paragraph this replaces, from an earlier pass) reported the
+`data-list-filter` search working — this was a false positive. A real
+user reported "พิมพ์ในช่องค้นหาแล้วไม่มีอะไรเกิดขึ้น" (typed in the search
+box, nothing happened) with a screenshot showing the department list
+still fully unfiltered after typing "QMS". Re-verified with a real
+Chromium instance (Playwright) instead of jsdom, against the actual
+running app (not a static HTML snapshot): **the filter's JS ran
+correctly and did set the matched-out rows' `style.display = 'none'`
+—  but the rows never visually hid**, reproducible 5/5 times.
+
+Root cause: every row in these lists is a
+`<li class="list-group-item d-flex justify-content-between align-items-center">`
+— **Bootstrap's `.d-flex` utility class compiles to `display: flex !important`**,
+and a stylesheet `!important` declaration overrides a *non-important*
+inline style regardless of the inline style's normally-higher
+specificity. `row.style.display = 'none'` is non-important, so `.d-flex`
+silently won every time — the JS wasn't broken, the *effect* of the JS
+was invisible. jsdom's CSS engine doesn't enforce this `!important`
+cascade rule the same way a real browser does, which is exactly why
+jsdom reported success while every real browser failed — **jsdom
+`getComputedStyle()` is not a reliable proxy for what a real browser
+renders when `!important` utility classes are anywhere in play; a
+finding that matters visually needs a real-browser check (Playwright/
+Chromium), not just jsdom.**
+
+Fixed in `settings.html`'s shared `data-list-filter` script: instead of
+`row.style.display = 'none' | ''`, hide via
+`row.style.setProperty('display', 'none', 'important')` (an inline
+`!important` *does* beat a class-selector `!important`, since inline
+retains its specificity edge within the important tier too) and restore
+via `row.style.removeProperty('display')` (falls back to whatever the
+row's own classes would render, `.d-flex` included, instead of guessing
+a value). Re-verified with the same real-Chromium harness: department/
+Antivirus/ผลการดำเนินการ all filter correctly and correctly restore every
+row when the search box is cleared, 3/3 runs each, no console errors.
 
 **UI copy audit (2026-09-02, same day, follow-up)**: the user flagged the
 supervisor-row tooltip above ("หัวหน้ามีสิทธิ์นี้เสมอ ปิดไม่ได้") as
@@ -7318,6 +7352,24 @@ installer, just repointed at `{app}\Dashboard\...`).
   path, which has no `current_password` field at all. Compare against
   `user.password_hash` via `verify_password()` instead, which works on
   both paths.
+- Don't toggle a row's visibility with a plain `row.style.display = 'none'`
+  if that row (or any ancestor) carries a Bootstrap `.d-flex`/`.d-block`/
+  `.d-none`/etc. utility class — see "Settings option lists" search-input
+  fix under the ticket UX/permission checkpoint. Those utilities compile to
+  `!important`, which silently beats a *non-important* inline style
+  regardless of the inline style's normal specificity edge — the JS runs
+  fine, `el.style.display` reports the value you set, but the row never
+  actually visually hides. Use `row.style.setProperty('display', 'none',
+  'important')` to hide and `row.style.removeProperty('display')` to
+  restore (falls back to whatever the row's own classes render, instead of
+  guessing a value).
+- Don't trust jsdom's `getComputedStyle()` to prove a visibility/CSS-toggle
+  fix works — see the same fix. jsdom's CSS engine doesn't enforce the
+  `!important`-cascade rule above the way a real browser does, so it
+  reported this exact bug as "working" when every real browser (confirmed
+  via a real user report + a Playwright/Chromium re-test) did not. Any
+  finding that depends on what's actually rendered/visible needs a
+  real-browser check, not a jsdom one.
 - Don't switch login lockout from per-account to per-IP/per-machine — see
   "Login lockout: per-account, not per-IP/per-machine". This was
   explicitly evaluated and rejected: an attacker with more than one

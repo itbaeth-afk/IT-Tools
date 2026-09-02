@@ -815,7 +815,21 @@
       var q = input.value.trim().toLowerCase();
       target.querySelectorAll(rowSelector).forEach(function (row) {
         var text = row.textContent.toLowerCase();
-        row.style.display = (!q || text.indexOf(q) !== -1) ? '' : 'none';
+        var hide = !(!q || text.indexOf(q) !== -1);
+        // Plain `row.style.display = 'none'` silently does nothing on these
+        // rows -- each <li class="list-group-item d-flex ..."> already
+        // carries Bootstrap's `.d-flex` utility class, which is
+        // `display: flex !important`, and a stylesheet !important rule
+        // beats a *non-important* inline style regardless of specificity.
+        // An inline !important (via setProperty's 3rd arg) does still win,
+        // since inline !important out-specificities a class-selector
+        // !important. removeProperty() restores the .d-flex value exactly
+        // as before when un-hiding, rather than guessing what it should be.
+        if (hide) {
+          row.style.setProperty('display', 'none', 'important');
+        } else {
+          row.style.removeProperty('display');
+        }
       });
     });
   });
