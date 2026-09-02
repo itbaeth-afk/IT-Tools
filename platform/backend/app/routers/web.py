@@ -3619,10 +3619,11 @@ def _format_knowledge_case_date(value) -> str | None:
 
 @router.get("/api/ai/similar-tickets")
 def api_ai_similar_tickets(q: str = "", db: Session = Depends(get_db)):
-    """Backs ticket_new.html's "แผงเคสที่คล้ายกัน" panel. Always returns an
-    empty list (never an error status) when AI Mode is off/unconfigured or
-    the query is too short — the panel treats an empty list as "nothing to
-    show", not a failure."""
+    """Backs ticket_detail.html's "แผงเคสที่คล้ายกัน" panel (moved here from
+    ticket_new.html 2026-09-02). Always returns an empty list (never an
+    error status) when AI Mode is off/unconfigured or the query is too
+    short — the panel treats an empty list as "nothing to show", not a
+    failure."""
     if not runtime_config.ai_config(db)["enabled"] or len((q or "").strip()) < 15:
         return {"results": []}
     matches = knowledge.search_similar(db, q, limit=5)

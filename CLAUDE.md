@@ -6306,10 +6306,12 @@ a real ticket-sourced match; the staff table shows both new columns;
 `/endpoint-control`'s `q`/`department` filters and empty-result state
 work; the Department/Branch/Antivirus/ผลการดำเนินการ lists render their
 search inputs and `list-wrap scrollable`/`table-wrap scrollable`
-wrappers. **Not tested**: a real browser click-through of the new
-search-as-you-type inputs (client-side JS, not exercised by
-`TestClient`) — the wiring is the same generic, already-proven pattern
-used elsewhere in this app, but confirm visually before relying on it.
+wrappers. **Since verified for real** (2026-09-02, later same day, while
+tracing the "บันทึกและปิดงาน" checkbox bug below): a jsdom
+`runScripts: 'dangerously'` execution of the actual rendered Settings
+page confirmed the `data-list-filter` search input genuinely hides/shows
+`<tr>`/`<li>` rows on typing — this specific search box was never
+actually broken.
 
 **UI copy audit (2026-09-02, same day, follow-up)**: the user flagged the
 supervisor-row tooltip above ("หัวหน้ามีสิทธิ์นี้เสมอ ปิดไม่ได้") as
