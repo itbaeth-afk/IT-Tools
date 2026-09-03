@@ -204,13 +204,14 @@ def guess_column_mapping(
 ) -> dict[str, int | None]:
     """Asks the active provider to guess which column index is the
     "problem" description and which is the "solution" — plus optional
-    category/department columns. Returns a dict of
+    category/department/asset-type columns. Returns a dict of
     {"problem": idx|None, "solution": idx|None, "category": idx|None,
-    "department": idx|None} — any field the model isn't confident about
-    is left None so the confirm-step dropdown starts unselected rather
-    than silently guessing wrong. This guess is only ever a starting
-    point: the admin's dropdown choice on the confirm page is the actual
-    source of truth, never this function's return value directly."""
+    "department": idx|None, "asset_type": idx|None} — any field the model
+    isn't confident about is left None so the confirm-step dropdown starts
+    unselected rather than silently guessing wrong. This guess is only
+    ever a starting point: the admin's dropdown choice on the confirm
+    page is the actual source of truth, never this function's return
+    value directly."""
     numbered_headers = "\n".join(f"{i}: {h}" for i, h in enumerate(headers))
     sample_block = "\n".join(
         " | ".join(str(c) if c is not None else "" for c in row)
@@ -218,30 +219,36 @@ def guess_column_mapping(
     )
     prompt = (
         "คุณกำลังช่วยวิเคราะห์ไฟล์ Excel ที่มีประวัติการซ่อม/แก้ปัญหาไอที "
-        "เพื่อหาว่าคอลัมน์ไหนคือ 'อาการ/ปัญหาที่พบ' และคอลัมน์ไหนคือ 'วิธีที่แก้ไข'\n\n"
+        "เพื่อหาว่าคอลัมน์ไหนคือ 'อาการ/ปัญหาที่พบ' และคอลัมน์ไหนคือ 'วิธีที่แก้ไข' "
+        "และถ้ามีคอลัมน์ระบุ 'ประเภทอุปกรณ์' (เช่น Printer, Notebook, PC, Monitor) ด้วย\n\n"
         f"หัวคอลัมน์ (index: ชื่อ):\n{numbered_headers}\n\n"
         f"ตัวอย่างข้อมูล:\n{sample_block}\n\n"
         "ตอบเป็น JSON เท่านั้น รูปแบบ: "
         '{"problem": <index หรือ null>, "solution": <index หรือ null>, '
-        '"category": <index หรือ null>, "department": <index หรือ null>}\n'
+        '"category": <index หรือ null>, "department": <index หรือ null>, '
+        '"asset_type": <index หรือ null>}\n'
         "ใส่ null ถ้าไม่มั่นใจ ห้ามเดามั่วเด็ดขาด ห้ามใส่คำอธิบายอื่นนอกจาก JSON"
     )
     raw = chat_complete(provider, api_key, model_id, prompt, timeout=20.0)
     return _parse_mapping_json(raw, len(headers))
 
 
+_MAPPING_FIELDS = ("problem", "solution", "category", "department", "asset_type")
+
+
 def _parse_mapping_json(raw: str, n_headers: int) -> dict[str, int | None]:
+    empty = {f: None for f in _MAPPING_FIELDS}
     text = raw.strip()
     text = re.sub(r"^```(json)?|```$", "", text.strip(), flags=re.MULTILINE).strip()
     match = re.search(r"\{.*\}", text, flags=re.DOTALL)
     if not match:
-        return {"problem": None, "solution": None, "category": None, "department": None}
+        return empty
     try:
         parsed = json.loads(match.group(0))
     except json.JSONDecodeError:
-        return {"problem": None, "solution": None, "category": None, "department": None}
+        return empty
     result: dict[str, int | None] = {}
-    for field in ("problem", "solution", "category", "department"):
+    for field in _MAPPING_FIELDS:
         idx = parsed.get(field)
         result[field] = idx if isinstance(idx, int) and 0 <= idx < n_headers else None
     return result

@@ -64,7 +64,21 @@
             <span class="spinner-border spinner-border-sm"></span>
           </span>
         </div>
+        <div class="input-group input-group-sm mb-2">
+          <input type="text" class="form-control" id="similar-manual-input"
+                 placeholder="ไม่ตรง? ลองพิมพ์ค้นหาเคสอื่นด้วยคำของคุณเอง...">
+          <button class="btn btn-outline-primary" type="button" id="similar-manual-btn">ค้นหา</button>
+          <button class="btn btn-outline-secondary d-none" type="button" id="similar-manual-clear"
+                  title="กลับไปดูเคสที่แนะนำอัตโนมัติ">
+            <i class="bi bi-x-lg"></i>
+          </button>
+        </div>
+        <div class="small text-danger mb-2 d-none" id="similar-manual-hint">กรุณาพิมพ์อย่างน้อย 15 ตัวอักษร</div>
+        <div class="small text-muted mb-2 d-none" id="similar-tier-note"></div>
         <div class="list-group" id="similar-cases-list"></div>
+        <button type="button" class="btn btn-sm btn-outline-secondary mt-2 d-none" id="similar-load-more">
+          ดูเพิ่มเติม
+        </button>
       </div>
     </div>
     {% endif %}
@@ -390,69 +404,111 @@
 {% if ai_mode_available %}
 <script>
 (function () {
-  const box     = document.getElementById('similar-cases-box');
-  const list    = document.getElementById('similar-cases-list');
-  const spinner = document.getElementById('similar-spinner');
+  const box            = document.getElementById('similar-cases-box');
+  const list           = document.getElementById('similar-cases-list');
+  const spinner        = document.getElementById('similar-spinner');
+  const tierNote       = document.getElementById('similar-tier-note');
+  const loadMoreBtn    = document.getElementById('similar-load-more');
+  const manualInput    = document.getElementById('similar-manual-input');
+  const manualBtn      = document.getElementById('similar-manual-btn');
+  const manualClearBtn = document.getElementById('similar-manual-clear');
+  const manualHint     = document.getElementById('similar-manual-hint');
+  const ticketId       = {{ ticket.id }};
   // Fixed the moment the ticket exists -- unlike ticket_new.html's version,
   // there's no still-being-typed field to debounce against, so this fetches
   // once on load instead of on `input`.
-  const q = {{ (ticket.description or '') | tojson }};
+  const autoQuery = {{ (ticket.description or '') | tojson }};
+
+  const PAGE_SIZE = 10;
+  let currentResults = [];
+  let visibleCount = 0;
 
   function esc(s) {
     return String(s || '').replace(/[&<>"]/g,
       c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   }
 
-  async function runSearch() {
+  function tierMessage(tier) {
+    // "device" is the tightest/default tier -- no extra note needed, the
+    // admin doesn't need to be told the normal case worked normally.
+    if (tier === 'category') return 'ไม่พบเคสประเภทอุปกรณ์เดียวกันมากพอ — ขยายผลไปทั้งหมวดหมู่เดียวกันแทน';
+    if (tier === 'all') return 'ไม่พบเคสในหมวดหมู่เดียวกันมากพอ — ขยายผลไปทั้งฐานข้อมูล';
+    return '';
+  }
+
+  function renderList() {
+    const shown = currentResults.slice(0, visibleCount);
+    list.innerHTML = shown.map((m, i) => `
+      <div class="list-group-item" data-case-item>
+        <div class="d-flex justify-content-between align-items-start gap-2">
+          <div class="flex-grow-1" style="cursor:pointer;" data-case-toggle="${i}">
+            <div class="small text-muted mb-1">
+              ใกล้เคียง ${m.similarity}%
+              ${m.source === 'ticket' && m.ticket_code ? ` · จากใบงาน #${esc(m.ticket_code)}` : ' · จากข้อมูลนำเข้า'}
+              ${m.case_date ? ` · แก้ไขเมื่อ ${esc(m.case_date)}` : ''}
+            </div>
+            <div class="fw-semibold small">${esc(m.problem).slice(0, 120)}${m.problem.length > 120 ? '…' : ''}</div>
+            <div class="small text-muted d-none" id="case-detail-${i}" style="white-space:pre-wrap;">
+              <div class="mt-1"><strong>ปัญหา:</strong> ${esc(m.problem)}</div>
+              <div class="mt-1"><strong>วิธีแก้:</strong> ${esc(m.solution)}</div>
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline-secondary flex-shrink-0"
+                  data-copy-solution="${i}" title="คัดลอกวิธีแก้">
+            <i class="bi bi-clipboard"></i>
+          </button>
+        </div>
+      </div>`).join('');
+    list.querySelectorAll('[data-case-toggle]').forEach(el => {
+      el.addEventListener('click', () => {
+        const detail = document.getElementById('case-detail-' + el.dataset.caseToggle);
+        if (detail) detail.classList.toggle('d-none');
+      });
+    });
+    list.querySelectorAll('[data-copy-solution]').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.copySolution);
+        const solution = currentResults[idx].solution;
+        try {
+          await navigator.clipboard.writeText(solution);
+          const icon = btn.querySelector('i');
+          icon.className = 'bi bi-clipboard-check';
+          setTimeout(() => { icon.className = 'bi bi-clipboard'; }, 1500);
+        } catch (_) { /* clipboard permission denied -- fail silently */ }
+      });
+    });
+    loadMoreBtn.classList.toggle('d-none', visibleCount >= currentResults.length);
+  }
+
+  function showResults(results, tier) {
+    currentResults = results;
+    visibleCount = Math.min(PAGE_SIZE, results.length);
+    const msg = tierMessage(tier);
+    tierNote.textContent = msg;
+    tierNote.classList.toggle('d-none', !msg);
+    if (!results.length) {
+      list.innerHTML = '<div class="list-group-item text-muted small">ไม่พบเคสที่ใกล้เคียงเพียงพอ</div>';
+      loadMoreBtn.classList.add('d-none');
+    } else {
+      renderList();
+    }
+    box.style.display = '';
+  }
+
+  // `ticketIdParam` is only ever sent for the auto search (scopes the
+  // tiered fallback to this ticket's own asset type/category) -- the
+  // manual search box omits it on purpose, see the route's own docstring.
+  async function runSearch(q, ticketIdParam) {
     if (q.trim().length < 15) return;
     spinner.classList.remove('d-none');
     try {
-      const r = await fetch('/api/ai/similar-tickets?q=' + encodeURIComponent(q));
+      let url = '/api/ai/similar-tickets?q=' + encodeURIComponent(q);
+      if (ticketIdParam) url += '&ticket_id=' + ticketIdParam;
+      const r = await fetch(url);
       if (!r.ok) return;
       const data = await r.json();
-      const results = data.results || [];
-      if (!results.length) return;
-      list.innerHTML = results.map((m, i) => `
-        <div class="list-group-item" data-case-item>
-          <div class="d-flex justify-content-between align-items-start gap-2">
-            <div class="flex-grow-1" style="cursor:pointer;" data-case-toggle="${i}">
-              <div class="small text-muted mb-1">
-                ใกล้เคียง ${m.similarity}%
-                ${m.source === 'ticket' && m.ticket_code ? ` · จากใบงาน #${esc(m.ticket_code)}` : ' · จากข้อมูลนำเข้า'}
-                ${m.case_date ? ` · แก้ไขเมื่อ ${esc(m.case_date)}` : ''}
-              </div>
-              <div class="fw-semibold small">${esc(m.problem).slice(0, 120)}${m.problem.length > 120 ? '…' : ''}</div>
-              <div class="small text-muted d-none" id="case-detail-${i}" style="white-space:pre-wrap;">
-                <div class="mt-1"><strong>ปัญหา:</strong> ${esc(m.problem)}</div>
-                <div class="mt-1"><strong>วิธีแก้:</strong> ${esc(m.solution)}</div>
-              </div>
-            </div>
-            <button type="button" class="btn btn-sm btn-outline-secondary flex-shrink-0"
-                    data-copy-solution="${i}" title="คัดลอกวิธีแก้">
-              <i class="bi bi-clipboard"></i>
-            </button>
-          </div>
-        </div>`).join('');
-      list.querySelectorAll('[data-case-toggle]').forEach(el => {
-        el.addEventListener('click', () => {
-          const detail = document.getElementById('case-detail-' + el.dataset.caseToggle);
-          if (detail) detail.classList.toggle('d-none');
-        });
-      });
-      list.querySelectorAll('[data-copy-solution]').forEach(btn => {
-        btn.addEventListener('click', async (e) => {
-          e.stopPropagation();
-          const idx = Number(btn.dataset.copySolution);
-          const solution = results[idx].solution;
-          try {
-            await navigator.clipboard.writeText(solution);
-            const icon = btn.querySelector('i');
-            icon.className = 'bi bi-clipboard-check';
-            setTimeout(() => { icon.className = 'bi bi-clipboard'; }, 1500);
-          } catch (_) { /* clipboard permission denied -- fail silently */ }
-        });
-      });
-      box.style.display = '';
+      showResults(data.results || [], data.tier || null);
     } catch (_) {
       // AI service hiccup -- fail silently, never block viewing the ticket.
     } finally {
@@ -460,7 +516,35 @@
     }
   }
 
-  runSearch();
+  loadMoreBtn.addEventListener('click', () => {
+    visibleCount = Math.min(visibleCount + PAGE_SIZE, currentResults.length);
+    renderList();
+  });
+
+  function runManualSearch() {
+    const q = manualInput.value.trim();
+    if (q.length < 15) { manualHint.classList.remove('d-none'); manualInput.focus(); return; }
+    manualHint.classList.add('d-none');
+    manualClearBtn.classList.remove('d-none');
+    runSearch(q, null);
+  }
+  manualBtn.addEventListener('click', runManualSearch);
+  manualInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); runManualSearch(); }
+  });
+  // Hide the hint as soon as it no longer applies, instead of leaving it
+  // sitting there once the admin has already fixed the input.
+  manualInput.addEventListener('input', () => {
+    if (manualInput.value.trim().length >= 15) manualHint.classList.add('d-none');
+  });
+  manualClearBtn.addEventListener('click', () => {
+    manualInput.value = '';
+    manualHint.classList.add('d-none');
+    manualClearBtn.classList.add('d-none');
+    runSearch(autoQuery, ticketId);
+  });
+
+  runSearch(autoQuery, ticketId);
 })();
 </script>
 {% endif %}

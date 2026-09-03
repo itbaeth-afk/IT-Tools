@@ -3569,7 +3569,8 @@ async def settings_ai_import_upload(request: Request, db: Session = Depends(get_
     except ai_providers.AiProviderError:
         # AI couldn't guess -- confirm page just starts with every dropdown
         # unselected instead of failing the whole upload.
-        mapping_guess = {"problem": None, "solution": None, "category": None, "department": None}
+        mapping_guess = {"problem": None, "solution": None, "category": None,
+                          "department": None, "asset_type": None}
 
     return templates.TemplateResponse(
         "settings_ai_import_preview.html",
@@ -3594,6 +3595,7 @@ def settings_ai_import_confirm(
     solution_col: str = Form(""),
     category_col: str = Form(""),
     department_col: str = Form(""),
+    asset_type_col: str = Form(""),
 ):
     me = require_supervisor(request, db)
     try:
@@ -3607,6 +3609,7 @@ def settings_ai_import_confirm(
     mapping = {
         "problem": _idx(problem_col), "solution": _idx(solution_col),
         "category": _idx(category_col), "department": _idx(department_col),
+        "asset_type": _idx(asset_type_col),
     }
     try:
         result = knowledge.commit_import(db, filename, me.username, mapping, rows)
@@ -3635,16 +3638,31 @@ def _format_knowledge_case_date(value) -> str | None:
 
 
 @router.get("/api/ai/similar-tickets")
-def api_ai_similar_tickets(q: str = "", db: Session = Depends(get_db)):
+def api_ai_similar_tickets(q: str = "", ticket_id: int | None = None, db: Session = Depends(get_db)):
     """Backs ticket_detail.html's "แผงเคสที่คล้ายกัน" panel (moved here from
     ticket_new.html 2026-09-02). Always returns an empty list (never an
     error status) when AI Mode is off/unconfigured or the query is too
     short — the panel treats an empty list as "nothing to show", not a
-    failure."""
+    failure.
+
+    `ticket_id` scopes the search to that ticket's own asset type/category
+    first (see `knowledge.search_similar()`'s tiered fallback) -- passed
+    by the panel's auto-fetch-on-load search. Omitted entirely by the
+    panel's manual search box, which deliberately searches the whole
+    corpus instead (an escape hatch for when the auto-scoped suggestions
+    aren't what the admin is looking for)."""
     if not runtime_config.ai_config(db)["enabled"] or len((q or "").strip()) < 15:
-        return {"results": []}
-    matches = knowledge.search_similar(db, q, limit=5)
+        return {"results": [], "tier": None}
+    asset_type = None
+    category = None
+    if ticket_id:
+        t = db.get(Ticket, ticket_id)
+        if t:
+            asset_type = t.asset.asset_type if t.asset else None
+            category = t.category
+    found = knowledge.search_similar(db, q, limit=30, asset_type=asset_type, category=category)
     return {
+        "tier": found["tier"],
         "results": [
             {
                 "id": m["id"],
@@ -3660,7 +3678,7 @@ def api_ai_similar_tickets(q: str = "", db: Session = Depends(get_db)):
                 "solution": m["solution_text"],
                 "similarity": round(float(m["similarity"]) * 100, 1),
             }
-            for m in matches
+            for m in found["results"]
         ]
     }
 

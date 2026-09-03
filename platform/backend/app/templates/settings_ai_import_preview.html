@@ -62,6 +62,21 @@
             {% endfor %}
           </select>
         </div>
+        <div class="col-md-6">
+          <label class="form-label" for="asset-type-col">คอลัมน์ประเภทอุปกรณ์ (ถ้ามี)</label>
+          <select class="form-select" id="asset-type-col" name="asset_type_col">
+            <option value="">-- ไม่มี --</option>
+            {% for h in headers %}
+            <option value="{{ loop.index0 }}" {% if mapping_guess.asset_type == loop.index0 %}selected{% endif %}>
+              {{ h or ('คอลัมน์ ' ~ (loop.index0 + 1)) }}
+            </option>
+            {% endfor %}
+          </select>
+          <small class="form-help">
+            ใช้จับคู่ "เคสที่คล้ายกัน" ให้แม่นขึ้น — ถ้าเว้นว่าง เคสจากไฟล์นี้จะยังค้นเจอได้ตามปกติ
+            แค่ครอบคลุมกว้างกว่าเคสที่ระบุประเภทอุปกรณ์ไว้
+          </small>
+        </div>
       </div>
 
       <div class="table-wrap scrollable mb-2">

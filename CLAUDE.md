@@ -3336,11 +3336,12 @@ via Excel. This is an early prototype: scope was deliberately kept small
 2026-07, unaffected by the 2026-08 Postgres cutover) — embeddings are
 stored as a JSON-encoded list of floats in `ticket_knowledge.embedding`
 (a `Text` column) and similar-case search ranks candidates by cosine
-similarity computed in Python (`knowledge._cosine`), so no pgvector /
-DB-native vector type is ever needed, even now that production is back
-on Postgres. It's only inactive until a supervisor configures an active
-provider (Gemini/OpenAI API key + model ids) and enables it in Settings —
-there's no `is_postgres()` gate anywhere; availability is purely
+similarity computed in Python, vectorized with numpy
+(`knowledge._rank_by_similarity()`), so no pgvector / DB-native vector
+type is ever needed, even now that production is back on Postgres. It's
+only inactive until a supervisor configures an active provider
+(Gemini/OpenAI API key + model ids) and enables it in Settings — there's
+no `is_postgres()` gate anywhere; availability is purely
 "enabled + provider configured".
 
 - **Provider restricted to Gemini or OpenAI only** — Claude and Kimi
@@ -3416,6 +3417,22 @@ providers' API keys run past 200 chars:
 ALTER TABLE settings ALTER COLUMN value TYPE TEXT;
 ```
 
+One-time migration for the 2026-09-03 relevance/scale overhaul below
+(`asset_type` column + indexes on it and on the pre-existing, previously
+unindexed `category` — both now used in `search_similar()`'s SQL `WHERE`
+tiering, so an existing large deployment wants the index, not just the
+column):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE ticket_knowledge ADD COLUMN IF NOT EXISTS asset_type VARCHAR(20);
+CREATE INDEX IF NOT EXISTS ix_ticket_knowledge_asset_type ON ticket_knowledge (asset_type);
+CREATE INDEX IF NOT EXISTS ix_ticket_knowledge_category ON ticket_knowledge (category);
+"
+```
+Also requires `numpy` to actually be installed — a fresh
+`docker compose up -d --build app` (not a bare `restart`) after pulling
+this change, same as any other `requirements.txt` addition.
+
 ### Where the knowledge comes from
 
 - **Resolved tickets** — `ticket_resolve()` in `web.py` calls
@@ -3451,33 +3468,149 @@ ALTER TABLE settings ALTER COLUMN value TYPE TEXT;
      if any batch's embedding call fails, nothing is written (no partial
      import state).
 
-### `ticket_new.html`'s "แผงเคสที่คล้ายกัน" (similar cases panel)
+### `ticket_detail.html`'s "แผงเคสที่คล้ายกัน" (similar-cases panel)
 
-Renders only when `ai_mode_available` (AI Mode enabled **and** the DB is
-Postgres) — both the panel's markup and its `<script>` block are wrapped
-in `{% if ai_mode_available %}`, so when the feature is off there's no
-dead network call and no empty box. Visible only to whoever can log into
-the web dashboard at all — `UserRole.ALL` is just `(SUPERVISOR, ADMIN)`,
-so there's no third, lower-privileged role that could reach `/tickets/new`
-without also being allowed to see this panel; no extra role branch was
-added for a case that can't happen.
+**Moved from `ticket_new.html` to `ticket_detail.html` on 2026-09-02**
+(see "Staff-note rename, AI panel relocation..." elsewhere in this file)
+— it's for a technician actively working an *already-created* ticket, not
+someone still typing a brand-new one. Renders only when `ai_mode_available`
+(`runtime_config.ai_config(db)["enabled"]`, computed in `ticket_detail()`
+— no `is_postgres()` gate, availability is purely "enabled + provider
+configured"), both markup and `<script>` wrapped in
+`{% if ai_mode_available %}` so there's no dead network call when the
+feature is off. Staff-only is already guaranteed structurally —
+`/tickets/{id}` is never reachable from an employee_session/QR/Staff-role
+login.
 
-- Attached to `#t-desc`'s `input` event, **not** copied from the reporter
-  typeahead's 180ms debounce — embedding calls are real external
-  latency/cost, so this one debounces at **500ms** and gates on a
-  **15-character minimum** (mirrors the server's own 10-char minimum on
-  `description` with headroom, and matches `GET
-  /api/ai/similar-tickets`'s own server-side length gate).
+- **Auto-fetches once on load** using `ticket.description` (already fixed
+  the moment the ticket exists — no debounce/typing to wait on, unlike
+  the old `ticket_new.html` version), gated on a **15-character minimum**
+  (mirrors the server's own 10-char minimum on `description` with
+  headroom, and matches `GET /api/ai/similar-tickets`'s own server-side
+  length gate).
 - Shows retrieved past cases **as-is** (problem + solution text, a
   similarity %, and — for cases sourced from a real ticket — its ticket
-  code) with a per-case "คัดลอก" button that copies the solution text to
-  the clipboard via `navigator.clipboard.writeText()`. This is a plain
-  clipboard copy, not an auto-insert into a specific field — deliberately
-  generic since where the admin pastes it (the new ticket's description,
-  or later during that ticket's own resolve step) isn't fixed.
+  code + `case_date`) with a per-case "คัดลอก" button that copies the
+  solution text to the clipboard via `navigator.clipboard.writeText()`.
+  This is a plain clipboard copy, not an auto-insert into a specific
+  field — deliberately generic since where the admin pastes it isn't
+  fixed.
 - Fails silently on any fetch error/timeout (hides the panel, never
-  blocks ticket submission) — same defensive shape as the reporter
+  blocks viewing the ticket) — same defensive shape as the reporter
   search's own `try/catch`.
+
+#### Relevance + scale overhaul (2026-09-03)
+
+Real user report, with a screenshot: the panel surfaced a "64.2%
+similar" case that had nothing to do with the current ticket (a dead
+notebook "matching" a no-WiFi ticket). Root cause, confirmed by reading
+`knowledge.search_similar()`'s original code: it always sliced the top
+`limit` results after ranking, with **no minimum similarity floor** — so
+with a thin corpus it always showed "the best of what exists," even when
+nothing was actually related. A second, separate gap: `TicketKnowledge`
+already had `category`/`department` columns but neither was ever used to
+filter/scope the ranking, and the corpus was ranked as one flat
+in-Python loop with no SQL pre-filtering at all — fine for "dozens of
+rows" but a real bottleneck once a real org's history grows into the
+thousands, which the user explicitly asked to be designed for up front.
+
+Confirmed 3-part design (discussed with the user before implementing —
+each point below is a decision they picked, not a default):
+
+- **3-tier SQL pre-filter, tightest first, only widening when a tier is
+  too thin** (`knowledge.search_similar()`, `_MIN_TIER_CANDIDATES = 5`):
+  1. **`asset_type`** (e.g. `AssetType.PRINTER`) — the tightest, most
+     relevant tier. Two tickets about different equipment are essentially
+     never "the same case" regardless of how similar their wording reads
+     (a printer jam and a notebook that won't boot can score deceptively
+     close on pure text embedding alone). **New column,
+     `TicketKnowledge.asset_type`** — populated *only* from a real linked
+     `Asset.asset_type` (a controlled vocabulary,
+     `AssetType.PC/NOTEBOOK/PRINTER/...`), never parsed from free-typed
+     device text, so an equality match here is always trustworthy. A row
+     with no linked asset (or an Excel import that didn't map this
+     column) is simply `NULL` and falls through to the wider tiers
+     instead of being lost.
+  2. **`category`** (e.g. `hardware`) — only reached if tier 1 found
+     fewer than `_MIN_TIER_CANDIDATES` rows.
+  3. **the whole corpus** (for the active embedding provider) — last
+     resort, only reached if tier 2 is *also* too thin.
+  Each tier is its own SQL query (`_fetch_candidates()`) — cosine ranking
+  only ever runs over **one tier's row count**, never every row ever
+  indexed, which is what actually answers the "must stay fast with a lot
+  of data" requirement (the SQL `WHERE` does the heavy filtering; Python
+  only ranks what's left). The API response includes which `tier` was
+  actually used (`"device"`/`"category"`/`"all"`), and the panel shows a
+  small note when it had to widen ("ไม่พบเคสประเภทอุปกรณ์เดียวกันมากพอ —
+  ขยายผลไปทั้งหมวดหมู่เดียวกันแทน" / "...ขยายผลไปทั้งฐานข้อมูล") so the
+  admin knows *why* an unexpectedly different-looking case showed up,
+  rather than silently mixing tiers with no explanation.
+- **`_MIN_SIMILARITY = 0.55`** (`knowledge.py`) — a case below this
+  cosine score is dropped entirely, even if it's the best match found
+  within its tier. This is a starting heuristic (genuinely related short
+  Thai IT-ticket text pairs from either provider's embedding model run
+  well above this in practice; unrelated pairs commonly land 0.3-0.6),
+  not a provider-calibrated constant — revisit if real usage shows it's
+  off, but don't remove the floor outright, that's what let a 64%
+  "match" through as if it meant something in the first place.
+- **Ranking is vectorized with numpy** (`knowledge._rank_by_similarity()`
+  — one matrix multiply of the whole tier's candidate vectors against the
+  query vector, instead of a per-row Python loop) — `numpy` is now a real
+  dependency (`requirements.txt`), needed once a tier's candidate count
+  reaches into the thousands; a plain Python loop over that many ~768-dim
+  vectors becomes the actual bottleneck at that scale, not the SQL query
+  that gathered the rows. `_cosine()` (the old scalar per-pair helper)
+  was deleted — nothing else called it.
+
+**Shows 10 at a time with "ดูเพิ่มเติม" (load more), fetches once, no
+re-embedding per click** — `search_similar()`'s default `limit` is now
+**30** (was 5); the panel's JS keeps the full fetched array
+(`currentResults`) client-side and reveals 10 more of it per click
+(`renderList()`), so clicking "ดูเพิ่มเติม" never re-calls the API or
+re-runs the (real external, latency/cost-bearing) embedding call — only
+the very first fetch for a given query does that.
+
+**New manual search box in the same panel** (`#similar-manual-input` +
+"ค้นหา"), for when the auto-suggested cases genuinely aren't it —
+confirmed design: it searches the **whole corpus, no device/category
+scoping at all** (the escape hatch is deliberately broader than the
+auto-scoped default, not the same scope with a different query string).
+Reuses the exact same `GET /api/ai/similar-tickets` endpoint, just
+**omitting `ticket_id`** — the route only applies tiered scoping when
+`ticket_id` is present (it looks up that ticket's own `asset_type`/
+`category` to seed tiers 1/2); no `ticket_id` at all means tier 3 (the
+full corpus) from the very first call. An "×" button next to the input
+clears back to the original auto-fetched (scoped) results without a page
+reload. **A short "กรุณาพิมพ์อย่างน้อย 15 ตัวอักษร" hint** appears under
+the input if "ค้นหา"/Enter is used below that length (found missing
+during review — clicking ค้นหา on a too-short query used to just
+silently refocus the input with no visible feedback at all, reading as a
+broken button) and clears itself the moment the input grows long enough,
+without needing another click.
+
+**Empty-result states, both search paths**: when nothing clears
+`_MIN_SIMILARITY` even at the widest tier, the panel stays visible and
+the list shows one muted line — "ไม่พบเคสที่ใกล้เคียงเพียงพอ" — with no
+tier-widening note attached (there's nothing further to widen to). The
+*auto* search on ticket load is the one exception that renders nothing
+at all, not even that message — if `ticket.description` itself is under
+15 characters, `runSearch()` returns before ever calling the API, so the
+whole card stays `display:none`; the "ไม่พบเคสที่ใกล้เคียงเพียงพอ" line
+only ever appears once a real search actually ran and came back empty.
+
+**Excel import gained a 5th, optional column mapping — "คอลัมน์ประเภท
+อุปกรณ์"** (`settings_ai_import_preview.html`/`settings_ai_import_confirm()`,
+`ai_providers.guess_column_mapping()`'s AI guess prompt and
+`_parse_mapping_json()`'s `_MAPPING_FIELDS` tuple all extended to include
+`asset_type` alongside problem/solution/category/department) — confirmed
+with the user rather than leaving imported legacy cases permanently
+NULL on this column. Stored as **free text exactly as typed in the
+source file**, same treatment as `category`/`department` already had —
+no enforced `AssetType` vocabulary, so a sheet that writes "เครื่องพิมพ์"
+instead of "Printer" simply won't equality-match the tight tier-1 search
+(falls through to the category/full-corpus tiers instead, same as any
+other row with no asset_type at all — never lost, just less precisely
+targeted).
 
 ### Config keys (`runtime_config.py`)
 
@@ -7736,14 +7869,46 @@ installer, just repointed at `{app}\Dashboard\...`).
   — vectors from different providers/models aren't comparable even at the
   same dimension. Rows embedded under a since-changed provider must stay
   excluded from search until "สร้าง embedding ใหม่ทั้งหมด" re-indexes them.
+- Don't remove `search_similar()`'s `_MIN_SIMILARITY` floor, and don't
+  drop it to "let more results through" — see "Relevance + scale
+  overhaul (2026-09-03)" under "AI Mode knowledge base". This is exactly
+  what let a genuinely unrelated case ("64% similar") show up as if it
+  meant something, in production, before this was added. If real usage
+  shows 0.55 is miscalibrated, adjust the constant with real evidence —
+  don't remove the floor outright.
+- Don't rank the whole `ticket_knowledge` corpus in one flat Python loop
+  again — see the same section. `search_similar()`'s 3-tier SQL
+  pre-filter (`asset_type` → `category` → whole corpus) exists precisely
+  so ranking only ever runs over one tier's row count; removing the
+  tiering to "simplify" reintroduces both the relevance bug (comparing a
+  printer ticket against a notebook ticket) and the scale bottleneck it
+  was built to fix.
+- Don't populate `TicketKnowledge.asset_type` by parsing free-typed
+  device text (e.g. the `[อุปกรณ์: ...]` prefix some ticket descriptions
+  carry) — see the same section. It's only ever set from a real linked
+  `Asset.asset_type` (a controlled vocabulary) so an equality match in
+  the tier-1 SQL filter is always trustworthy; fuzzy-matching free text
+  risks silently mis-tagging a row into the wrong device tier.
+- Don't re-fetch/re-embed on every "ดูเพิ่มเติม" (load more) click in the
+  similar-cases panel — see the same section. The panel already fetches
+  up to 30 results in one call and reveals 10 more of the already-fetched
+  array per click; wiring "load more" to a new network request would
+  re-run a real, latency/cost-bearing embedding call for no reason.
+- Don't scope the similar-cases panel's manual search box to the current
+  ticket's `asset_type`/`category` — see the same section. It's a
+  deliberately broader escape hatch (whole corpus, no `ticket_id` sent to
+  the API) for exactly the case where the auto-scoped suggestions aren't
+  what the admin needs; narrowing it the same way as the auto search
+  defeats the point.
 - Don't trust `ai_providers.guess_column_mapping()`'s output directly when
   committing an Excel import — the confirm page's dropdown selection is
   always the actual source of truth, never the raw AI guess.
 - Don't build a "the AI writes a suggestion paragraph" step for the
-  ticket_new.html panel — this was considered and deliberately cut; the
-  panel shows retrieved past cases verbatim (with a copy button) instead.
-  Re-adding it would also require re-adding Claude/Kimi as chat-only
-  providers, which was cut for the same reason.
+  similar-cases panel (`ticket_detail.html`, moved there from
+  `ticket_new.html` on 2026-09-02) — this was considered and deliberately
+  cut; the panel shows retrieved past cases verbatim (with a copy button)
+  instead. Re-adding it would also require re-adding Claude/Kimi as
+  chat-only providers, which was cut for the same reason.
 - Don't store uploaded signature images on the app container's disk — see
   "Staff accounts: signatures". There's no persistent volume for
   arbitrary uploads; anything written there is gone on the next

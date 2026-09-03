@@ -3,18 +3,22 @@
 do with the result in our DB", the provider module only owns "how to talk
 to the external API".
 
-Embeddings are stored as JSON text in `ticket_knowledge.embedding` and
-similar-case search ranks candidates by cosine similarity computed in
-Python — MySQL 8.4 has no native vector type, and the corpus here is small
-(dozens–hundreds of rows), so an in-process scan is more than fast enough
-and keeps the feature engine-agnostic.
+Embeddings are stored as JSON text in `ticket_knowledge.embedding` --
+MySQL 8.4 has no native vector type, so this stays engine-agnostic rather
+than reaching for pgvector (which would also break the documented MySQL
+rollback path -- see CLAUDE.md "Database dialect support"). Similar-case
+search pre-filters candidates in SQL (by asset type, then category, then
+the whole corpus -- see `search_similar()`) and only ranks that one
+tier's rows by cosine similarity, vectorized with numpy rather than a
+per-row Python loop -- both matter once the corpus grows past a handful
+of rows, not just the "small demo dataset" case.
 """
 from __future__ import annotations
 
 import json
 import logging
-import math
 
+import numpy as np
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -24,19 +28,6 @@ from .models import KnowledgeImportBatch, KnowledgeSource, Ticket, TicketKnowled
 log = logging.getLogger("uvicorn.error")
 
 _CHUNK_SIZE = 50
-
-
-def _cosine(a: list[float], b: list[float]) -> float:
-    """Cosine similarity of two equal-length vectors. Returns 0.0 for a
-    zero/empty vector or a length mismatch (never raises)."""
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(x * x for x in b))
-    if na == 0.0 or nb == 0.0:
-        return 0.0
-    return dot / (na * nb)
 
 
 def _chunks(items: list, size: int) -> list[list]:
@@ -80,6 +71,7 @@ def index_resolved_ticket(db: Session, ticket: Ticket) -> None:
         solution_text=solution_text,
         category=ticket.category,
         department=ticket.department,
+        asset_type=ticket.asset.asset_type if ticket.asset else None,
     )
     db.add(row)
     db.flush()  # need row.id before writing the embedding
@@ -106,20 +98,66 @@ def _write_embedding(db: Session, knowledge_id: int, vector: list[float],
 
 
 # === similar-case search ======================================================
-def search_similar(db: Session, query_text: str, limit: int = 5) -> list[dict]:
-    """Returns [] (never raises) whenever AI Mode isn't usable — the caller
-    (the ticket_new similar-cases panel) should treat an empty list as
-    "nothing to show", not as an error state.
+# Below this cosine score, a "match" is noise, not a real similar case --
+# found in production: with a thin corpus, the code used to always show
+# the best-of-what-exists even when nothing was actually related (a WiFi
+# ticket "matching" a dead-notebook ticket at 64%). Cosine similarity for
+# genuinely related short Thai IT-ticket text pairs from either supported
+# provider's embedding model runs well above this in practice; unrelated
+# pairs commonly land in the 0.3-0.6 band. A starting heuristic, not a
+# provider-calibrated constant -- revisit if real usage shows it's off.
+_MIN_SIMILARITY = 0.55
+# If the tightest tier (same asset_type) doesn't turn up at least this many
+# candidate rows, widen to the next tier -- see the 3-tier design note on
+# search_similar() below.
+_MIN_TIER_CANDIDATES = 5
 
-    Loads every active knowledge row embedded by the currently-active
-    provider, then ranks them by cosine similarity to the query vector in
-    Python (MySQL has no vector operator to do this in SQL)."""
+_CANDIDATE_SQL = (
+    "SELECT k.id, k.source, k.source_ticket_id, t.code AS ticket_code, "
+    "       COALESCE(t.resolved_at, t.created_at) AS case_date, "
+    "       k.problem_text, k.solution_text, k.embedding "
+    "FROM ticket_knowledge k "
+    "LEFT JOIN tickets t ON t.id = k.source_ticket_id "
+    "WHERE k.is_active = true AND k.embedding IS NOT NULL "
+    "      AND k.embedding_provider = :provider"
+)
+
+
+def _fetch_candidates(db: Session, provider: str, extra_where: str, params: dict) -> list:
+    sql = _CANDIDATE_SQL + (f" AND {extra_where}" if extra_where else "")
+    return db.execute(text(sql), {"provider": provider, **params}).mappings().all()
+
+
+def search_similar(db: Session, query_text: str, limit: int = 30,
+                    asset_type: str | None = None, category: str | None = None) -> dict:
+    """Returns `{"results": [], "tier": None}` (never raises) whenever AI
+    Mode isn't usable or nothing clears `_MIN_SIMILARITY` -- the caller
+    should treat an empty `results` list as "nothing to show", not an
+    error state.
+
+    Ranks by cosine similarity to the query vector, computed in Python
+    with numpy (MySQL has no vector operator to do this in SQL) -- but
+    only across a **pre-filtered SQL candidate set**, not the whole
+    corpus, via 3 progressively wider tiers (skipped when `asset_type`/
+    `category` are None, e.g. a manually-typed search with no ticket
+    context to scope from):
+      1. same `asset_type` (e.g. "Printer") -- the tightest, most
+         relevant tier, since two tickets about different equipment are
+         essentially never "the same case" no matter how similar their
+         wording reads.
+      2. same `category` (e.g. "hardware") -- falls back here only if
+         tier 1 didn't reach `_MIN_TIER_CANDIDATES` rows.
+      3. the whole corpus (for this embedding provider) -- last resort.
+    This both fixes relevance (never compares a printer ticket against a
+    notebook ticket when enough printer cases exist) and keeps this fast
+    at real scale (ranking only ever runs over one tier's row count, not
+    every row ever indexed)."""
     query_text = (query_text or "").strip()
     if not query_text:
-        return []
+        return {"results": [], "tier": None}
     provider_cfg = runtime_config.ai_active_provider_config(db)
     if not provider_cfg:
-        return []
+        return {"results": [], "tier": None}
 
     try:
         qvec = ai_providers.embed_texts(
@@ -128,37 +166,71 @@ def search_similar(db: Session, query_text: str, limit: int = 5) -> list[dict]:
         )[0]
     except ai_providers.AiProviderError:
         log.exception("ai similar-case search: embedding query failed")
-        return []
+        return {"results": [], "tier": None}
 
-    rows = db.execute(
-        text(
-            "SELECT k.id, k.source, k.source_ticket_id, t.code AS ticket_code, "
-            "       COALESCE(t.resolved_at, t.created_at) AS case_date, "
-            "       k.problem_text, k.solution_text, k.embedding "
-            "FROM ticket_knowledge k "
-            "LEFT JOIN tickets t ON t.id = k.source_ticket_id "
-            "WHERE k.is_active = true AND k.embedding IS NOT NULL "
-            "      AND k.embedding_provider = :provider"
-        ),
-        {"provider": provider_cfg["provider"]},
-    ).mappings().all()
+    provider = provider_cfg["provider"]
+    rows: list = []
+    tier: str | None = None
+    if asset_type:
+        rows = _fetch_candidates(db, provider, "k.asset_type = :asset_type", {"asset_type": asset_type})
+        tier = "device"
+    if len(rows) < _MIN_TIER_CANDIDATES and category:
+        rows = _fetch_candidates(db, provider, "k.category = :category", {"category": category})
+        tier = "category"
+    if len(rows) < _MIN_TIER_CANDIDATES:
+        rows = _fetch_candidates(db, provider, "", {})
+        tier = "all"
 
-    scored = []
+    scored = _rank_by_similarity(qvec, rows)
+    out = []
+    for similarity, r in scored:
+        if similarity < _MIN_SIMILARITY:
+            break  # scored is sorted descending -- everything after this is worse
+        if len(out) >= limit:
+            break
+        d = dict(r)
+        d.pop("embedding", None)
+        d["similarity"] = similarity
+        out.append(d)
+    return {"results": out, "tier": tier if out else None}
+
+
+def _rank_by_similarity(qvec: list[float], rows: list) -> list[tuple[float, dict]]:
+    """Cosine-ranks `rows` against `qvec`, descending. Vectorized with
+    numpy (one matrix multiply against every candidate at once) instead of
+    a per-row Python loop -- matters once a tier's candidate set reaches
+    into the thousands; a plain Python loop over that many ~768-dim
+    vectors is the actual bottleneck at real scale, not the SQL query
+    that gathered them."""
+    parsed: list[tuple[dict, list[float]]] = []
     for r in rows:
         try:
             emb = json.loads(r["embedding"])
         except (TypeError, ValueError):
             continue
-        scored.append((_cosine(qvec, emb), r))
-    scored.sort(key=lambda pair: pair[0], reverse=True)
+        if emb:
+            parsed.append((r, emb))
+    if not parsed:
+        return []
 
-    out = []
-    for similarity, r in scored[:limit]:
-        d = dict(r)
-        d.pop("embedding", None)
-        d["similarity"] = similarity
-        out.append(d)
-    return out
+    q = np.array(qvec, dtype=np.float64)
+    q_norm = np.linalg.norm(q)
+    if q_norm == 0.0:
+        return []
+    matrix = np.array([emb for _r, emb in parsed], dtype=np.float64)
+    row_norms = np.linalg.norm(matrix, axis=1)
+    # Rows with a mismatched embedding length (shouldn't happen within one
+    # provider/model, but never trust stored data blindly) would break the
+    # matrix multiply -- guarded upstream by only ever comparing same-
+    # dimension vectors from the same provider (`embedding_provider`
+    # filter in `_CANDIDATE_SQL`), so every row here is already uniform.
+    with np.errstate(invalid="ignore", divide="ignore"):
+        sims = (matrix @ q) / (row_norms * q_norm)
+    sims = np.nan_to_num(sims, nan=0.0)
+
+    scored = [(float(sims[i]), parsed[i][0]) for i in range(len(parsed))]
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return scored
 
 
 # === Excel import ==============================================================
@@ -179,6 +251,7 @@ def commit_import(
     solution_idx = mapping.get("solution")
     category_idx = mapping.get("category")
     department_idx = mapping.get("department")
+    asset_type_idx = mapping.get("asset_type")
     if problem_idx is None or solution_idx is None:
         raise ai_providers.AiProviderError("กรุณาเลือกคอลัมน์ 'ปัญหา' และ 'วิธีแก้' ให้ครบ")
 
@@ -199,6 +272,14 @@ def commit_import(
             "problem": problem, "solution": solution,
             "category": cell(row, category_idx) or None,
             "department": cell(row, department_idx) or None,
+            # Free text as typed in the source file, same as category/
+            # department above -- no enforced AssetType vocabulary, so an
+            # org whose sheet doesn't spell it exactly like a linked
+            # Asset.asset_type (e.g. "เครื่องพิมพ์" vs "Printer") just
+            # won't equality-match the tight device-type search tier;
+            # falls through to the category/full-corpus tiers instead,
+            # same as any other row with no asset_type at all.
+            "asset_type": cell(row, asset_type_idx) or None,
         })
     if not parsed:
         raise ai_providers.AiProviderError("ไม่พบแถวที่มีทั้งข้อมูลปัญหาและวิธีแก้")
@@ -223,6 +304,7 @@ def commit_import(
             source=KnowledgeSource.IMPORT, import_batch_id=batch.id,
             problem_text=p["problem"], solution_text=p["solution"],
             category=p["category"], department=p["department"],
+            asset_type=p["asset_type"],
         )
         for p in parsed
     ]

@@ -648,8 +648,17 @@ class TicketKnowledge(Base):
 
     problem_text = Column(Text, nullable=False)
     solution_text = Column(Text, nullable=False)
-    category = Column(String(20))
+    category = Column(String(20), index=True)
     department = Column(String(200))
+    # Narrower than `category` (e.g. AssetType.PRINTER, not just "hardware")
+    # -- the primary similar-case pre-filter/tiering signal (see knowledge.py
+    # search_similar()). Only ever set from a real linked Asset.asset_type
+    # (a controlled vocabulary), never parsed from free-typed device text,
+    # so an equality match here is trustworthy. NULL for a row with no
+    # linked asset (free-typed device name) or an Excel import row that
+    # didn't map this column -- such rows just fall through to the
+    # broader category/full-corpus search tiers instead of being lost.
+    asset_type = Column(String(20), index=True)
 
     embedding_provider = Column(String(20))   # "gemini" / "openai" -- recorded per row
     embedding_model = Column(String(100))
