@@ -90,7 +90,10 @@ for local dev. The dialect-branching spots:
 - **MTTR** (`/reports/tickets`, dashboard) — `_elapsed_seconds_expr()` in
   `web.py` branches on `db.get_bind().dialect.name`: `func.extract("epoch",
   end - start)` on Postgres, `func.timestampdiff(text("SECOND"), start,
-  end)` on MySQL.
+  end)` on MySQL, `(julianday(end) - julianday(start)) * 86400` on SQLite
+  (dev-only branch, added 2026-09-03 — SQLite has neither function, so
+  this route 500'd against the dev DB until then; see "Report page" →
+  "Written-report redesign" for the full story).
 - **Backup / restore** (`/settings/backup-database`,
   `/settings/restore-database`) — branches on `DATABASE_URL`'s scheme:
   `pg_dump`/`psql` for `postgres://`, `mysqldump`/`mysql` for `mysql://`.
@@ -2866,10 +2869,9 @@ Monthly (or date-range) summary for IATF audits. Key design notes:
   NOT revert to loading all ORM objects into Python and looping.
   The helper `_report_period()` computes `(period_start, period_end, label,
   month, year)` from either month/year or date_from/date_to params.
-- **MTTR** is computed from `avg(resolved_at - created_at)` in seconds,
-  divide by 60, via MySQL `func.timestampdiff(text("SECOND"), created_at,
-  resolved_at)`. **DUPLICATE tickets are excluded from MTTR** (no real
-  repair time).
+- **MTTR** is computed from `avg(resolved_at - created_at)` in seconds via
+  `_elapsed_seconds_expr()`, divide by 60. **DUPLICATE tickets are
+  excluded from MTTR** (no real repair time).
 - **Branch filter**: GET param `branch=<name>` appends `Ticket.branch == branch`
   to all SQL filters. The filter bar dropdown uses all branches (not just active ones)
   so old tickets with disabled branches are still filterable.
@@ -2880,6 +2882,94 @@ Monthly (or date-range) summary for IATF audits. Key design notes:
 - Dashboard (`/`) also shows MTTR, Downtime, and missing-Root-Cause count for
   the current month; these three values are computed in `dashboard()`, also
   excluding DUPLICATE tickets.
+
+### Written-report redesign (2026-09-03)
+
+Real user feedback, with the actual exported PDF attached: the printed
+report was "just numbers" — a dashboard screenshot, not something that
+reads as an actual written report — and the org's own topbar (bell +
+avatar icons) was visibly leaking into the printed page. Design was
+discussed and confirmed with the user before building (no document
+Doc No./Rev. header, no signature block — both explicitly declined;
+period-over-period comparison explicitly requested).
+
+- **Real print-CSS bug found and fixed**: the `@media print` rule hid
+  `._topbar` — a class that has never existed in the rendered markup.
+  `_topbar.html`'s actual root element is `<header class="app-header">`,
+  so the bell/avatar always rendered straight into every printed/exported
+  report. Fixed to hide `.app-header`.
+- **A second bug, same investigation**: the on-screen `.page-header`
+  (the H1 + Export PDF button) was never hidden in print at all — only
+  `.page-header .actions` (the button) was — so the real `<h1>` and the
+  template's own dedicated `.print-header` block both rendered, producing
+  a literal duplicate title in the exported PDF (visible in the report
+  the user attached). Fixed by hiding `.page-header` entirely in print;
+  `.print-header` is the only title shown there, as originally intended.
+- **บทสรุปภาพรวม (executive summary) — a written paragraph, not just
+  tiles.** `_report_summary_text()` in `web.py` composes one plain-Thai
+  sentence from the same numbers the KPI cards already show ("ในช่วง...
+  มีใบแจ้งซ่อมทั้งหมด N ใบ ปิดงานแล้ว M ใบ (X%) เวลาซ่อมเฉลี่ย (MTTR) ...
+  มีใบงานที่ปิดแล้วแต่ยังไม่ระบุสาเหตุ K ใบ") — this is what actually makes
+  the page read as a report instead of a stats dump. Handles the
+  zero-ticket period explicitly (own sentence, no 0/0 percentage math).
+- **New 5th KPI card: "ยังไม่ระบุสาเหตุ (IATF)"** — `missing_root_cause`
+  was already computed on the Dashboard (see the bullet above) but never
+  surfaced on this report at all; it's exactly the kind of number an
+  IATF audit report should lead with, not bury.
+- **New "เทียบกับช่วงก่อนหน้า" (period-over-period) comparison** on every
+  KPI card — `_previous_report_period()` picks the comparison window:
+  the actual previous **calendar month** in month mode (what "last
+  month" means to an admin, not just an equal-length window — months
+  don't all have the same day count), or an equal-duration window
+  immediately before the selected range in date-range mode (no named
+  "previous month" exists there to fall back to). `_report_kpis()`
+  factors the whole current-period aggregation block into one function
+  so the previous-period comparison calls the *exact* same logic a
+  second time, not a hand-duplicated copy that could quietly drift.
+  `_pct_change()` renders "▲/▼ X% จากช่วงก่อนหน้า" — colored green/red
+  only for metrics where a direction is unambiguously good/bad (MTTR,
+  downtime, missing-root-cause: lower is better) and left neutral grey
+  for plain volume counts (total tickets, closed count) where "more" or
+  "less" isn't inherently either. A previous period with zero tickets
+  shows "ช่วงก่อนหน้าไม่มีข้อมูลเทียบ" rather than a divide-by-zero or a
+  meaningless "+∞%".
+- **Two new breakdown tables — priority and branch — were added here,
+  then moved off this page the same session** (see "Dashboard chart
+  carousel" → "Priority/branch/consumables slides (2026-09-03)" below).
+  The user asked for them to become charts on the Dashboard's rotating
+  carousel instead of period-filtered tables here — this page never got
+  to keep a final version of them; don't re-add a priority/branch table
+  to `report_tickets.html`/`report_tickets()` without checking that
+  section first, since the live equivalents already exist elsewhere with
+  different (live, not period-filtered) scoping.
+- **`_elapsed_seconds_expr()` gained a real SQLite branch** — found while
+  writing this feature's own end-to-end test, not from a bug report: it
+  previously only branched Postgres vs. "everything else" (assumed
+  MySQL's `TIMESTAMPDIFF`), and SQLite has neither that function nor
+  interval subtraction, so *any* MTTR-computing route 500'd against the
+  SQLite dev DB — this is why CLAUDE.md's own testing notes on this
+  route kept saying "not tested against SQLite, confirm on Postgres/
+  MySQL." Fixed with `(julianday(end) - julianday(start)) * 86400`,
+  SQLite's own idiom for "seconds between two datetimes." Dev-only fix —
+  production never ran this branch — but it closes a real, long-standing
+  gap in what can actually be tested end-to-end locally, this route
+  included.
+
+**Tested**: end-to-end via `TestClient` against a real temp SQLite DB
+(the newly-added SQLite branch above is what made this possible at all)
+— executive summary renders the right counts including the missing-root-
+cause clause; the 5th KPI card renders; a real (non-"no data") period-
+over-period comparison renders against a seeded previous-month ticket;
+the print CSS correctly references `.app-header` and hides `.page-header`
+(both bugs' fixes, checked directly in the rendered HTML); a period with
+zero tickets renders the clean "no tickets" summary sentence instead of
+crashing; a follow-up test confirms priority/branch are genuinely gone
+from this page now that they moved to the Dashboard; the dashboard (a
+separate route sharing no code path with these changes) still renders
+normally. **Not tested**: an actual browser print-to-PDF of the real
+page (no GUI display this session) — confirm on a real machine that the
+topbar/duplicate-title bugs are actually gone and the summary/KPI
+sections read well on a printed page, not just correct in the raw HTML.
 
 ## Excel export (`/assets/export.xlsx`)
 
@@ -3168,6 +3258,14 @@ independent tools live here: the selective purge below, and the full
   back there; `settings.html` also fires a `scrollIntoView()` fallback
   (gated on `{% if purge_preview %}`) right after the result renders, in
   case a browser doesn't preserve the fragment through form submission.
+- **"ใช้เกณฑ์ IATF" (auto-fill the cutoff date to 3 years ago) has a small
+  `ⓘ` tooltip button next to it** (`data-bs-toggle="tooltip"`, real user
+  request — "explain what the IATF criterion means") explaining in plain
+  Thai that IATF 16949 requires at least 3 years of record retention and
+  that clicking the main button only fills in the date, it doesn't delete
+  anything by itself. Deliberately a **separate** button from the
+  date-filling one, not the same click doing both — overloading one click
+  with "explain yourself" + "actually do the thing" would be confusing.
 - **Selective purge lets the admin pick any combination of `types`**
   (`tickets`, `consumables`, `assets`, `employees`) plus one shared date
   scope (`scope == "all"` → no date filter, cutoff `None`; `scope ==
@@ -3207,9 +3305,10 @@ independent tools live here: the selective purge below, and the full
   and the confirm modal — both read from the same helper so they can
   never disagree.
 - Execution order in `data_purge_execute()` (only for the categories
-  actually checked): `NotificationOutbox`+`TicketEvent`→`Ticket` (if
-  `tickets`), then `ConsumableIssue`→`Consumable` (if `consumables`),
-  then `AssetHistory`→`Asset` (if `assets`, already pre-filtered to
+  actually checked): `NotificationOutbox`+`TicketEvent`+`TicketKnowledge`
+  (detached, not deleted — see below)→`Ticket` (if `tickets`), then
+  `ConsumableIssue`→`Consumable` (if `consumables`), then
+  `AssetHistory`→`Asset` (if `assets`, already pre-filtered to
   non-blocked rows by the plan), then — after nulling `Ticket.employee_id`
   for any surviving tickets, same reasoning as `employees_delete()` — 
   `Employee` (if `employees`, already pre-filtered to asset-free rows).
@@ -3228,17 +3327,61 @@ independent tools live here: the selective purge below, and the full
 - **The daily auto-purge is a separate, independent implementation** —
   `_warranty_checker_loop()` in `main.py` re-implements its own fixed
   "DONE tickets older than 3 years" `NotificationOutbox` → `TicketEvent`
-  → `Ticket` delete sequence rather than calling `data_purge_execute()`
-  or `_purge_cutoff()`/`_selective_purge_plan()` — it only ever touches
-  tickets and is intentionally untouched by the selective-purge redesign.
-  Keep both in sync if the shared FK-ordering logic changes. It's wrapped
-  in its own `try/except` + `db.rollback()` on failure, separate from the
-  warranty/AV-expiry notification checks later in the same loop iteration
-  — those two run against the *same* `db` session within one `with
-  SessionLocal() as db:` block, and an uncaught exception from the purge
-  would leave that session's transaction aborted, silently skipping the
-  notification checks too. Don't merge them back into one shared `try`
-  block.
+  → `TicketKnowledge` (detached) → `Ticket` delete sequence rather than
+  calling `data_purge_execute()` or `_purge_cutoff()`/`_selective_purge_plan()`
+  — it only ever touches tickets and is intentionally untouched by the
+  selective-purge redesign. Keep both in sync if the shared FK-ordering
+  logic changes. It's wrapped in its own `try/except` + `db.rollback()`
+  on failure, separate from the warranty/AV-expiry notification checks
+  later in the same loop iteration — those two run against the *same*
+  `db` session within one `with SessionLocal() as db:` block, and an
+  uncaught exception from the purge would leave that session's
+  transaction aborted, silently skipping the notification checks too.
+  Don't merge them back into one shared `try` block.
+
+### Real production bug (2026-09-03): purging tickets 500'd — `TicketKnowledge` FK was never cleared
+
+**Reported by the user**: clicking "ลบข้อมูลที่เลือก..." (selective purge,
+`tickets` type checked) always failed with a generic 500 error page.
+
+**Root cause, confirmed by actually reproducing it** (not just inferred):
+`TicketKnowledge.source_ticket_id` FKs to `tickets.id` (AI Mode's
+similar-case corpus, indexed from resolved tickets — see "AI Mode
+knowledge base") — a third FK into `tickets`, alongside the already-handled
+`NotificationOutbox.ticket_id` and `TicketEvent.ticket_id`. **All three
+delete sites that hard-delete `Ticket` rows** — `data_purge_execute()`,
+`settings_full_reset()`, and `_warranty_checker_loop()`'s daily
+auto-purge — only ever cleared the first two, never this one. On
+Postgres/MySQL (real production, both enforce FK constraints strictly)
+this always throws an `IntegrityError` the instant a ticket with any
+knowledge row tries to delete; the app's SQLite dev DB never enforces
+FKs at all (no `PRAGMA foreign_keys=ON` anywhere), so this bug was
+invisible in local dev the whole time it existed — confirmed by
+temporarily re-enabling SQLite's FK enforcement for a reproduction test:
+without the fix, the exact same `sqlite3.IntegrityError: FOREIGN KEY
+constraint failed` fires that Postgres would throw as a 500 in production.
+
+**Fixed**: all three sites now `UPDATE ticket_knowledge SET
+source_ticket_id = NULL WHERE source_ticket_id IN (...)` immediately
+before deleting the matched `Ticket` rows — **detaching, not
+cascade-deleting** the knowledge row. This isn't just the minimal fix;
+it's the *correct* one — `TicketKnowledge`'s own docstring already says
+it's deliberately kept out of the `tickets` table specifically so
+imported/indexed repair knowledge can survive independently of any one
+ticket's lifecycle (dashboards/reports/purges). Deleting the knowledge
+row alongside the ticket would silently throw away real, still-useful
+AI-search corpus data every time an old ticket gets purged — exactly the
+kind of loss this table's own design was meant to prevent. A dangling
+`ticket_code`/`case_date` in the similar-cases panel already degrades
+gracefully: `_CANDIDATE_SQL`'s `LEFT JOIN tickets` returns NULL for a
+detached row, and the panel's own JS already falls back to "จากข้อมูล
+นำเข้า" whenever `ticket_code` is falsy (not just when `source !=
+'ticket'`) — no template change was needed.
+
+**Don't reintroduce this class of bug**: any future FK added that points
+at `tickets.id` needs to be added to all three of these delete sites,
+not just one. Grep `ForeignKey("tickets.id")` in `models.py` before
+trusting any of the three "delete tickets" code paths is complete.
 
 ## Database backup (`/settings/backup-database`)
 
@@ -3297,12 +3440,15 @@ rows while keeping the schema, users, and settings intact.
   escalated to a different word specifically so admins don't autopilot
   through it via `DELETE` muscle memory from the smaller per-row deletes).
 - **Always wipes, unconditionally**: `NotificationOutbox`, `Notification`,
-  `TicketEvent`, `Ticket`, `ConsumableIssue`, `Consumable`, `AssetHistory`,
-  `Asset`, `Employee` — in that exact order, which is the only order that
-  satisfies every FK with no cascade (`Ticket.asset_id`/`employee_id`,
-  `ConsumableIssue.consumable_id`/`asset_id`, `AssetHistory.asset_id`,
-  `Asset.employee_id` all point at rows deleted later in the sequence).
-  Don't reorder this without re-checking every FK in `models.py`.
+  `TicketEvent`, `Ticket` (with `TicketKnowledge.source_ticket_id` nulled
+  out immediately before it — detached, not cascade-deleted, see "Real
+  production bug (2026-09-03)" under "Data purge" above), `ConsumableIssue`,
+  `Consumable`, `AssetHistory`, `Asset`, `Employee` — in that exact order,
+  which is the only order that satisfies every FK with no cascade
+  (`Ticket.asset_id`/`employee_id`, `ConsumableIssue.consumable_id`/`asset_id`,
+  `AssetHistory.asset_id`, `Asset.employee_id` all point at rows deleted
+  later in the sequence). Don't reorder this without re-checking every FK
+  in `models.py`.
 - **Never touches** `User` (login accounts), `Setting` (runtime config —
   bot token, SMTP, app URL, assignment mode), `ApiToken`, `AuthAttempt`,
   `PasswordResetToken` — a reset must leave the system logged-in and
@@ -6330,7 +6476,9 @@ verifier override (still one org-wide default, unchanged); no
 
 ## Dashboard chart carousel
 
-Three-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend / Asset Status donut / Asset Type bar.
+Four-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend /
+Asset Status donut / Asset Type bar / Branch bar (the last one added
+2026-09-03, see below).
 
 - **Default state**: auto-advancing, reset fresh on every login. `ride: false`
   in the markup only stops *Bootstrap's own* auto-start — the page's own
@@ -6352,6 +6500,89 @@ Three-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend / Asset 
   guarantees "next login always starts rotating again."
 - **Chart resize**: `window.dispatchEvent(new Event('resize'))` is fired on `slid.bs.carousel` so ApexCharts inside previously-hidden slides recalculate their width correctly.
 - The pause button (`#chartPauseBtn`) toggles between play/pause icon and calls `carousel.cycle()` / `carousel.pause()`.
+
+### Branch slide added; priority chart considered and dropped; consumables usage merged into the existing stock card (2026-09-03)
+
+Real user request, right after the report-page redesign shipped the same
+session: the ตามความสำคัญ/ตามสาขา tables that had just been added to
+`/reports/tickets` were asked to move to the Dashboard instead — joining
+the existing rotating carousel as charts — plus a brand-new consumables-
+usage view in the same spirit. What actually shipped, after two rounds of
+the user reviewing the real result and asking for changes, is narrower
+than the first pass: **only the branch chart ended up as a new carousel
+slide.** Both tables were removed from `report_tickets.html`/
+`report_tickets()` entirely either way (see "Report page" → "Written-
+report redesign" above) — never left duplicated in both places at any
+point.
+
+- **Branch (new carousel slide, bar chart)** — **this month's** ticket
+  volume (`Ticket.created_at >= month_start`, the same `month_start` the
+  IATF metrics block in `dashboard()` already computes) regardless of
+  open/closed status — a volume/hotspot view ("which branch is filing
+  the most tickets this month"), not a backlog view, so closed tickets
+  still count here. No fixed small enum of branch names to hardcode a
+  color map for (branch is admin-managed free text) — cycles through a
+  shared `PALETTE` array of 10 colors by index instead, same pattern this
+  file's asset-type/asset-status charts use for their own fixed enums,
+  just without a fixed keyset.
+- **Priority donut was built, then explicitly dropped** — a first pass
+  added a 5th "ใบแจ้งซ่อมตามความสำคัญ" donut slide (currently-open tickets,
+  broken down ด่วน/ปกติ/ต่ำ). Shown the real result, the user pointed out
+  its single most useful number — the ด่วน (high-priority, open) count —
+  is **exactly** `urgent_count`, the value already shown in the red
+  "งานเร่งด่วน N" badge above the fold on this same page (confirmed: same
+  filter, `Ticket.priority == Priority.HIGH` + `status.in_(OPEN_STATES)`,
+  just aggregated differently). A whole carousel slide whose main number
+  already exists elsewhere on the same page, for the sake of also
+  showing the much-less-actionable ปกติ/ต่ำ split, wasn't judged worth the
+  space — removed outright, not merely hidden or disabled. **Don't
+  re-add this without addressing that overlap first** (e.g. only if the
+  ปกติ/ต่ำ breakdown itself becomes something the user actually wants to
+  see, not as a rationale to reintroduce the ด่วน slice redundantly).
+- **Consumables usage did NOT become a 6th carousel slide** — a first
+  pass built it as a standalone horizontal-bar chart slide (top 10 items
+  by quantity issued this month), but the user asked for it to be merged
+  with the pre-existing "สต็อกวัสดุสิ้นเปลือง" sidebar card instead of
+  living as a separate widget in a separate part of the page. Landed as
+  **two Bootstrap tabs inside that one card** (renamed "วัสดุสิ้นเปลือง"):
+  "ใกล้หมด" (the original low-stock list, unchanged content/logic) and
+  "ใช้มากสุด" (new — `consumable_usage_items`, top 10 by
+  `SUM(ConsumableIssue.qty)` `GROUP BY` item, `issued_at >= month_start`,
+  rendered as the same list-with-badge visual language as the existing
+  tab, not a chart). Deliberately still a distinct *question* from
+  "ใกล้หมด" (remaining inventory vs. actual consumption this month) —
+  only the presentation merged, not the underlying data or its meaning.
+  `dashboard()`'s `chart_data` no longer has a `consumable_usage` key at
+  all — that data now reaches the template as a plain `consumable_usage_items`
+  list (same shape/pattern as the pre-existing `low_stock_items`), not
+  through the JSON blob the ApexCharts slides read from.
+- **Empty-state handling**: the branch slide gets the same treatment as
+  the pre-existing 3 slides lacked — `renderEmptyChart(elId, message)`
+  renders a centered muted "ยังไม่มีใบแจ้งซ่อมในเดือนนี้" message instead of
+  calling `.render()` on an empty series, since (unlike asset counts,
+  which are essentially never zero) a small/new org can genuinely have
+  no tickets at all this month. The "ใช้มากสุด" tab has its own
+  plain-Jinja `{% else %}` empty message, matching how "ใกล้หมด" already
+  handled its own empty case.
+- **Carousel indicator count**: 3 → 4 (`data-bs-slide-to="0"` through
+  `"3"`) — a fixed, hand-written list in the markup (this carousel has
+  never been built from a Jinja loop), so adding a future slide needs the
+  same manual indicator-button addition, easy to forget.
+
+**Tested**: end-to-end via `TestClient` against a real temp SQLite DB —
+the branch slide heading renders and the priority slide/`#chart-priority`/
+`#chart-consumables` elements are confirmed absent; the carousel has
+exactly 4 indicators; the `chart_data` JSON payload carries the correct
+branch value for seeded data (checked via the `ensure_ascii`-escaped Thai
+string `tojson` actually emits, not the literal UTF-8 text, since this is
+inside a `<script>` JSON blob); the "วัสดุสิ้นเปลือง" card renders both the
+"ใกล้หมด" and "ใช้มากสุด" tabs with real seeded content (this part *is*
+literal UTF-8 text, being plain Jinja list markup, not a JSON blob); the
+priority/branch tables are confirmed still gone from `/reports/tickets`.
+**Not tested**: the actual rendered branch chart, tab-switching
+interaction, and full carousel auto-rotation in a live browser (no GUI
+display this session, same limitation as the report-page redesign
+above) — confirm on a real machine before relying on this.
 
 ## Long tables & scroll-to-top button
 
@@ -7321,6 +7552,39 @@ installer, just repointed at `{app}\Dashboard\...`).
   paused, since `sessionStorage` alone only resets on tab close, not on
   logout/login. This is what makes "next login always starts rotating
   again" actually true instead of just usually true.
+- Don't re-add a priority or branch breakdown table to
+  `/reports/tickets`/`report_tickets.html` — see "Report page" →
+  "Written-report redesign" and "Dashboard chart carousel" → "Branch
+  slide added; priority chart considered and dropped...". Branch moved
+  to the Dashboard carousel as a live (not period-filtered) chart at the
+  user's explicit request; priority was tried the same way and then
+  removed. Don't bring either back to the report page on the theory that
+  a period-scoped version would also be useful without checking with the
+  user first — this was a deliberate move, not an oversight.
+- Don't re-add a "ตามความสำคัญ" (priority) donut chart to the Dashboard —
+  see the same section. It was built, shown to the user, and explicitly
+  removed: its main number (open + ด่วน count) already duplicates the
+  `urgent_count` badge shown above the fold on the same page. If asked to
+  revisit this, address the overlap with that badge first rather than
+  reintroducing the same duplication.
+- Don't add a consumables-usage chart back to the carousel as its own
+  slide — see the same section. It was tried that way first, then merged
+  into the pre-existing "วัสดุสิ้นเปลือง" sidebar card as a second
+  ("ใช้มากสุด") tab at the user's request, specifically to avoid splitting
+  consumables information across two separate places on the same page.
+- Don't add a new carousel slide without also adding its
+  `data-bs-slide-to` indicator button — see "Dashboard chart carousel".
+  The indicator list is a fixed, hand-written sequence in the markup, not
+  generated from a loop; a new slide with no matching indicator still
+  shows up when cycled to, it just has no matching dot. The current count
+  is 4 (`0`-`3`); update the count in this file's own carousel writeup
+  too if it changes.
+- Don't skip the empty-state fallback (`renderEmptyChart()` for a
+  carousel chart, or a plain Jinja `{% else %}` message for a plain list
+  like "ใช้มากสุด") when adding a new dashboard widget whose data can
+  plausibly be zero for a small/new org — see "Dashboard chart carousel".
+  An empty ApexCharts series renders as a blank or broken-looking chart,
+  not as "no data yet."
 - Don't move `verified_by` autocomplete history to the server — it lives in
   `localStorage` (`verified_by_history`) by design so it's per-browser with
   zero backend cost.
@@ -7427,9 +7691,33 @@ installer, just repointed at `{app}\Dashboard\...`).
   unguarded delete on a referenced row 500s instead of failing cleanly.
   `asset_delete()` and `employees_delete()` both check first; copy that
   pattern for any new hard-delete route. Bulk deletes have the same
-  requirement — `data_purge_execute()` clears `NotificationOutbox` then
-  `TicketEvent` before deleting `Ticket` rows; forgetting either child
-  table 500s the whole purge.
+  requirement — `data_purge_execute()` clears `NotificationOutbox`,
+  `TicketEvent`, and `TicketKnowledge.source_ticket_id` before deleting
+  `Ticket` rows; forgetting any of the three 500s the whole purge (real
+  production bug, 2026-09-03 — see "Data purge").
+- Don't add a new FK pointing at `tickets.id` without updating **all
+  three** ticket-deleting sites — `data_purge_execute()`,
+  `settings_full_reset()`, and `_warranty_checker_loop()`'s daily
+  auto-purge in `main.py` — see "Data purge" → "Real production bug
+  (2026-09-03)". `TicketKnowledge.source_ticket_id` was missed from all
+  three when that column was added, and stayed invisible for a long time
+  because the SQLite dev DB never enforces FK constraints at all (only
+  Postgres/MySQL, i.e. real production, do) — grep
+  `ForeignKey("tickets.id")` in `models.py` before trusting any of these
+  three routes is complete.
+- Don't cascade-delete `TicketKnowledge` rows when their source ticket is
+  purged — null out `source_ticket_id` instead (all three sites already
+  do this). The whole point of that table's separation from `Ticket` is
+  that AI Mode's similar-case corpus survives independently of any one
+  ticket's lifecycle; deleting it alongside the ticket throws away real,
+  reusable repair knowledge for no benefit.
+- Don't remove the SQLite branch from `_elapsed_seconds_expr()` (added
+  2026-09-03) — see "Report page" → "Written-report redesign". Without
+  it, every MTTR-computing route (`/reports/tickets`, the dashboard)
+  500s against the SQLite dev DB, which is why this route went untested
+  end-to-end for so long. Production is unaffected either way (Postgres/
+  MySQL both already had their own branch), but removing it silently
+  reopens that dev-testability gap.
 - Don't let the selective purge (`_selective_purge_plan()`) delete an
   asset or employee it hasn't confirmed is actually free to go — see
   "Data purge". An asset still referenced by a surviving ticket/

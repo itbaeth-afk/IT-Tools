@@ -1927,10 +1927,15 @@
                     <input type="date" class="form-control form-control-sm" name="purge_before" id="purgeBeforeInput"
                            value="{{ purge_before }}">
                   </div>
-                  <div class="col-auto">
+                  <div class="col-auto d-flex align-items-center gap-1">
                     <button type="button" class="btn btn-sm btn-link p-0"
                             onclick="document.getElementById('purgeBeforeInput').value='{{ purge_iatf_hint.strftime('%Y-%m-%d') if purge_iatf_hint }}'">
                       ใช้เกณฑ์ IATF (ก่อน {{ purge_iatf_hint.strftime('%d/%m/%Y') if purge_iatf_hint }})
+                    </button>
+                    <button type="button" class="btn btn-sm btn-link text-muted p-0" data-bs-toggle="tooltip"
+                            data-bs-placement="top"
+                            title="มาตรฐาน IATF 16949 กำหนดให้เก็บบันทึกข้อมูลย้อนหลังอย่างน้อย 3 ปี — กดปุ่มนี้เพื่อกรอกวันที่ให้อัตโนมัติ ลบเฉพาะข้อมูลที่เก่ากว่า 3 ปีเท่านั้น ข้อมูลใหม่กว่านั้นจะไม่ถูกลบ">
+                      <i class="bi bi-info-circle" aria-hidden="true"></i>
                     </button>
                   </div>
                 </div>

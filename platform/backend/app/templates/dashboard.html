@@ -295,6 +295,24 @@
           <div id="chart-asset-type"></div>
         </div>
       </div>
+
+      {# Moved here from /reports/tickets (2026-09-03) — a live snapshot
+         (this month's ticket volume), not a period-filtered table, so it
+         belongs with the other "right now" overview charts instead of
+         the historical report page. Priority was dropped (not added
+         here at all) after the user pointed out it mostly duplicated the
+         "งานเร่งด่วน" badge already above the fold; consumables usage was
+         merged into the sidebar "วัสดุสิ้นเปลือง" card as a second tab
+         instead of a separate slide here — see that card's own comment. #}
+      <div class="carousel-item">
+        <div class="chart-slide">
+          <div class="chart-head">
+            <h2><i class="bi bi-geo-alt-fill text-primary"></i> ใบแจ้งซ่อมตามสาขา</h2>
+            <small class="text-muted">เดือนนี้</small>
+          </div>
+          <div id="chart-branch"></div>
+        </div>
+      </div>
     </div>
 
     <button class="carousel-control-prev" type="button" data-bs-target="#chartCarousel" data-bs-slide="prev">
@@ -311,6 +329,7 @@
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="0" class="active"></button>
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="1"></button>
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="2"></button>
+      <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="3"></button>
     </div>
   </div>
 </div>
@@ -406,36 +425,76 @@
       </div>
     </div>
 
-    {# === Consumables stock === #}
+    {# === Consumables: stock (ใกล้หมด) + usage (ใช้มากสุด) in one card ===
+       Two tabs instead of two separate widgets (a sidebar list here, a
+       carousel chart elsewhere) -- merged into one place at the user's
+       request, since both answer closely related "what's happening with
+       consumables" questions. #}
     <div class="card mt-3">
       <div class="card-body">
-        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-          <h2 class="card-title mb-0"><i class="bi bi-box-seam"></i> สต็อกวัสดุสิ้นเปลือง</h2>
+        <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+          <h2 class="card-title mb-0"><i class="bi bi-box-seam"></i> วัสดุสิ้นเปลือง</h2>
           <a href="/consumables" class="btn btn-sm btn-outline-secondary">ดูทั้งหมด</a>
         </div>
-        <p class="small text-muted mb-2">
-          รวม {{ total_consumable_types }} รายการ ·
-          {% if low_stock_count %}
-            <span class="text-warning-emphasis fw-semibold">ใกล้หมด {{ low_stock_count }} รายการ</span>
-          {% else %}
-            ไม่มีรายการใกล้หมด ✓
-          {% endif %}
-        </p>
-        {% if low_stock_items %}
-        <ul class="list-unstyled mb-0">
-          {% for it in low_stock_items %}
-          <li class="d-flex justify-content-between align-items-center py-1 {% if not loop.last %}border-bottom{% endif %}">
-            <a href="/consumables/{{ it.id }}" class="text-decoration-none text-reset text-truncate me-2">
-              {{ it.name }}
-              {% if it.brand or it.model %}<small class="text-muted">— {{ it.brand or '' }} {{ it.model or '' }}</small>{% endif %}
-            </a>
-            <span class="badge bg-warning text-dark">{{ it.stock_qty }} {{ it.unit }}</span>
+
+        <ul class="nav nav-pills mb-2" role="tablist">
+          <li class="nav-item">
+            <button class="nav-link active" data-bs-toggle="tab"
+                    data-bs-target="#consumables-low-stock" type="button" role="tab">
+              ใกล้หมด
+            </button>
           </li>
-          {% endfor %}
+          <li class="nav-item">
+            <button class="nav-link" data-bs-toggle="tab"
+                    data-bs-target="#consumables-usage" type="button" role="tab">
+              ใช้มากสุด
+            </button>
+          </li>
         </ul>
-        {% elif total_consumable_types == 0 %}
-        <p class="text-muted mb-0">ยังไม่มีรายการ — <a href="/consumables">เพิ่มที่หน้าวัสดุสิ้นเปลือง</a></p>
-        {% endif %}
+
+        <div class="tab-content">
+          <div class="tab-pane fade show active" id="consumables-low-stock" role="tabpanel">
+            <p class="small text-muted mb-2">
+              รวม {{ total_consumable_types }} รายการ ·
+              {% if low_stock_count %}
+                <span class="text-warning-emphasis fw-semibold">ใกล้หมด {{ low_stock_count }} รายการ</span>
+              {% else %}
+                ไม่มีรายการใกล้หมด ✓
+              {% endif %}
+            </p>
+            {% if low_stock_items %}
+            <ul class="list-unstyled mb-0">
+              {% for it in low_stock_items %}
+              <li class="d-flex justify-content-between align-items-center py-1 {% if not loop.last %}border-bottom{% endif %}">
+                <a href="/consumables/{{ it.id }}" class="text-decoration-none text-reset text-truncate me-2">
+                  {{ it.name }}
+                  {% if it.brand or it.model %}<small class="text-muted">— {{ it.brand or '' }} {{ it.model or '' }}</small>{% endif %}
+                </a>
+                <span class="badge bg-warning text-dark">{{ it.stock_qty }} {{ it.unit }}</span>
+              </li>
+              {% endfor %}
+            </ul>
+            {% elif total_consumable_types == 0 %}
+            <p class="text-muted mb-0">ยังไม่มีรายการ — <a href="/consumables">เพิ่มที่หน้าวัสดุสิ้นเปลือง</a></p>
+            {% endif %}
+          </div>
+
+          <div class="tab-pane fade" id="consumables-usage" role="tabpanel">
+            <p class="small text-muted mb-2">10 อันดับที่เบิกมากที่สุดในเดือนนี้</p>
+            {% if consumable_usage_items %}
+            <ul class="list-unstyled mb-0">
+              {% for it in consumable_usage_items %}
+              <li class="d-flex justify-content-between align-items-center py-1 {% if not loop.last %}border-bottom{% endif %}">
+                <a href="/consumables/{{ it.id }}" class="text-decoration-none text-reset text-truncate me-2">{{ it.name }}</a>
+                <span class="badge text-bg-info">{{ it.qty }} {{ it.unit }}</span>
+              </li>
+              {% endfor %}
+            </ul>
+            {% else %}
+            <p class="text-muted mb-0">ยังไม่มีการเบิกวัสดุในเดือนนี้</p>
+            {% endif %}
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -577,6 +636,43 @@ new ApexCharts(document.getElementById('chart-asset-type'), {
   grid: { borderColor: TOK.hairline, strokeDashArray: 4 },
   tooltip: { y: { formatter: (v) => v + ' เครื่อง' } },
 }).render();
+
+// A rotating palette for charts whose category names are open-ended
+// (branches, consumable item names) rather than a fixed small enum like
+// asset type/status, so there's no fixed name->color map to maintain.
+const PALETTE = ['#2563eb', '#0ea5e9', '#7c3aed', '#14b8a6', '#ec4899',
+                  '#f97316', '#eab308', '#64748b', '#10b981', '#a78bfa'];
+
+// Renders a friendly "nothing to show yet" message in place of a chart
+// that would otherwise be empty -- an empty ApexCharts donut/bar reads as
+// broken, not as "no data this month" (a real state for a small org).
+function renderEmptyChart(elId, message) {
+  const el = document.getElementById(elId);
+  el.innerHTML = `<div class="d-flex align-items-center justify-content-center text-muted small" style="height:280px;">${message}</div>`;
+}
+
+// ---- Slide 4: Branch bar (this month) ----
+const branchData = CHART.by_branch.filter(d => d.value > 0);
+if (branchData.length) {
+  new ApexCharts(document.getElementById('chart-branch'), {
+    chart: { type: 'bar', height: 320, toolbar: { show: false },
+             fontFamily: 'Sarabun, system-ui, sans-serif',
+             animations: { speed: 500 } },
+    series: [{ name: 'จำนวน', data: branchData.map(d => d.value) }],
+    xaxis: { categories: branchData.map(d => d.name),
+             labels: { style: { colors: TOK.muted } },
+             axisBorder: { color: TOK.hairline }, axisTicks: { color: TOK.hairline } },
+    yaxis: { labels: { style: { colors: TOK.muted }, formatter: (v) => Math.round(v) } },
+    plotOptions: { bar: { borderRadius: 8, columnWidth: '55%', distributed: true } },
+    colors: branchData.map((_, i) => PALETTE[i % PALETTE.length]),
+    dataLabels: { enabled: true, style: { fontSize: '13px', fontWeight: 600, colors: [TOK.ink] }, offsetY: -20 },
+    legend: { show: false },
+    grid: { borderColor: TOK.hairline, strokeDashArray: 4 },
+    tooltip: { y: { formatter: (v) => v + ' ใบ' } },
+  }).render();
+} else {
+  renderEmptyChart('chart-branch', 'ยังไม่มีใบแจ้งซ่อมในเดือนนี้');
+}
 
 // ---- Pause / play toggle — auto-rotates by default each login ---------
 // data-bs-ride="false" in markup prevents Bootstrap's own auto-start; we

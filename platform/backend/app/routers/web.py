@@ -299,9 +299,18 @@ def _elapsed_seconds_expr(db: Session, start_col, end_col):
     """Portable `end_col - start_col` in seconds. MySQL has no interval
     subtraction on DATETIME columns (needs TIMESTAMPDIFF); Postgres has no
     TIMESTAMPDIFF function (needs EXTRACT(EPOCH FROM ...) on an interval), so
-    this branches on the live dialect rather than picking one syntax."""
-    if db.get_bind().dialect.name == "postgresql":
+    this branches on the live dialect rather than picking one syntax.
+    SQLite (dev only, never production -- see CLAUDE.md "Database dialect
+    support") has neither; `julianday()` gives a fractional day count for
+    any datetime, so the difference times 86400 is seconds. Previously
+    missing entirely, which silently 500'd every SQLite-backed MTTR query
+    (`/reports/tickets`, the dashboard) -- found while writing a real
+    end-to-end test for the report page, not from a bug report."""
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
         return func.extract("epoch", end_col - start_col)
+    if dialect == "sqlite":
+        return (func.julianday(end_col) - func.julianday(start_col)) * 86400.0
     return func.timestampdiff(text("SECOND"), start_col, end_col)
 
 
@@ -1827,6 +1836,20 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
     low_stock_count = db.query(func.count(Consumable.id)).filter(
         Consumable.stock_qty <= Consumable.low_stock_threshold,
     ).scalar() or 0
+    # "ใช้มากสุด" tab in the same card, right next to "ใกล้หมด" -- a
+    # distinct, complementary question (what's actually being consumed
+    # this month, not what's running low) merged into one widget rather
+    # than a separate carousel chart, per the user's explicit request.
+    consumable_usage_items = [
+        {"id": cid, "name": name, "unit": unit, "qty": int(qty)}
+        for cid, name, unit, qty in
+        db.query(Consumable.id, Consumable.name, Consumable.unit, func.sum(ConsumableIssue.qty))
+          .join(ConsumableIssue, ConsumableIssue.consumable_id == Consumable.id)
+          .filter(ConsumableIssue.issued_at >= month_start)
+          .group_by(Consumable.id, Consumable.name, Consumable.unit)
+          .order_by(func.sum(ConsumableIssue.qty).desc())
+          .limit(10).all()
+    ]
 
     # --- Expiring-asset lists for the warranty / Antivirus slide ---
     # The user renews antivirus per-department, so they want a sortable list
@@ -1955,6 +1978,23 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             for t, n in db.query(Asset.asset_type, func.count(Asset.id))
                          .group_by(Asset.asset_type).all()
         ],
+        # Moved here from the /reports/tickets page (2026-09-03, at the
+        # user's request) — a live snapshot instead of a period-filtered
+        # table, scoped to *this month's* ticket volume (a hotspot view,
+        # matching the IATF metrics' month_start scoping just above). A
+        # matching "by priority" chart was built the same way but then
+        # dropped entirely -- the user pointed out its most important
+        # slice (ด่วน / high-priority open count) just duplicated the
+        # urgent_count badge already shown above the fold, so a whole
+        # donut chart for it wasn't worth the space. Don't re-add it
+        # without addressing that overlap.
+        "by_branch": [
+            {"name": b or "ไม่ระบุสาขา", "value": int(n)}
+            for b, n in db.query(Ticket.branch, func.count(Ticket.id))
+                          .filter(Ticket.created_at >= month_start)
+                          .group_by(Ticket.branch)
+                          .order_by(func.count(Ticket.id).desc()).all()
+        ],
     }
 
     return templates.TemplateResponse(
@@ -1979,6 +2019,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             total_assets=total_assets,
             total_consumable_types=total_consumable_types,
             low_stock_items=low_stock_items,
+            consumable_usage_items=consumable_usage_items,
             low_stock_count=low_stock_count,
             pending=pending,
             warranty_expiring=warranty_expiring,
@@ -2797,6 +2838,65 @@ def _report_period(
     return ps, pe, f"{months_th[m]} {y + 543}", m, y
 
 
+def _previous_report_period(
+    period_start: datetime, period_end: datetime, month: int | None, year: int | None,
+) -> tuple[datetime, datetime]:
+    """The comparison window shown as "เทียบกับช่วงก่อนหน้า" on the report.
+    Month mode compares against the actual previous calendar month (what an
+    admin means by "last month", not just an equal-length window, since
+    months don't all have the same day count); date-range mode has no
+    named "previous month" to fall back to, so it uses an equal-duration
+    window immediately before the selected range instead."""
+    if month and year:
+        pm, py = (12, year - 1) if month == 1 else (month - 1, year)
+        ps = datetime(py, pm, 1)
+        pe = datetime(py + 1, 1, 1) if pm == 12 else datetime(py, pm + 1, 1)
+        return ps, pe
+    duration = period_end - period_start
+    return period_start - duration, period_start
+
+
+def _report_summary_text(
+    label_period: str, selected_branch: str, total: int, done_count: int,
+    mttr_minutes: int | None, missing_root_cause: int,
+) -> str:
+    """The "บทสรุปผู้บริหาร" paragraph at the top of the printed report --
+    plain-language sentences instead of only tiles/tables, so the report
+    reads as an actual written summary rather than a raw stats dump."""
+    scope = f" ที่สาขา{selected_branch}" if selected_branch else ""
+    if total == 0:
+        return f"ไม่มีใบแจ้งซ่อมในช่วง{label_period}{scope}"
+    done_pct = round(done_count / total * 100)
+    parts = [f"ในช่วง{label_period}{scope} มีใบแจ้งซ่อมทั้งหมด {total} ใบ ปิดงานแล้ว {done_count} ใบ ({done_pct}%)"]
+    if mttr_minutes is not None:
+        mttr_text = (f"{mttr_minutes // 60} ชั่วโมง {mttr_minutes % 60} นาที"
+                     if mttr_minutes >= 60 else f"{mttr_minutes} นาที")
+        parts.append(f"เวลาซ่อมเฉลี่ย (MTTR) {mttr_text}")
+    if missing_root_cause > 0:
+        parts.append(f"มีใบงานที่ปิดแล้วแต่ยังไม่ระบุสาเหตุ {missing_root_cause} ใบ")
+    return " ".join(parts)
+
+
+def _pct_change(current: float, previous: float, lower_is_better: bool = False) -> dict:
+    """A "เทียบกับช่วงก่อนหน้า" badge for one KPI. `lower_is_better` colors a
+    decrease green (e.g. MTTR, downtime, missing-root-cause count) instead
+    of the default neutral grey used for plain volume metrics (total
+    tickets, closed count) where "more" or "less" isn't inherently good or
+    bad on its own."""
+    if not previous:
+        return {"text": None if not current else "ช่วงก่อนหน้าไม่มีข้อมูลเทียบ", "css": "text-muted"}
+    pct = round((current - previous) / previous * 100)
+    if pct == 0:
+        return {"text": "เท่าช่วงก่อนหน้า", "css": "text-muted"}
+    arrow = "▲" if pct > 0 else "▼"
+    text = f"{arrow} {abs(pct)}% จากช่วงก่อนหน้า"
+    if not lower_is_better:
+        css = "text-muted"
+    else:
+        css = "text-danger" if pct > 0 else "text-success"
+    return {"text": text, "css": css}
+
+
 @router.get("/reports/tickets", response_class=HTMLResponse)
 def report_tickets(
     request: Request, db: Session = Depends(get_db),
@@ -2815,38 +2915,72 @@ def report_tickets(
     # Validate branch param against DB values; ignore if not found
     selected_branch = branch if branch and any(b.name == branch for b in all_branches) else ""
 
-    def _period_filter(q):
-        q = q.filter(Ticket.created_at >= period_start,
-                     Ticket.created_at < period_end)
+    def _period_filter(q, ps=period_start, pe=period_end):
+        q = q.filter(Ticket.created_at >= ps, Ticket.created_at < pe)
         if selected_branch:
             q = q.filter(Ticket.branch == selected_branch)
         return q
 
-    # ── SQL aggregations (no Python loops) ──────────────────────────────────
-    total = _period_filter(db.query(func.count(Ticket.id))).scalar() or 0
-
-    done_count = _period_filter(
-        db.query(func.count(Ticket.id))
-    ).filter(Ticket.status == TicketStatus.DONE).scalar() or 0
-
-    # MTTR = avg(resolved_at - created_at) in seconds. Results with
-    # count_in_mttr=False (TicketResultOption, e.g. "งานซ้ำ") are excluded.
-    # Portable across MySQL/Postgres via _elapsed_seconds_expr().
     mttr_excluded = _mttr_excluded_result_values(db)
+    root_cause_excluded = _root_cause_excluded_result_values(db)
     _elapsed_seconds = _elapsed_seconds_expr(db, Ticket.created_at, Ticket.resolved_at)
-    mttr_seconds = _period_filter(
-        db.query(func.avg(_elapsed_seconds))
-    ).filter(
-        Ticket.status == TicketStatus.DONE,
-        Ticket.resolved_at.isnot(None),
-        Ticket.result.notin_(mttr_excluded),
-    ).scalar()
-    mttr_minutes = round(mttr_seconds / 60) if mttr_seconds else None
 
-    # total_downtime: duplicates have NULL downtime_minutes so they're excluded by SUM naturally.
-    total_downtime = _period_filter(
-        db.query(func.coalesce(func.sum(Ticket.downtime_minutes), 0))
-    ).scalar() or 0
+    def _report_kpis(ps: datetime, pe: datetime) -> dict:
+        """The headline numbers for one period (current or previous) --
+        factored out so "เทียบกับช่วงก่อนหน้า" runs the exact same
+        aggregation logic twice instead of a second, easy-to-drift copy."""
+        total_ = _period_filter(db.query(func.count(Ticket.id)), ps, pe).scalar() or 0
+        done_ = _period_filter(
+            db.query(func.count(Ticket.id)), ps, pe
+        ).filter(Ticket.status == TicketStatus.DONE).scalar() or 0
+        # MTTR = avg(resolved_at - created_at) in seconds. Results with
+        # count_in_mttr=False (TicketResultOption, e.g. "งานซ้ำ") are
+        # excluded. Portable across MySQL/Postgres via _elapsed_seconds_expr().
+        mttr_seconds_ = _period_filter(
+            db.query(func.avg(_elapsed_seconds)), ps, pe
+        ).filter(
+            Ticket.status == TicketStatus.DONE,
+            Ticket.resolved_at.isnot(None),
+            Ticket.result.notin_(mttr_excluded),
+        ).scalar()
+        # total_downtime: duplicates have NULL downtime_minutes so they're
+        # excluded by SUM naturally.
+        downtime_ = int(_period_filter(
+            db.query(func.coalesce(func.sum(Ticket.downtime_minutes), 0)), ps, pe
+        ).scalar() or 0)
+        missing_rc_ = _period_filter(
+            db.query(func.count(Ticket.id)), ps, pe
+        ).filter(
+            Ticket.status == TicketStatus.DONE,
+            Ticket.root_cause.is_(None),
+            Ticket.result.notin_(root_cause_excluded),
+        ).scalar() or 0
+        return {
+            "total": total_, "done_count": done_,
+            "mttr_minutes": round(mttr_seconds_ / 60) if mttr_seconds_ else None,
+            "total_downtime": downtime_, "missing_root_cause": missing_rc_,
+        }
+
+    current_kpis = _report_kpis(period_start, period_end)
+    total = current_kpis["total"]
+    done_count = current_kpis["done_count"]
+    mttr_minutes = current_kpis["mttr_minutes"]
+    total_downtime = current_kpis["total_downtime"]
+    missing_root_cause = current_kpis["missing_root_cause"]
+
+    prev_start, prev_end = _previous_report_period(period_start, period_end, month, year)
+    prev_kpis = _report_kpis(prev_start, prev_end)
+    kpi_comparisons = {
+        "total": _pct_change(total, prev_kpis["total"]),
+        "done_count": _pct_change(done_count, prev_kpis["done_count"]),
+        "mttr_minutes": _pct_change(mttr_minutes or 0, prev_kpis["mttr_minutes"] or 0, lower_is_better=True),
+        "total_downtime": _pct_change(total_downtime, prev_kpis["total_downtime"], lower_is_better=True),
+        "missing_root_cause": _pct_change(missing_root_cause, prev_kpis["missing_root_cause"], lower_is_better=True),
+    }
+
+    summary_text = _report_summary_text(
+        label_period, selected_branch, total, done_count, mttr_minutes, missing_root_cause
+    )
 
     # Top root causes — GROUP BY in SQL
     top_causes = _period_filter(
@@ -2917,6 +3051,9 @@ def report_tickets(
         open_count=total - done_count,
         mttr_minutes=mttr_minutes,
         total_downtime=int(total_downtime),
+        missing_root_cause=missing_root_cause,
+        summary_text=summary_text,
+        kpi_comparisons=kpi_comparisons,
         top_causes=top_causes,
         by_category=by_category,
         result_breakdown=result_breakdown,
@@ -3737,6 +3874,14 @@ def data_purge_execute(
         db.query(TicketEvent).filter(TicketEvent.ticket_id.in_(plan["ticket_ids"])).delete(
             synchronize_session=False
         )
+        # TicketKnowledge.source_ticket_id FKs here too (AI Mode's similar-
+        # case corpus, indexed from resolved tickets) -- null it out rather
+        # than deleting the knowledge row: the whole point of that table is
+        # to survive independently of the ticket's own lifecycle, so a
+        # purge should detach it, not throw away real repair knowledge.
+        db.query(TicketKnowledge).filter(TicketKnowledge.source_ticket_id.in_(plan["ticket_ids"])).update(
+            {"source_ticket_id": None}, synchronize_session=False
+        )
         deleted["tickets"] = db.query(Ticket).filter(Ticket.id.in_(plan["ticket_ids"])).delete(
             synchronize_session=False
         )
@@ -4026,6 +4171,9 @@ def settings_full_reset(
     db.query(NotificationOutbox).delete(synchronize_session=False)
     db.query(Notification).delete(synchronize_session=False)
     db.query(TicketEvent).delete(synchronize_session=False)
+    # Same reasoning as the selective purge: detach, don't cascade-delete,
+    # the AI knowledge corpus -- it's designed to outlive individual tickets.
+    db.query(TicketKnowledge).update({"source_ticket_id": None}, synchronize_session=False)
     db.query(Ticket).delete(synchronize_session=False)
     db.query(ConsumableIssue).delete(synchronize_session=False)
     db.query(Consumable).delete(synchronize_session=False)

@@ -52,7 +52,10 @@ def _warranty_checker_loop() -> None:
     DONE tickets older than 3 years when auto_purge_enabled == "1".
     """
     from datetime import date
-    from .models import Asset, Notification, NotificationOutbox, Ticket, TicketEvent, TicketStatus, User, WebNotificationKind
+    from .models import (
+        Asset, Notification, NotificationOutbox, Ticket, TicketEvent,
+        TicketKnowledge, TicketStatus, User, WebNotificationKind,
+    )
     from .assignment import get_setting, web_notify
 
     log = logging.getLogger("uvicorn.error")
@@ -89,6 +92,12 @@ def _warranty_checker_loop() -> None:
                             # with no cascade -- see /settings/data-purge fix.
                             db.query(NotificationOutbox).filter(NotificationOutbox.ticket_id.in_(old_ids)).delete(synchronize_session=False)
                             db.query(TicketEvent).filter(TicketEvent.ticket_id.in_(old_ids)).delete(synchronize_session=False)
+                            # TicketKnowledge.source_ticket_id FKs here too --
+                            # null it out (don't delete the knowledge row),
+                            # same reasoning as /settings/data-purge.
+                            db.query(TicketKnowledge).filter(TicketKnowledge.source_ticket_id.in_(old_ids)).update(
+                                {"source_ticket_id": None}, synchronize_session=False
+                            )
                             purged = db.query(Ticket).filter(Ticket.id.in_(old_ids)).delete(synchronize_session=False)
                             db.commit()
                             log.info("Auto-purge: deleted %d DONE tickets older than 3 years", purged)

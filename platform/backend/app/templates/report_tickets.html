@@ -3,8 +3,8 @@
 {% block content %}
 <style>
 @media print {
-  .sidebar, .mobile-topbar, ._topbar, .no-print, .actions,
-  .page-header .actions, nav, .offcanvas { display: none !important; }
+  .sidebar, .mobile-topbar, .app-header, .no-print, .actions,
+  .page-header, nav, .offcanvas { display: none !important; }
   .content { margin: 0 !important; padding: 0 !important; }
   .card { break-inside: avoid; border: 1px solid #dee2e6 !important; }
   .table-responsive { overflow: visible !important; }
@@ -96,25 +96,37 @@
   {% if selected_branch %}<span class="ms-2"><i class="bi bi-geo-alt"></i> สาขา: <strong>{{ selected_branch }}</strong></span>{% endif %}
 </p>
 
+{% macro cmp_badge(cmp) %}{% if cmp and cmp.text %}<div class="small {{ cmp.css }}">{{ cmp.text }}</div>{% endif %}{% endmacro %}
+
+{# ── Executive summary — written prose, not just numbers ── #}
+<div class="card mb-4">
+  <div class="card-body">
+    <h2 class="card-title h6 text-muted"><i class="bi bi-file-text"></i> สรุปภาพรวม</h2>
+    <p class="mb-0" style="line-height:1.7;">{{ summary_text }}</p>
+  </div>
+</div>
+
 {# ── Summary cards ── #}
 <div class="row g-3 mb-4">
-  <div class="col-6 col-md-3">
+  <div class="col-6 col-md-4">
     <div class="card text-center h-100">
       <div class="card-body">
         <div class="fs-1 fw-bold text-primary">{{ total }}</div>
         <div class="text-muted small">ใบแจ้งซ่อมทั้งหมด</div>
+        {{ cmp_badge(kpi_comparisons.total) }}
       </div>
     </div>
   </div>
-  <div class="col-6 col-md-3">
+  <div class="col-6 col-md-4">
     <div class="card text-center h-100">
       <div class="card-body">
         <div class="fs-1 fw-bold text-success">{{ done_count }}</div>
         <div class="text-muted small">ปิดงานแล้ว</div>
+        {{ cmp_badge(kpi_comparisons.done_count) }}
       </div>
     </div>
   </div>
-  <div class="col-6 col-md-3">
+  <div class="col-6 col-md-4">
     <div class="card text-center h-100">
       <div class="card-body">
         {% if mttr_minutes is not none %}
@@ -127,10 +139,11 @@
           <div class="fs-1 fw-bold text-muted">—</div>
         {% endif %}
         <div class="text-muted small">MTTR (เฉลี่ยเวลาซ่อม)</div>
+        {{ cmp_badge(kpi_comparisons.mttr_minutes) }}
       </div>
     </div>
   </div>
-  <div class="col-6 col-md-3">
+  <div class="col-6 col-md-4">
     <div class="card text-center h-100">
       <div class="card-body">
         {% if total_downtime >= 60 %}
@@ -139,6 +152,16 @@
           <div class="fs-1 fw-bold text-warning">{{ total_downtime }} น.</div>
         {% endif %}
         <div class="text-muted small">รวม Downtime</div>
+        {{ cmp_badge(kpi_comparisons.total_downtime) }}
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-md-4">
+    <div class="card text-center h-100">
+      <div class="card-body">
+        <div class="fs-1 fw-bold {{ 'text-danger' if missing_root_cause else 'text-muted' }}">{{ missing_root_cause }}</div>
+        <div class="text-muted small">ยังไม่ระบุสาเหตุ (IATF)</div>
+        {{ cmp_badge(kpi_comparisons.missing_root_cause) }}
       </div>
     </div>
   </div>
