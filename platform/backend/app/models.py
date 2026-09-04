@@ -12,6 +12,7 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     LargeBinary,
@@ -21,8 +22,23 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.orm import relationship
+from pgvector.sqlalchemy import Vector
 
+from .ai_providers import EMBED_DIM
 from .database import Base
+
+# AI Mode's similar-case embedding column. A real pgvector column on
+# Postgres (the only dialect AI Mode runs on -- see CLAUDE.md "AI Mode
+# knowledge base" and its 2026-09-04 pgvector migration) so ranking can
+# happen in SQL via the `<=>` operator; on the MySQL rollback path and the
+# SQLite dev DB it falls back to plain `Text` (same JSON-encoded-list
+# storage this column used before the migration) so `create_all()` never
+# breaks on either -- `Vector`'s DDL (`VECTOR(768)`) isn't valid syntax on
+# either engine. AI Mode is gated off entirely on non-Postgres
+# (`runtime_config.ai_config()`), so nothing ever writes/reads through the
+# Text fallback in practice; it only exists so the table can still be
+# created at all when this code runs against a non-Postgres DB.
+_EmbeddingType = Vector(EMBED_DIM).with_variant(Text(), "mysql").with_variant(Text(), "sqlite")
 
 # Binary columns holding real files (signatures, logos, fonts). Plain
 # `LargeBinary` maps to MySQL BLOB, which caps at 64KB -- too small for a
@@ -634,11 +650,11 @@ class TicketKnowledge(Base):
     `tickets` table means they can never leak into dashboards, reports, or
     IATF stats.
 
-    `embedding` holds the provider's embedding vector as a JSON-encoded
-    list of floats — a portable `Text` column, so it needs no DB-native
-    vector type and `create_all()` works on MySQL/SQLite alike. Similar-case
-    search loads candidate rows and ranks them by cosine similarity in
-    Python (see `knowledge.py`); fine for this corpus size.
+    `embedding` is a real pgvector column on Postgres (see `_EmbeddingType`
+    above) — similar-case search ranks candidates in SQL via the `<=>`
+    cosine-distance operator (`knowledge.py`), not by loading rows and
+    ranking them in Python. AI Mode only runs on Postgres as of the
+    2026-09-04 migration; see CLAUDE.md "AI Mode knowledge base".
     """
     __tablename__ = "ticket_knowledge"
     id = Column(Integer, primary_key=True)
@@ -663,9 +679,39 @@ class TicketKnowledge(Base):
     embedding_provider = Column(String(20))   # "gemini" / "openai" -- recorded per row
     embedding_model = Column(String(100))
     embedding_dim = Column(Integer)
-    embedding = Column(Text)                   # JSON-encoded list[float]
+    embedding = Column(_EmbeddingType)
 
     is_active = Column(Boolean, default=True, nullable=False, index=True)
+    created_at = Column(DateTime, server_default=func.now(), index=True)
+
+
+class TicketKnowledgeFeedback(Base):
+    """One 👍/👎 per similar-case suggestion a technician actually looked at
+    on ticket_detail.html's "แผงเคสที่คล้ายกัน" panel.
+
+    Purely for a supervisor to review later (e.g. "% marked helpful" by
+    similarity-score band on Settings → AI Mode) and adjust
+    `knowledge._MIN_SIMILARITY` by hand if real usage shows it's off --
+    see CLAUDE.md's AI Mode feedback-loop plan. Deliberately NOT wired into
+    any automatic threshold tuning.
+
+    `similarity_score` is a snapshot of what was shown at the time (the
+    same 0-100 percentage the panel displays, e.g. 62.3 -- not the raw
+    0-1 cosine value), not a live join back to the knowledge row's
+    current score -- re-indexing/re-embedding later would otherwise
+    silently change what a past feedback row means.
+    `viewing_ticket_id`/`knowledge_id` are nulled
+    (never cascade-deleted) when the ticket/knowledge row they point at is
+    purged, same "detach, don't destroy" precedent as
+    `TicketKnowledge.source_ticket_id` -- see CLAUDE.md "Data purge".
+    """
+    __tablename__ = "ticket_knowledge_feedback"
+    id = Column(Integer, primary_key=True)
+    viewing_ticket_id = Column(Integer, ForeignKey("tickets.id"), index=True)
+    knowledge_id = Column(Integer, ForeignKey("ticket_knowledge.id"), index=True)
+    similarity_score = Column(Float, nullable=False)
+    helpful = Column(Boolean, nullable=False)
+    created_by = Column(String(200))
     created_at = Column(DateTime, server_default=func.now(), index=True)
 
 

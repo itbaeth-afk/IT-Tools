@@ -453,10 +453,20 @@
               <div class="mt-1"><strong>วิธีแก้:</strong> ${esc(m.solution)}</div>
             </div>
           </div>
-          <button type="button" class="btn btn-sm btn-outline-secondary flex-shrink-0"
-                  data-copy-solution="${i}" title="คัดลอกวิธีแก้">
-            <i class="bi bi-clipboard"></i>
-          </button>
+          <div class="d-flex gap-1 flex-shrink-0">
+            <button type="button" class="btn btn-sm btn-outline-secondary"
+                    data-copy-solution="${i}" title="คัดลอกวิธีแก้">
+              <i class="bi bi-clipboard"></i>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-success"
+                    data-feedback="${i}" data-helpful="1" title="เคสนี้มีประโยชน์">
+              <i class="bi bi-hand-thumbs-up"></i>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-danger"
+                    data-feedback="${i}" data-helpful="0" title="เคสนี้ไม่ตรงกับปัญหา">
+              <i class="bi bi-hand-thumbs-down"></i>
+            </button>
+          </div>
         </div>
       </div>`).join('');
     list.querySelectorAll('[data-case-toggle]').forEach(el => {
@@ -476,6 +486,29 @@
           icon.className = 'bi bi-clipboard-check';
           setTimeout(() => { icon.className = 'bi bi-clipboard'; }, 1500);
         } catch (_) { /* clipboard permission denied -- fail silently */ }
+      });
+    });
+    list.querySelectorAll('[data-feedback]').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.feedback);
+        const m = currentResults[idx];
+        const group = btn.closest('.d-flex.gap-1');
+        group.querySelectorAll('[data-feedback]').forEach(b => b.disabled = true);
+        try {
+          const body = new URLSearchParams({
+            knowledge_id: m.id,
+            viewing_ticket_id: ticketId,
+            similarity_score: m.similarity,
+            helpful: btn.dataset.helpful,
+          });
+          await fetch('/api/ai/similar-tickets/feedback', { method: 'POST', body });
+        } catch (_) {
+          // Network hiccup -- the click already gave visual feedback below,
+          // never block the rest of the panel over a failed feedback ping.
+        }
+        group.querySelectorAll('[data-feedback]').forEach(b => b.classList.add('opacity-50'));
+        btn.classList.remove('opacity-50');
       });
     });
     loadMoreBtn.classList.toggle('d-none', visibleCount >= currentResults.length);

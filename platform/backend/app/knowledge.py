@@ -3,22 +3,22 @@
 do with the result in our DB", the provider module only owns "how to talk
 to the external API".
 
-Embeddings are stored as JSON text in `ticket_knowledge.embedding` --
-MySQL 8.4 has no native vector type, so this stays engine-agnostic rather
-than reaching for pgvector (which would also break the documented MySQL
-rollback path -- see CLAUDE.md "Database dialect support"). Similar-case
+`ticket_knowledge.embedding` is a real pgvector column (Postgres only --
+see CLAUDE.md "Database dialect support" and "AI Mode knowledge base" for
+why AI Mode is gated off entirely on the MySQL rollback path and the
+SQLite dev DB, both of which fall back to a plain `Text` column that
+nothing in this module ever reads/writes in practice). Similar-case
 search pre-filters candidates in SQL (by asset type, then category, then
-the whole corpus -- see `search_similar()`) and only ranks that one
-tier's rows by cosine similarity, vectorized with numpy rather than a
-per-row Python loop -- both matter once the corpus grows past a handful
-of rows, not just the "small demo dataset" case.
+the whole corpus -- see `search_similar()`) and ranks each tier's rows in
+the SQL itself via pgvector's `<=>` cosine-distance operator, so ranking
+never pulls a tier's full candidate set into Python at all -- matters
+once the corpus grows past a handful of rows, not just the "small demo
+dataset" case.
 """
 from __future__ import annotations
 
-import json
 import logging
 
-import numpy as np
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -28,6 +28,16 @@ from .models import KnowledgeImportBatch, KnowledgeSource, Ticket, TicketKnowled
 log = logging.getLogger("uvicorn.error")
 
 _CHUNK_SIZE = 50
+
+
+def _vector_literal(vector: list[float]) -> str:
+    """pgvector's plain-text input format -- `[0.1,0.2,-0.3]`, no
+    whitespace. Used to bind a query/embedding vector into raw SQL via
+    `CAST(:vec AS vector)`, since this module talks to the DB through
+    `text()` rather than the ORM (the ORM's own `Vector` bind processor
+    only kicks in for values assigned through the ORM, never for a raw
+    SQL bind parameter)."""
+    return "[" + ",".join(repr(float(x)) for x in vector) + "]"
 
 
 def _chunks(items: list, size: int) -> list[list]:
@@ -88,11 +98,11 @@ def _write_embedding(db: Session, knowledge_id: int, vector: list[float],
                      provider: str, model: str) -> None:
     db.execute(
         text(
-            "UPDATE ticket_knowledge SET embedding = :vec, "
+            "UPDATE ticket_knowledge SET embedding = CAST(:vec AS vector), "
             "embedding_provider = :provider, embedding_model = :model, "
             "embedding_dim = :dim WHERE id = :id"
         ),
-        {"vec": json.dumps(vector), "provider": provider, "model": model,
+        {"vec": _vector_literal(vector), "provider": provider, "model": model,
          "dim": len(vector), "id": knowledge_id},
     )
 
@@ -115,7 +125,8 @@ _MIN_TIER_CANDIDATES = 5
 _CANDIDATE_SQL = (
     "SELECT k.id, k.source, k.source_ticket_id, t.code AS ticket_code, "
     "       COALESCE(t.resolved_at, t.created_at) AS case_date, "
-    "       k.problem_text, k.solution_text, k.embedding "
+    "       k.problem_text, k.solution_text, "
+    "       1 - (k.embedding <=> CAST(:qvec AS vector)) AS similarity "
     "FROM ticket_knowledge k "
     "LEFT JOIN tickets t ON t.id = k.source_ticket_id "
     "WHERE k.is_active = true AND k.embedding IS NOT NULL "
@@ -123,9 +134,19 @@ _CANDIDATE_SQL = (
 )
 
 
-def _fetch_candidates(db: Session, provider: str, extra_where: str, params: dict) -> list:
+def _fetch_candidates(db: Session, provider: str, qvec_literal: str, fetch_n: int,
+                       extra_where: str, params: dict) -> list:
+    """Ranks in SQL (`ORDER BY ... <=> ...`) and returns only the top
+    `fetch_n` rows for this tier -- `fetch_n` is always >=
+    `_MIN_TIER_CANDIDATES`, so the returned row count still correctly
+    reflects "does this tier have enough candidates to stop widening"
+    (see `search_similar()`'s tier-widening comment) without ever pulling
+    a tier's full row count into Python."""
     sql = _CANDIDATE_SQL + (f" AND {extra_where}" if extra_where else "")
-    return db.execute(text(sql), {"provider": provider, **params}).mappings().all()
+    sql += " ORDER BY k.embedding <=> CAST(:qvec AS vector) LIMIT :fetch_n"
+    return db.execute(
+        text(sql), {"provider": provider, "qvec": qvec_literal, "fetch_n": fetch_n, **params}
+    ).mappings().all()
 
 
 def search_similar(db: Session, query_text: str, limit: int = 30,
@@ -135,12 +156,12 @@ def search_similar(db: Session, query_text: str, limit: int = 30,
     should treat an empty `results` list as "nothing to show", not an
     error state.
 
-    Ranks by cosine similarity to the query vector, computed in Python
-    with numpy (MySQL has no vector operator to do this in SQL) -- but
-    only across a **pre-filtered SQL candidate set**, not the whole
-    corpus, via 3 progressively wider tiers (skipped when `asset_type`/
-    `category` are None, e.g. a manually-typed search with no ticket
-    context to scope from):
+    Ranks by cosine similarity to the query vector via pgvector's `<=>`
+    operator, computed in SQL (not Python) -- but only across a
+    **pre-filtered SQL candidate set**, not the whole corpus, via 3
+    progressively wider tiers (skipped when `asset_type`/`category` are
+    None, e.g. a manually-typed search with no ticket context to scope
+    from):
       1. same `asset_type` (e.g. "Printer") -- the tightest, most
          relevant tier, since two tickets about different equipment are
          essentially never "the same case" no matter how similar their
@@ -150,8 +171,8 @@ def search_similar(db: Session, query_text: str, limit: int = 30,
       3. the whole corpus (for this embedding provider) -- last resort.
     This both fixes relevance (never compares a printer ticket against a
     notebook ticket when enough printer cases exist) and keeps this fast
-    at real scale (ranking only ever runs over one tier's row count, not
-    every row ever indexed)."""
+    at real scale (the DB only ever ranks+returns one tier's top rows via
+    `ORDER BY ... LIMIT`, not every row ever indexed)."""
     query_text = (query_text or "").strip()
     if not query_text:
         return {"results": [], "tier": None}
@@ -169,68 +190,33 @@ def search_similar(db: Session, query_text: str, limit: int = 30,
         return {"results": [], "tier": None}
 
     provider = provider_cfg["provider"]
+    qvec_literal = _vector_literal(qvec)
+    fetch_n = max(limit, _MIN_TIER_CANDIDATES)
     rows: list = []
     tier: str | None = None
     if asset_type:
-        rows = _fetch_candidates(db, provider, "k.asset_type = :asset_type", {"asset_type": asset_type})
+        rows = _fetch_candidates(db, provider, qvec_literal, fetch_n,
+                                  "k.asset_type = :asset_type", {"asset_type": asset_type})
         tier = "device"
     if len(rows) < _MIN_TIER_CANDIDATES and category:
-        rows = _fetch_candidates(db, provider, "k.category = :category", {"category": category})
+        rows = _fetch_candidates(db, provider, qvec_literal, fetch_n,
+                                  "k.category = :category", {"category": category})
         tier = "category"
     if len(rows) < _MIN_TIER_CANDIDATES:
-        rows = _fetch_candidates(db, provider, "", {})
+        rows = _fetch_candidates(db, provider, qvec_literal, fetch_n, "", {})
         tier = "all"
 
-    scored = _rank_by_similarity(qvec, rows)
     out = []
-    for similarity, r in scored:
+    for r in rows:
+        similarity = float(r["similarity"])
         if similarity < _MIN_SIMILARITY:
-            break  # scored is sorted descending -- everything after this is worse
+            break  # rows are already ordered by distance ascending (= similarity descending)
         if len(out) >= limit:
             break
         d = dict(r)
-        d.pop("embedding", None)
         d["similarity"] = similarity
         out.append(d)
     return {"results": out, "tier": tier if out else None}
-
-
-def _rank_by_similarity(qvec: list[float], rows: list) -> list[tuple[float, dict]]:
-    """Cosine-ranks `rows` against `qvec`, descending. Vectorized with
-    numpy (one matrix multiply against every candidate at once) instead of
-    a per-row Python loop -- matters once a tier's candidate set reaches
-    into the thousands; a plain Python loop over that many ~768-dim
-    vectors is the actual bottleneck at real scale, not the SQL query
-    that gathered them."""
-    parsed: list[tuple[dict, list[float]]] = []
-    for r in rows:
-        try:
-            emb = json.loads(r["embedding"])
-        except (TypeError, ValueError):
-            continue
-        if emb:
-            parsed.append((r, emb))
-    if not parsed:
-        return []
-
-    q = np.array(qvec, dtype=np.float64)
-    q_norm = np.linalg.norm(q)
-    if q_norm == 0.0:
-        return []
-    matrix = np.array([emb for _r, emb in parsed], dtype=np.float64)
-    row_norms = np.linalg.norm(matrix, axis=1)
-    # Rows with a mismatched embedding length (shouldn't happen within one
-    # provider/model, but never trust stored data blindly) would break the
-    # matrix multiply -- guarded upstream by only ever comparing same-
-    # dimension vectors from the same provider (`embedding_provider`
-    # filter in `_CANDIDATE_SQL`), so every row here is already uniform.
-    with np.errstate(invalid="ignore", divide="ignore"):
-        sims = (matrix @ q) / (row_norms * q_norm)
-    sims = np.nan_to_num(sims, nan=0.0)
-
-    scored = [(float(sims[i]), parsed[i][0]) for i in range(len(parsed))]
-    scored.sort(key=lambda pair: pair[0], reverse=True)
-    return scored
 
 
 # === Excel import ==============================================================

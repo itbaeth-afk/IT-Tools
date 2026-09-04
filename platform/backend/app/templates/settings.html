@@ -1429,6 +1429,12 @@
   {# ===== AI Mode (supervisor only) — prototype: similar-case search ===== #}
   {% if is_supervisor %}
   <div class="tab-pane fade {% if active_tab=='ai' %}show active{% endif %}" id="tab-ai" role="tabpanel">
+    {% if not ai_dialect_supported %}
+    <div class="alert alert-warning">
+      <i class="bi bi-exclamation-triangle"></i>
+      AI Mode รองรับเฉพาะฐานข้อมูล PostgreSQL เท่านั้น — ฐานข้อมูลที่ใช้งานอยู่ตอนนี้เปิดใช้งาน AI Mode ไม่ได้
+    </div>
+    {% endif %}
     <div class="row g-3">
       <div class="col-12 col-lg-7">
 
@@ -1452,6 +1458,7 @@
                 <div class="form-check form-switch mb-0">
                   <input class="form-check-input" type="checkbox" role="switch" id="ai-enabled"
                          name="ai_enabled" value="1" {% if ai_enabled %}checked{% endif %}
+                         {% if not ai_dialect_supported %}disabled{% endif %}
                          onchange="this.form.submit()">
                   <label class="form-check-label" for="ai-enabled">เปิดใช้งาน AI Mode</label>
                 </div>
@@ -1647,6 +1654,37 @@
                   {% if b.created_at %} — {{ b.created_at.strftime('%d/%m/%Y %H:%M') }}{% endif %}</li>
               {% endfor %}
             </ul>
+            {% endif %}
+          </div>
+        </div>
+
+        {# ── ผลตอบรับจากผู้ใช้ (👍/👎 บนแผงเคสที่คล้ายกัน) ── #}
+        <div class="card mb-3">
+          <div class="card-body">
+            <h2 class="card-title h5"><i class="bi bi-hand-thumbs-up"></i> ผลตอบรับจากผู้ใช้</h2>
+            <p class="text-muted small mb-2">
+              สรุปจากปุ่ม 👍/👎 ที่เจ้าหน้าที่กดบนแผงเคสที่คล้ายกันในหน้ารายละเอียดใบงาน —
+              ใช้ประกอบการตัดสินใจปรับเกณฑ์ความใกล้เคียงขั้นต่ำด้วยตนเองเท่านั้น ระบบไม่ปรับให้อัตโนมัติ
+            </p>
+            {% if ai_feedback_bands and ai_feedback_bands | sum(attribute='total') %}
+            <div class="table-responsive">
+              <table class="table table-sm mb-0">
+                <thead><tr><th>ช่วงความใกล้เคียง</th><th class="text-end">จำนวนที่ประเมิน</th><th class="text-end">มีประโยชน์</th></tr></thead>
+                <tbody>
+                  {% for b in ai_feedback_bands %}
+                  <tr>
+                    <td>{{ b.label }}</td>
+                    <td class="text-end">{{ b.total }}</td>
+                    <td class="text-end">
+                      {% if b.pct is not none %}{{ b.pct }}% ({{ b.helpful }}/{{ b.total }}){% else %}—{% endif %}
+                    </td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% else %}
+            <div class="small text-muted">ยังไม่มีการกดผลตอบรับ</div>
             {% endif %}
           </div>
         </div>

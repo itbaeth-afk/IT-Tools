@@ -5,8 +5,16 @@ services:
   # setup. `app`'s DATABASE_URL points here since the cutover (see
   # /home/truenas_admin/.claude/plans/snappy-bouncing-dream.md); the old
   # MySQL `it_tools` DB is kept intact, untouched, as the rollback path.
+  #
+  # Image is `pgvector/pgvector:pg16` (not plain `postgres:16`) as of the
+  # 2026-09-04 AI Mode migration — same Postgres 16, plus the pgvector
+  # extension AI Mode's ticket_knowledge.embedding column needs. See
+  # CLAUDE.md "AI Mode knowledge base". `app`'s startup (_create_schema_and_seed
+  # in main.py) runs `CREATE EXTENSION IF NOT EXISTS vector` itself, but
+  # that only works if the extension's .so files are actually present in
+  # the image — the plain postgres:16 image doesn't ship them at all.
   db:
-    image: postgres:16
+    image: pgvector/pgvector:pg16
     container_name: it-tools-db
     restart: unless-stopped
     environment:

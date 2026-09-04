@@ -101,12 +101,17 @@ for local dev. The dialect-branching spots:
   doesn't match the *currently active* engine (whichever direction the
   mismatch runs), so an accidental cross-engine restore fails with a
   clear message instead of a cryptic client error.
-- **AI Mode** (similar-case search) is dialect-agnostic either way:
-  embeddings are stored as JSON text and ranked by cosine similarity in
-  Python (no pgvector, no MySQL-native vector type) — see "AI Mode
-  knowledge base". `knowledge.py`'s raw-SQL `is_active` comparison uses
-  `= true` (valid on both Postgres and MySQL; MySQL booleans are TINYINT
-  and accept it).
+- **AI Mode** (similar-case search) is **Postgres-only as of the
+  2026-09-04 pgvector migration** — `TicketKnowledge.embedding` is a real
+  pgvector column, and `runtime_config.ai_config()` force-disables
+  `enabled` on any dialect other than `postgresql`, regardless of the
+  stored `Setting` value (a stale `ai_mode_enabled=true` left over from
+  before a MySQL rollback degrades to "quietly unavailable," never a
+  500). See "AI Mode knowledge base" for the full design and why this is
+  the one deliberate exception to "every other MySQL-support code path
+  stays dialect-branched." `knowledge.py`'s raw-SQL `is_active` comparison
+  still uses `= true` (a leftover from when this module ran on both
+  dialects; harmless on Postgres, just no longer load-bearing for MySQL).
 - `pool_recycle=3600` on `create_engine()` in `database.py` — added for
   MySQL (`wait_timeout` closes idle connections server-side) but harmless
   and left in place for Postgres too.
@@ -117,10 +122,13 @@ for local dev. The dialect-branching spots:
 - `Base.metadata.create_all()` runs unconditionally at every app boot and
   creates missing *tables* (never missing columns) — dialect-correct DDL
   either way (native `BOOLEAN`/`BYTEA` on Postgres, `TINYINT(1)`/`LONGBLOB`
-  on MySQL). `TicketKnowledge.embedding` is a plain `Text` column
-  (JSON-encoded vector); an already-existing table from before this
-  column existed needs a one-time `ALTER TABLE ... ADD COLUMN embedding
-  TEXT` — see "AI Mode".
+  on MySQL). `TicketKnowledge.embedding` is a real `vector(768)` column
+  on Postgres (`Vector(EMBED_DIM).with_variant(Text(), "mysql")
+  .with_variant(Text(), "sqlite")` — see "AI Mode knowledge base"'s
+  2026-09-04 pgvector migration) — Postgres also needs `CREATE EXTENSION
+  IF NOT EXISTS vector` before `create_all()` can create this column at
+  all, which `main.py`'s `_create_schema_and_seed()` now runs itself,
+  gated on dialect.
 - **Known gap, MySQL side only**: every `ALTER TABLE ... ADD COLUMN` /
   `DROP INDEX` / `CREATE INDEX` one-liner elsewhere in this file (under
   each feature's "DB migration" heading) is written in **Postgres**
@@ -3478,17 +3486,27 @@ description, and lets legacy case data from a previous system be imported
 via Excel. This is an early prototype: scope was deliberately kept small
 (see "Things to NOT do" below for what was cut and why).
 
-**Dialect-agnostic, works the same on Postgres or MySQL** (rewritten
-2026-07, unaffected by the 2026-08 Postgres cutover) — embeddings are
-stored as a JSON-encoded list of floats in `ticket_knowledge.embedding`
-(a `Text` column) and similar-case search ranks candidates by cosine
-similarity computed in Python, vectorized with numpy
-(`knowledge._rank_by_similarity()`), so no pgvector / DB-native vector
-type is ever needed, even now that production is back on Postgres. It's
-only inactive until a supervisor configures an active provider
-(Gemini/OpenAI API key + model ids) and enables it in Settings — there's
-no `is_postgres()` gate anywhere; availability is purely
-"enabled + provider configured".
+**PostgreSQL-only as of the 2026-09-04 pgvector migration** (see
+"Postgres-only pgvector migration + human feedback loop" below for the
+full history of how this got here — it was dialect-agnostic, JSON-text +
+Python/numpy cosine ranking, from 2026-07 through 2026-09-03, deliberately
+avoiding pgvector so it worked the same on the MySQL rollback path too;
+that tradeoff was reconsidered once ranking in Python became the actual
+bottleneck at real scale). `ticket_knowledge.embedding` is now a real
+pgvector column and similar-case search ranks candidates in SQL via
+pgvector's `<=>` cosine-distance operator. `runtime_config.ai_config()`
+force-disables `enabled` on any dialect other than `postgresql`,
+regardless of the stored `Setting` value — this **is** a genuinely new
+`is_postgres()`-shaped gate, replacing the "no such gate anywhere"
+statement this section used to make. On the MySQL rollback path or the
+SQLite dev DB, AI Mode just reads as "unavailable" (a Settings-page
+banner explains why); it never 500s. Every other MySQL-support code path
+in this app (`_BigBinary`, `pool_recycle`, `_nulls_last()`, Backup/Restore's
+dialect branching, `_elapsed_seconds_expr()`) is untouched by this — AI
+Mode is the one deliberate Postgres-only exception, not a signal that the
+rest of the app is moving that direction too. Beyond the dialect gate,
+it's still only active once a supervisor configures an active provider
+(Gemini/OpenAI API key + model ids) and enables it in Settings.
 
 - **Provider restricted to Gemini or OpenAI only** — Claude and Kimi
   don't expose a public embedding API, and the whole feature is
@@ -3529,33 +3547,43 @@ means they can never leak into dashboards, reports, or IATF stats.
 `KnowledgeImportBatch` is one row per Excel import run, purely for audit
 (which file, who imported it, what column mapping was used).
 
-**`embedding` is a `Text` column on the ORM model**, holding the provider's
-vector as a JSON-encoded list of floats — portable, no DB-native vector
-type. It's written via raw SQL in `knowledge.py`
-(`_write_embedding` → `UPDATE ... SET embedding = :json`) and read back with
-`json.loads`; `search_similar()` loads the active provider's rows and ranks
-them by cosine similarity in Python (`_cosine`). Results are filtered by
-`embedding_provider` (recorded per row) — vectors from different
-providers/models aren't comparable even at the same dimension, so switching
-the active provider silently excludes old rows from search until re-indexed
-(the "สร้าง embedding ใหม่ทั้งหมด" button, `POST /settings/ai/reindex`).
+**`embedding` is a real `pgvector` column on the ORM model**
+(`models.py`'s `_EmbeddingType = Vector(EMBED_DIM).with_variant(Text(),
+"mysql").with_variant(Text(), "sqlite")` — Postgres gets a genuine
+`vector(768)` column; MySQL/SQLite fall back to plain `Text` purely so
+`create_all()` doesn't fail trying to emit `VECTOR(768)` DDL on a dialect
+that doesn't understand it — AI Mode is gated off on both anyway, so
+nothing ever reads/writes through that fallback in practice). Written via
+raw SQL in `knowledge.py` (`_write_embedding` → `UPDATE ... SET embedding
+= CAST(:vec AS vector)`, `:vec` a plain pgvector text literal built by
+`_vector_literal()`) rather than through the ORM, since the ORM's own
+`Vector` bind processor only applies to values assigned through the ORM,
+not a raw SQL bind parameter. `search_similar()` ranks in SQL via
+pgvector's `<=>` cosine-distance operator (`similarity = 1 - distance`),
+not by loading rows into Python — see "Relevance + scale overhaul" and
+"Postgres-only pgvector migration" below for the two-stage history of
+how ranking got here. Results are filtered by `embedding_provider`
+(recorded per row) — vectors from different providers/models aren't
+comparable even at the same dimension, so switching the active provider
+silently excludes old rows from search until re-indexed (the "สร้าง
+embedding ใหม่ทั้งหมด" button, `POST /settings/ai/reindex`).
 
-One-time migration on a DB whose `ticket_knowledge` predates this column
-(`create_all()` makes the table but never adds new columns):
-```bash
-docker compose exec app python -c "
-from sqlalchemy import text
-from app.database import engine
-with engine.connect() as c:
-    c.execute(text('ALTER TABLE ticket_knowledge ADD COLUMN embedding TEXT'))
-    c.commit()"
-```
+One-time migration for a Postgres DB that predates the 2026-09-04
+pgvector migration (still has the old JSON-text `Text` column) — see
+"Postgres-only pgvector migration" below for the full backfill SQL. A
+fresh install's `create_all()` (which now also runs `CREATE EXTENSION IF
+NOT EXISTS vector` first — see `main.py`'s `_create_schema_and_seed()`)
+creates the real `vector(768)` column automatically; this migration is
+only needed on an *existing* deployment upgrading in place.
+
 Embedding dimension is standardized at **768** across both providers
 (`ai_providers.EMBED_DIM`) — requested explicitly from each API
 (OpenAI's `dimensions` param, Gemini's `outputDimensionality` param) so
 vectors from either provider are the same shape, and validated on every
 embed call (`ai_providers.embed_texts()` raises if a provider returns a
-different length).
+different length). `models.py` imports this same constant
+(`from .ai_providers import EMBED_DIM`) for the `Vector(EMBED_DIM)`
+column definition — don't hardcode `768` a second time there.
 
 `Setting.value` was also widened from `String(200)` to `Text` — some
 providers' API keys run past 200 chars:
@@ -3575,9 +3603,10 @@ CREATE INDEX IF NOT EXISTS ix_ticket_knowledge_asset_type ON ticket_knowledge (a
 CREATE INDEX IF NOT EXISTS ix_ticket_knowledge_category ON ticket_knowledge (category);
 "
 ```
-Also requires `numpy` to actually be installed — a fresh
-`docker compose up -d --build app` (not a bare `restart`) after pulling
-this change, same as any other `requirements.txt` addition.
+Also requires a fresh `docker compose up -d --build app` (not a bare
+`restart`) after pulling this change, same as any other
+`requirements.txt` addition — `numpy` (the old Python-side ranking
+dependency) was replaced by `pgvector` in the 2026-09-04 migration below.
 
 ### Where the knowledge comes from
 
@@ -3621,8 +3650,8 @@ this change, same as any other `requirements.txt` addition.
 — it's for a technician actively working an *already-created* ticket, not
 someone still typing a brand-new one. Renders only when `ai_mode_available`
 (`runtime_config.ai_config(db)["enabled"]`, computed in `ticket_detail()`
-— no `is_postgres()` gate, availability is purely "enabled + provider
-configured"), both markup and `<script>` wrapped in
+— since 2026-09-04 this also folds in the Postgres-only dialect gate, see
+the pgvector migration below), both markup and `<script>` wrapped in
 `{% if ai_mode_available %}` so there's no dead network call when the
 feature is off. Staff-only is already guaranteed structurally —
 `/tickets/{id}` is never reachable from an employee_session/QR/Staff-role
@@ -3699,14 +3728,20 @@ each point below is a decision they picked, not a default):
   not a provider-calibrated constant — revisit if real usage shows it's
   off, but don't remove the floor outright, that's what let a 64%
   "match" through as if it meant something in the first place.
-- **Ranking is vectorized with numpy** (`knowledge._rank_by_similarity()`
-  — one matrix multiply of the whole tier's candidate vectors against the
-  query vector, instead of a per-row Python loop) — `numpy` is now a real
-  dependency (`requirements.txt`), needed once a tier's candidate count
-  reaches into the thousands; a plain Python loop over that many ~768-dim
-  vectors becomes the actual bottleneck at that scale, not the SQL query
-  that gathered the rows. `_cosine()` (the old scalar per-pair helper)
-  was deleted — nothing else called it.
+- **Ranking now happens in SQL, not Python** — superseded by the
+  2026-09-04 pgvector migration below. This section originally shipped
+  with ranking vectorized in Python via numpy
+  (`knowledge._rank_by_similarity()`, one matrix multiply of a tier's
+  candidate vectors against the query vector) specifically to avoid
+  pulling a tier's full row count into a per-row Python loop once a
+  tier's candidate count reached into the thousands. `_fetch_candidates()`
+  now does that same "rank without loading everything" job directly in
+  SQL instead (`ORDER BY embedding <=> ... LIMIT :fetch_n`), which is
+  strictly faster than even the vectorized-numpy version — `numpy` and
+  `_rank_by_similarity()`/`_cosine()` are gone from the codebase entirely,
+  not just this one function. The **3-tier SQL pre-filter itself is
+  unchanged** by that later migration — only the ranking step inside each
+  tier moved from Python into the same SQL query that gathers the rows.
 
 **Shows 10 at a time with "ดูเพิ่มเติม" (load more), fetches once, no
 re-embedding per click** — `search_similar()`'s default `limit` is now
@@ -3766,6 +3801,336 @@ provider — `ai_{provider}_api_key`, `ai_{provider}_embedding_model_id`,
 `ai_{provider}_chat_model_id`. Secrets follow the exact same `_sensitive()`
 "blank submit = keep existing" contract as the Telegram token / SMTP
 password.
+
+### Postgres-only pgvector migration + human feedback loop (2026-09-04, built)
+
+**Both plans (A: pgvector migration, B: feedback loop) are implemented
+and code-complete.** The design below (kept, unedited, as "Plan A"/"Plan
+B"/"Plan C") is exactly what this was built from — nothing was
+renegotiated during implementation, including the one open question
+("where do feedback stats get surfaced") which defaulted to the plan's
+own "obvious candidate" (Settings → AI Mode tab) rather than being
+re-confirmed live.
+
+**What actually shipped, matching the plan below:**
+
+- **`platform/docker-compose.yml`**: `db:` image → `pgvector/pgvector:pg16`.
+- **`requirements.txt`**: `numpy` removed, `pgvector==0.5.0` added (no
+  other new transitive dependency — the package is pure Python, no numpy
+  requirement of its own).
+- **`models.py`**: new `_EmbeddingType = Vector(EMBED_DIM).with_variant(
+  Text(), "mysql").with_variant(Text(), "sqlite")` (`EMBED_DIM` imported
+  from `ai_providers`, not re-hardcoded) — confirmed via a standalone
+  `CreateTable(...).compile(dialect=...)` check that this compiles to a
+  real `VECTOR(768)` column on Postgres and a plain `TEXT` column on
+  MySQL/SQLite, so `create_all()` never breaks on either non-Postgres
+  dialect even though the model always declares the same column. New
+  `TicketKnowledgeFeedback` model (see Plan B below) — `viewing_ticket_id`/
+  `knowledge_id` FKs, `similarity_score` (`Float`, stored on the **same
+  0-100 scale the panel displays**, e.g. `62.3`, not the raw 0-1 cosine
+  value), `helpful` (`Boolean`), `created_by`, `created_at`.
+- **`main.py`**: `_create_schema_and_seed()` now runs `CREATE EXTENSION IF
+  NOT EXISTS vector` (gated on `engine.dialect.name == "postgresql"`,
+  so it never runs — and never needs to — against MySQL/SQLite) *before*
+  `create_all()`, since the `vector` type doesn't exist until the
+  extension is created and a brand-new Postgres DB's first boot would
+  otherwise fail creating `ticket_knowledge`.
+- **`runtime_config.py`**: new `ai_dialect_supported(db)` (`db.get_bind()
+  .dialect.name == "postgresql"`) and `ai_config()` now ANDs `enabled`
+  against it — the graceful-degrade gate the plan called for. A stale
+  `ai_mode_enabled=true` left over from before a MySQL rollback (or a
+  fresh SQLite dev DB) now reads as `enabled: False` everywhere that
+  matters, never a 500.
+- **`knowledge.py`**: `_write_embedding()` writes via `CAST(:vec AS
+  vector)` with a new `_vector_literal()` helper (plain `[0.1,0.2,-0.3]`
+  text, no whitespace); `_CANDIDATE_SQL`/`_fetch_candidates()` rank in
+  SQL (`similarity = 1 - (embedding <=> CAST(:qvec AS vector))`,
+  `ORDER BY ... LIMIT :fetch_n`) instead of loading a tier's rows into
+  Python — `fetch_n = max(limit, _MIN_TIER_CANDIDATES)`, which still
+  correctly answers the tier-widening question ("does this tier have
+  enough candidates") without ever needing a separate `COUNT(*)` query,
+  since a tier with fewer real rows than `fetch_n` simply returns fewer
+  rows than `fetch_n`. `numpy`, `_rank_by_similarity()`, and `json`
+  (no longer used anywhere in this module) are gone.
+- **`web.py`**: `settings_ai_save()` refuses to enable AI Mode with an
+  explicit "รองรับเฉพาะฐานข้อมูล PostgreSQL เท่านั้น" flash when
+  `not runtime_config.ai_dialect_supported(db)`, checked *before* the
+  pre-existing "is the active provider fully configured" check. New
+  `POST /api/ai/similar-tickets/feedback` (Plan B) — same
+  public-prefix/no-session-required shape as its sibling `GET
+  /api/ai/similar-tickets`, `await request.form()` in → `{"ok": ...}`
+  JSON out (matching `print_template_field_reposition()`'s existing
+  fetch-driven-endpoint convention), never 500s on a bad/missing field or
+  an id that doesn't resolve to a real row. New `_ai_feedback_band_stats()`
+  + `_AI_FEEDBACK_BANDS` (55–70 / 70–85 / 85–100, on the panel's 0-100
+  display scale) feeding a new `ai_feedback_bands` key in the Settings AI
+  tab's context. **All three ticket-deleting sites** (`data_purge_execute()`,
+  `settings_full_reset()`, and `_warranty_checker_loop()`'s daily
+  auto-purge in `main.py`) now also null `TicketKnowledgeFeedback
+  .viewing_ticket_id` before deleting `Ticket` rows — the new FK into
+  `tickets.id` needed the same "detach, don't destroy" treatment
+  `TicketKnowledge.source_ticket_id` already got after the 2026-09-03
+  purge bug (see "Data purge" → "Real production bug (2026-09-03)" —
+  this is exactly the "don't add a new FK pointing at tickets.id without
+  updating all three sites" rule that write-up's own lesson warned about).
+- **`settings.html`**: a `not ai_dialect_supported` warning banner at the
+  top of the AI tab (and the "เปิดใช้งาน AI Mode" switch itself gets
+  `disabled` when true, mirroring the server-side refusal), plus a new
+  "ผลตอบรับจากผู้ใช้" card showing the `_AI_FEEDBACK_BANDS` breakdown
+  table (or "ยังไม่มีการกดผลตอบรับ" when empty).
+- **`ticket_detail.html`**: each similar-case row in "แผงเคสที่คล้ายกัน"
+  gained 👍/👎 buttons next to the existing "คัดลอก" button — posts
+  `{knowledge_id, viewing_ticket_id, similarity_score, helpful}` via
+  `fetch()` as `URLSearchParams` (matching the route's `request.form()`
+  side), dims both buttons after a click as the only visual feedback,
+  and fails silently on a network hiccup (never blocks the rest of the
+  panel) — same defensive shape as the panel's own auto-fetch and the
+  pre-existing "คัดลอก" button's clipboard try/catch.
+
+**Tested**: a full, real `fastapi.testclient.TestClient` run against a
+**temp SQLite DB** — this can only exercise the dialect-gating,
+feedback-table, and purge-FK plumbing, **not** the actual pgvector `<=>`
+ranking SQL, which needs a real Postgres+pgvector instance (see the "Dev/
+test impact" tradeoff in Plan A below — still accepted, still true).
+Confirmed: the Postgres-only banner renders on `/settings?tab=ai` when
+the live dialect is SQLite; `POST /settings/ai/save` with `ai_enabled=1`
+is refused with the Postgres-only message and `ai_config()["enabled"]`
+stays `False` regardless; a feedback POST with real `knowledge_id`/
+`viewing_ticket_id` values inserts a `TicketKnowledgeFeedback` row with
+the exact `similarity_score`/`helpful` sent; a feedback POST with a
+non-existent or non-numeric `knowledge_id` returns `{"ok": false}`
+without a 500; the feedback stats card renders on the Settings AI tab;
+`ticket_detail.html` still renders cleanly with the AI panel hidden
+(`ai_mode_available` is always `False` on SQLite); a selective purge of
+`tickets` (status `DONE`) deletes the `Ticket` row while leaving the
+`TicketKnowledgeFeedback` row in place with `viewing_ticket_id` nulled
+(and the `TicketKnowledge` row in place with `source_ticket_id` nulled,
+confirming the pre-existing 2026-09-03 fix still holds); a full system
+reset does the same. Separately, `models.py`'s `_EmbeddingType` was
+verified to compile to `VECTOR(768)` on Postgres and `TEXT` on MySQL/
+SQLite via a standalone `CreateTable(...).compile(dialect=...)` check
+(no live DB needed for that one), and the whole app (`app.main`) was
+confirmed to import and boot cleanly (`create_all()` succeeds, seeding
+runs) against a fresh temp SQLite DB with these changes in place.
+
+**Not tested, same accepted tradeoff the plan below already flagged**:
+the real pgvector ranking SQL (`<=>`, `CAST(... AS vector)`,
+`CREATE EXTENSION IF NOT EXISTS vector`) against an actual
+Postgres+pgvector instance — this session had no Docker/Postgres
+available to stand one up (the "stand up a local Postgres+pgvector dev
+instance" item from the plan's own checklist is still open, see below).
+The SQL was written directly against pgvector's documented syntax and
+the Python `pgvector` package's actual installed source was read to
+confirm its `Vector` SQLAlchemy type's real behavior (`get_col_spec`,
+`with_variant` interaction) before committing to this design — but
+"reads correct" is not the same confirmation as a real query actually
+running. **Before relying on this in production**: stand up a real
+Postgres+pgvector instance (local `docker compose up` with the new
+image, or a disposable one), enable AI Mode with a real provider key,
+resolve a ticket, confirm a `ticket_knowledge` row gets a real
+`vector(768)` value, and confirm `/tickets/{id}`'s similar-cases panel
+actually returns ranked results — not just that the page renders.
+
+**Migration for an existing Postgres deployment** (a fresh install's
+`create_all()` + the new `CREATE EXTENSION` step above handles this
+automatically — this block is only for a deployment that already has
+`ticket_knowledge.embedding` as the old JSON-text `Text` column):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+CREATE EXTENSION IF NOT EXISTS vector;
+ALTER TABLE ticket_knowledge ADD COLUMN IF NOT EXISTS embedding_vec vector(768);
+UPDATE ticket_knowledge
+  SET embedding_vec = regexp_replace(embedding, '\s', '', 'g')::vector
+  WHERE embedding IS NOT NULL;
+ALTER TABLE ticket_knowledge DROP COLUMN embedding;
+ALTER TABLE ticket_knowledge RENAME COLUMN embedding_vec TO embedding;
+CREATE TABLE IF NOT EXISTS ticket_knowledge_feedback (
+  id SERIAL PRIMARY KEY,
+  viewing_ticket_id INTEGER REFERENCES tickets(id),
+  knowledge_id INTEGER REFERENCES ticket_knowledge(id),
+  similarity_score DOUBLE PRECISION NOT NULL,
+  helpful BOOLEAN NOT NULL,
+  created_by VARCHAR(200),
+  created_at TIMESTAMP DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_ticket_knowledge_feedback_viewing_ticket_id ON ticket_knowledge_feedback (viewing_ticket_id);
+CREATE INDEX IF NOT EXISTS ix_ticket_knowledge_feedback_knowledge_id ON ticket_knowledge_feedback (knowledge_id);
+"
+```
+The `regexp_replace(..., '\s', '', 'g')` strips whitespace from the old
+`json.dumps()`-produced text (which inserts a space after every comma)
+before casting — pgvector's own text format has no whitespace, and while
+its parser is generally lenient, stripping first removes any doubt for a
+one-time backfill on real production data. **Also requires
+`platform/docker-compose.yml`'s `db:` image to already be
+`pgvector/pgvector:pg16`** (not plain `postgres:16`) before this runs, or
+`CREATE EXTENSION IF NOT EXISTS vector` fails outright — see the
+docker-compose.yml comment at the `db:` service for why.
+
+#### Plan A — pgvector migration (design, as built)
+
+**Scope, confirmed explicitly with the user**: this makes **AI Mode only**
+Postgres-only (via pgvector) — it does **not** convert the rest of the app.
+Whole-app Postgres-only was considered and explicitly rejected: the MySQL
+rollback path (see "Database dialect support") costs no extra
+infrastructure to keep (the shared MySQL server is already running for a
+different project, `demo-lolane/wms`, regardless of what this app does),
+so the only real cost of keeping it is a bit of code branching — versus a
+tested fallback that exists specifically because this project's DB engine
+choice already flip-flopped once for real (Postgres → MySQL July 2026 →
+back to Postgres August 2026, "at the user's explicit request"). AI Mode is
+different: it's new, has no existing MySQL implementation to preserve, and
+directly benefits from pgvector — so it's the one place a Postgres-only
+requirement is worth taking. Every other dialect-branching spot in this
+file (MTTR's `_elapsed_seconds_expr()`, Backup/Restore, `_BigBinary`,
+`pool_recycle`, `_nulls_last()`) stays exactly as-is, untouched by this
+plan.
+
+**Why pgvector over the current JSON-text + numpy approach**: pushes both
+storage and ranking into Postgres itself — `ORDER BY embedding <=>
+:query_vec LIMIT N` (cosine distance) replaces `knowledge
+._rank_by_similarity()`'s Python/numpy matrix multiply — faster, and each
+tier's SQL query does its own ranking instead of pulling rows into Python
+to rank there. The existing 3-tier prefilter (`asset_type` → `category` →
+whole corpus, see "Relevance + scale overhaul (2026-09-03)" above) keeps
+its exact shape, only the ranking step inside each tier moves into SQL.
+
+- **Schema**: `TicketKnowledge.embedding` changes from `Text` (JSON-encoded
+  float list) to `Vector(768)` (`pgvector.sqlalchemy.Vector`) — the
+  dimension already matches the existing `EMBED_DIM = 768` standardization
+  across both providers, no change needed there.
+- **`CREATE EXTENSION IF NOT EXISTS vector;`** — a real migration step, not
+  automatic.
+- **`platform/docker-compose.yml`'s `db:` service image must change** from
+  plain `postgres:16` to **`pgvector/pgvector:pg16`** — the official
+  Postgres image has no vector extension built in; `CREATE EXTENSION`
+  fails outright against it. This is the one operational change that has
+  to happen before any of the schema/code work, or nothing else in this
+  plan can run.
+- **Migration**: add the new `Vector(768)` column, backfill every existing
+  row by `json.loads()`-ing the old `Text` column's value and writing it
+  into the new column, then drop the old column (or rename it
+  `embedding_legacy_json` and drop later once confirmed clean — safer for
+  a first pass on production data).
+- **Ranking rewrite** (`knowledge.py`): `_write_embedding()` writes a
+  vector value instead of a JSON string; `search_similar()`/
+  `_fetch_candidates()` issue `ORDER BY embedding <=> :query_vec LIMIT N`
+  per tier instead of loading rows and calling `_rank_by_similarity()`;
+  similarity score becomes `1 - distance`. `_cosine()`/
+  `_rank_by_similarity()` (numpy-based) get deleted once nothing calls
+  them.
+- **Index**: start with **no index** (brute-force exact search) — this
+  org's ticket volume is nowhere near the scale where an ANN index earns
+  its keep, and an index adds its own maintenance (IVFFlat needs training
+  data up front, HNSW needs build time). Add an HNSW index later only if
+  the corpus genuinely grows large enough that latency becomes a real
+  problem — don't add one preemptively.
+- **Remove `numpy`** from `requirements.txt` — its only consumer in this
+  codebase is the ranking code being replaced here.
+- **Add `pgvector`** (the Python package) to `requirements.txt`.
+- **Graceful degrade on MySQL rollback** — if `DATABASE_URL` is ever
+  flipped back to MySQL (the documented rollback path), AI Mode must
+  auto-disable itself with a clear Settings message, **not** 500. Add a
+  dialect check (same shape as Backup/Restore's existing "reject with a
+  Thai message if the DB isn't a recognized dialect" pattern) to wherever
+  `ai_config(db)["enabled"]` is computed — this is a genuinely new gate
+  that didn't exist before (AI Mode was previously advertised as having
+  "no `is_postgres()` gate anywhere"; that claim goes away once this
+  ships and needs updating in "AI Mode knowledge base" above).
+- **Dev/test impact, accepted tradeoff**: SQLite can't run pgvector, so
+  this feature can no longer be tested end-to-end against the SQLite dev
+  DB the way every other AI Mode change so far has been (`TestClient`
+  against a temp SQLite DB). Testing this properly needs a local
+  Postgres+pgvector instance going forward — flag this explicitly when
+  the work actually happens, don't silently claim "tested" against
+  SQLite for this piece.
+
+#### Plan B — human feedback loop
+
+- **New table `TicketKnowledgeFeedback`**: `id`, `viewing_ticket_id` (FK
+  → `tickets.id`, the ticket the admin was looking at when they saw the
+  suggestion), `knowledge_id` (FK → `ticket_knowledge.id`), 
+  `similarity_score` (float, a snapshot of the score shown at the time —
+  don't join back to live-recompute it, since re-indexing/re-embedding
+  later would silently change historical feedback's meaning),
+  `helpful` (Boolean), `created_by` (username), `created_at`.
+- **UI**: a 👍/👎 pair on each result row in the existing "แผงเคสที่คล้ายกัน"
+  panel (`ticket_detail.html`) — fires a `fetch()` to a new
+  `POST /api/ai/similar-tickets/feedback` route, dismissible/optional,
+  never blocks or gates anything else on the page.
+- **No automatic threshold tuning** — this data is for a supervisor to
+  review manually (e.g. a breakdown of "% marked helpful" by score band:
+  55–70 / 70–85 / 85+) and adjust `_MIN_SIMILARITY` by hand afterward,
+  matching the existing documented philosophy for that constant ("a
+  starting heuristic... revisit if real usage shows it's off, but don't
+  remove the floor outright"). Don't build an auto-adjusting threshold.
+- **Resolved (built without re-confirming live)**: the aggregate feedback
+  stats landed on the Settings → AI Mode tab, per this plan's own "obvious
+  candidate" — a small "ผลตอบรับจากผู้ใช้" card showing total/helpful counts
+  per score band (55–70 / 70–85 / 85–100). This wasn't re-confirmed with
+  the user in a live conversation before building (Auto Mode session,
+  no one to ask) — it's a low-risk, easily-moved default per the plan's
+  own suggestion, not a decision to treat as immovable if the user wants
+  it somewhere else.
+
+#### Plan C — other adjustments to make alongside A/B
+
+1. **Gemini-as-reranker for uncertain-score-gap cases is still an open
+   question, not approved** — this would reverse the earlier, deliberate
+   "shows retrieved past cases verbatim, no AI-generated write-up" cut
+   (see "AI Mode knowledge base" → provider restrictions above). Moving
+   ranking into SQL makes computing a top-1/top-2 score gap cheap, so
+   it's an easy add-on *if* wanted later — but don't implement it as part
+   of this pass without asking again first.
+2. **Update this file's own documentation once A/B actually ship** —
+   "Database dialect support" and "AI Mode knowledge base" currently say
+   AI Mode is fully dialect-agnostic with "no `is_postgres()` gate
+   anywhere" and deliberately avoids pgvector; both statements become
+   false the moment this plan is implemented and need rewriting in place
+   (not just appending a new correction section), plus a matching
+   "Things to NOT do" update.
+3. Every other MySQL-support code path in the app (`_BigBinary` variant,
+   `pool_recycle=3600`, `_nulls_last()`, Backup/Restore's dialect
+   branching) is **unaffected** by this plan — don't touch any of it.
+
+#### Done vs. still open
+
+- [x] `platform/docker-compose.yml`: `db:` image → `pgvector/pgvector:pg16`
+- [x] `requirements.txt`: added `pgvector==0.5.0`, removed `numpy`
+- [x] `models.py`: `TicketKnowledge.embedding` → `Vector(EMBED_DIM)` (with
+      a `Text` variant for MySQL/SQLite, see above)
+- [x] `main.py`: `CREATE EXTENSION IF NOT EXISTS vector` added before
+      `create_all()`, gated on Postgres
+- [x] `knowledge.py`: rewritten to use pgvector's `<=>` operator;
+      `_rank_by_similarity()`/`numpy`/`json` removed
+- [x] MySQL-rollback graceful-degrade dialect gate added to
+      `ai_config(db)["enabled"]` (`runtime_config.ai_dialect_supported()`)
+- [x] New `TicketKnowledgeFeedback` table + model
+- [x] `POST /api/ai/similar-tickets/feedback` route + 👍/👎 UI on
+      `ticket_detail.html`'s similar-cases panel
+- [x] Feedback stats surfaced on Settings → AI Mode tab (see the
+      "resolved" note under Plan B above re: not re-confirmed live)
+- [x] Rewrote the stale claims in "Database dialect support" / "AI Mode
+      knowledge base" / "Things to NOT do"
+- [x] All three ticket-deleting sites updated for the new
+      `TicketKnowledgeFeedback.viewing_ticket_id` FK (see "What actually
+      shipped" above)
+- [ ] **Still open**: stand up a real Postgres+pgvector instance and
+      confirm the actual `<=>` ranking SQL, `CAST(... AS vector)`, and
+      `CREATE EXTENSION` work end-to-end — this session had no
+      Docker/Postgres available, only a temp SQLite DB (which forces AI
+      Mode off, so it could only prove the surrounding plumbing, not the
+      pgvector SQL itself) and a standalone DDL-compilation check (no
+      live connection). Do this before considering the migration
+      production-ready, not just code-complete.
+- [ ] **Still open**: run the real deployment sequence on the actual
+      TrueNAS host once ready — bump the `db:` image, run the migration
+      SQL block above (only on a deployment that already has the old
+      JSON-text column), `docker compose up -d --build app`, then verify
+      a real ticket resolve writes a real vector and the similar-cases
+      panel returns ranked results.
+- [ ] Plan C item 1 (Gemini-as-reranker) is still explicitly **not
+      approved** — don't build it without asking again first.
 
 ## Print Template Designer
 
@@ -8148,11 +8513,44 @@ installer, just repointed at `{app}\Dashboard\...`).
 - Don't add Claude or Kimi as AI Mode provider options — see "AI Mode
   knowledge base". Neither exposes an embedding API, and the feature is
   embedding-based similarity search; only Gemini/OpenAI are eligible.
-- `TicketKnowledge.embedding` is a plain `Text` ORM column holding a
-  JSON-encoded vector (portable across MySQL/SQLite). Written via raw SQL
-  in `knowledge.py` (`_write_embedding`) and read back with `json.loads`;
-  don't reintroduce a DB-native `vector(...)` type — the whole point of
-  the MySQL move was to drop pgvector.
+- **This one reversed on 2026-09-04 — read the current text, not an old
+  memory of this rule**: `TicketKnowledge.embedding` is now a real
+  pgvector `vector(768)` column on Postgres (`models.py`'s
+  `_EmbeddingType`), not a JSON-encoded `Text` column — see "AI Mode
+  knowledge base"'s pgvector migration. Don't revert it back to `Text`/
+  `json.dumps`/`json.loads` on the theory that "the whole point of the
+  MySQL move was to drop pgvector" — that was true from 2026-07 through
+  2026-09-03 and stopped being true once ranking in Python became the
+  actual bottleneck; the MySQL rollback path stays fully intact via the
+  `with_variant(Text(), "mysql")` fallback, it just means AI Mode itself
+  is Postgres-only now, not that the whole app is.
+- Don't write `TicketKnowledge.embedding` through the ORM (`row.embedding
+  = [...]`) or with a raw JSON string — always through `knowledge
+  ._write_embedding()`'s `CAST(:vec AS vector)` raw SQL with
+  `_vector_literal()`'s plain-text format. The ORM's `Vector` bind
+  processor only fires for values assigned through the ORM, and this
+  module talks to the DB via `text()` everywhere else for consistency.
+- Don't drop the `.with_variant(Text(), "mysql").with_variant(Text(),
+  "sqlite")` fallback on `TicketKnowledge.embedding`'s column type —
+  pgvector's `Vector.get_col_spec()` emits `VECTOR(768)` on every dialect
+  generically (confirmed by reading the installed package's source), and
+  that's not valid DDL on MySQL or SQLite; without the variant,
+  `create_all()` fails creating this table outright on either.
+- Don't remove the MySQL-rollback graceful-degrade dialect gate from
+  `runtime_config.ai_config()` (`ai_dialect_supported()`) — without it, a
+  stale `ai_mode_enabled=true` Setting row left over from before a MySQL
+  rollback (or a fresh SQLite dev DB) would try to run pgvector's `<=>`
+  operator against a dialect that doesn't have it, 500ing the first
+  ticket-detail page load instead of AI Mode just quietly reading as
+  unavailable.
+- Don't add a new FK pointing at `tickets.id` (or `ticket_knowledge.id`)
+  without updating **all three** ticket-deleting sites the same way
+  `TicketKnowledgeFeedback.viewing_ticket_id` was — `data_purge_execute()`,
+  `settings_full_reset()`, and `_warranty_checker_loop()`'s daily
+  auto-purge in `main.py` — see "Data purge" → "Real production bug
+  (2026-09-03)" for the exact bug class this prevents, and grep
+  `ForeignKey("tickets.id")` in `models.py` before trusting any of the
+  three is complete.
 - Don't skip the `embedding_provider` filter in `knowledge.search_similar()`
   — vectors from different providers/models aren't comparable even at the
   same dimension. Rows embedded under a since-changed provider must stay

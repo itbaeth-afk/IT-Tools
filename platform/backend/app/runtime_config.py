@@ -281,14 +281,30 @@ def verifier_signature_user_id(db: Session) -> int | None:
     return int(raw) if raw else None
 
 
+def ai_dialect_supported(db: Session) -> bool:
+    """AI Mode's pgvector-backed embedding column only exists on
+    PostgreSQL — see `ai_config()`'s own docstring."""
+    return db.get_bind().dialect.name == "postgresql"
+
+
 def ai_config(db: Session) -> dict[str, Any]:
     """AI Mode settings as one dict. `enabled` should only ever be True if
     the active provider actually has both a key and its two model ids set
     (enforced at save time in web.py, not re-checked here) — callers can
-    trust `enabled` at face value."""
+    trust `enabled` at face value.
+
+    Also force-disables on any dialect other than PostgreSQL, regardless
+    of the stored Setting value — AI Mode's `ticket_knowledge.embedding`
+    column is a real pgvector column since the 2026-09-04 migration (see
+    CLAUDE.md "AI Mode knowledge base"), and pgvector's `<=>` operator
+    doesn't exist on MySQL (the documented rollback path) or SQLite (dev).
+    A stale `ai_mode_enabled=true` left over from before a MySQL rollback
+    would otherwise 500 the first time a ticket is opened, instead of the
+    feature just quietly being unavailable on that dialect."""
     provider = get_value(db, KEY_AI_PROVIDER)
+    enabled = _as_bool(get_value(db, KEY_AI_ENABLED), False) and ai_dialect_supported(db)
     return {
-        "enabled": _as_bool(get_value(db, KEY_AI_ENABLED), False),
+        "enabled": enabled,
         "provider": provider,
         "gemini": {
             "key": get_value(db, KEY_AI_GEMINI_KEY),

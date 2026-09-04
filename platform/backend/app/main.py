@@ -16,6 +16,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
@@ -54,7 +55,7 @@ def _warranty_checker_loop() -> None:
     from datetime import date
     from .models import (
         Asset, Notification, NotificationOutbox, Ticket, TicketEvent,
-        TicketKnowledge, TicketStatus, User, WebNotificationKind,
+        TicketKnowledge, TicketKnowledgeFeedback, TicketStatus, User, WebNotificationKind,
     )
     from .assignment import get_setting, web_notify
 
@@ -98,6 +99,11 @@ def _warranty_checker_loop() -> None:
                             db.query(TicketKnowledge).filter(TicketKnowledge.source_ticket_id.in_(old_ids)).update(
                                 {"source_ticket_id": None}, synchronize_session=False
                             )
+                            # TicketKnowledgeFeedback.viewing_ticket_id FKs
+                            # here too -- same detach-don't-destroy treatment.
+                            db.query(TicketKnowledgeFeedback).filter(
+                                TicketKnowledgeFeedback.viewing_ticket_id.in_(old_ids)
+                            ).update({"viewing_ticket_id": None}, synchronize_session=False)
                             purged = db.query(Ticket).filter(Ticket.id.in_(old_ids)).delete(synchronize_session=False)
                             db.commit()
                             log.info("Auto-purge: deleted %d DONE tickets older than 3 years", purged)
@@ -217,6 +223,16 @@ STATIC_DIR = BACKEND_DIR / "app" / "static"
 
 
 def _create_schema_and_seed() -> None:
+    # AI Mode's ticket_knowledge.embedding is a real pgvector column on
+    # Postgres (see models.py's _EmbeddingType / CLAUDE.md "AI Mode
+    # knowledge base") -- the `vector` type doesn't exist until this
+    # extension is created, and create_all() below would fail creating
+    # the table on a brand-new Postgres DB without it. Gated on dialect
+    # so this never runs (and never needs to) against the MySQL rollback
+    # path or the SQLite dev DB, neither of which use this column type.
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:

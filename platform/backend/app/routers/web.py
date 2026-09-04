@@ -21,7 +21,7 @@ from openpyxl.utils import get_column_letter
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, or_, text
+from sqlalchemy import case, func, or_, text
 from sqlalchemy.orm import Session
 
 from .. import ai_providers, assignment, endpoint_control, knowledge, print_templates, runtime_config, telegram_bot
@@ -80,6 +80,7 @@ from ..models import (
     TicketCategory,
     TicketEvent,
     TicketKnowledge,
+    TicketKnowledgeFeedback,
     TicketResult,
     TicketResultOption,
     TicketStatus,
@@ -3533,6 +3534,38 @@ def _render_print_template(request: Request, db: Session, tpl: PrintTemplate, ti
 # CLAUDE.md "AI Mode knowledge base" for the full design rationale.
 _AI_FLASH = "/settings?tab=ai"
 
+# Score bands for the "% marked helpful" feedback breakdown on Settings →
+# AI Mode -- deliberately the same bands named in CLAUDE.md's feedback-loop
+# plan (55-70 / 70-85 / 85+). `TicketKnowledgeFeedback.similarity_score` is
+# stored on the same 0-100 scale the panel actually displays ("ใกล้เคียง
+# 62.3%"), not the raw 0-1 cosine value -- so 55 here lines up with
+# `knowledge._MIN_SIMILARITY` (0.55) times 100, not the bare constant.
+_AI_FEEDBACK_BANDS = (("55–70%", 55.0, 70.0), ("70–85%", 70.0, 85.0), ("85–100%", 85.0, 100.0001))
+
+
+def _ai_feedback_band_stats(db: Session) -> list[dict]:
+    """One row per score band: how many 👍/👎 have landed in it and what
+    fraction were marked helpful. Read manually by a supervisor to decide
+    whether `knowledge._MIN_SIMILARITY` needs adjusting -- see
+    TicketKnowledgeFeedback's own docstring for why this is deliberately
+    not wired into any automatic threshold tuning."""
+    out = []
+    for label, lo, hi in _AI_FEEDBACK_BANDS:
+        total, helpful = db.query(
+            func.count(TicketKnowledgeFeedback.id),
+            func.sum(case((TicketKnowledgeFeedback.helpful == True, 1), else_=0)),  # noqa: E712
+        ).filter(
+            TicketKnowledgeFeedback.similarity_score >= lo,
+            TicketKnowledgeFeedback.similarity_score < hi,
+        ).one()
+        total = total or 0
+        helpful = helpful or 0
+        out.append({
+            "label": label, "total": total, "helpful": helpful,
+            "pct": round(helpful / total * 100, 1) if total else None,
+        })
+    return out
+
 
 @router.post("/settings/ai/save")
 async def settings_ai_save(request: Request, db: Session = Depends(get_db)):
@@ -3599,6 +3632,14 @@ async def settings_ai_save(request: Request, db: Session = Depends(get_db)):
     # "half-configured" the moment someone opens ticket_new.html.
     if "ai_enabled" in form:
         enabled_requested = form.get("ai_enabled") == "1"
+        if enabled_requested and not runtime_config.ai_dialect_supported(db):
+            runtime_config.set_value(db, runtime_config.KEY_AI_ENABLED, "false")
+            db.commit()
+            return flash(
+                _AI_FLASH,
+                "เปิดใช้งาน AI Mode ไม่ได้ — ฟีเจอร์นี้รองรับเฉพาะฐานข้อมูล PostgreSQL เท่านั้น",
+                "warning",
+            )
         if enabled_requested:
             refreshed = runtime_config.ai_config(db)
             provider = refreshed["provider"]
@@ -3820,6 +3861,36 @@ def api_ai_similar_tickets(q: str = "", ticket_id: int | None = None, db: Sessio
     }
 
 
+@router.post("/api/ai/similar-tickets/feedback")
+async def api_ai_similar_tickets_feedback(request: Request, db: Session = Depends(get_db)):
+    """Records a 👍/👎 on one similar-case suggestion shown in
+    ticket_detail.html's panel -- see TicketKnowledgeFeedback's own
+    docstring. Fire-and-forget from the panel's own JS: a missing/invalid
+    field, or an id that doesn't resolve to a real row, just no-ops rather
+    than 500ing, since a failed feedback click must never block viewing
+    the ticket. Same public-prefix, no-session-required shape as the
+    sibling GET /api/ai/similar-tickets this feedback is attached to."""
+    form = await request.form()
+    try:
+        knowledge_id = int(form.get("knowledge_id"))
+        viewing_ticket_id = int(form.get("viewing_ticket_id"))
+        similarity_score = float(form.get("similarity_score"))
+        helpful = form.get("helpful") == "1"
+    except (TypeError, ValueError):
+        return {"ok": False}
+    if not db.get(TicketKnowledge, knowledge_id) or not db.get(Ticket, viewing_ticket_id):
+        return {"ok": False}
+    db.add(TicketKnowledgeFeedback(
+        viewing_ticket_id=viewing_ticket_id,
+        knowledge_id=knowledge_id,
+        similarity_score=similarity_score,
+        helpful=helpful,
+        created_by=request.session.get("user") or "",
+    ))
+    db.commit()
+    return {"ok": True}
+
+
 @router.get("/settings/data-purge", response_class=HTMLResponse)
 def data_purge_page(request: Request):
     return RedirectResponse("/settings?tab=purge", status_code=303)
@@ -3882,6 +3953,13 @@ def data_purge_execute(
         db.query(TicketKnowledge).filter(TicketKnowledge.source_ticket_id.in_(plan["ticket_ids"])).update(
             {"source_ticket_id": None}, synchronize_session=False
         )
+        # TicketKnowledgeFeedback.viewing_ticket_id FKs here too -- same
+        # detach-don't-destroy treatment, since the 👍/👎 itself is still
+        # real historical signal about the knowledge row even once the
+        # ticket it was viewed from is gone.
+        db.query(TicketKnowledgeFeedback).filter(
+            TicketKnowledgeFeedback.viewing_ticket_id.in_(plan["ticket_ids"])
+        ).update({"viewing_ticket_id": None}, synchronize_session=False)
         deleted["tickets"] = db.query(Ticket).filter(Ticket.id.in_(plan["ticket_ids"])).delete(
             synchronize_session=False
         )
@@ -4174,6 +4252,7 @@ def settings_full_reset(
     # Same reasoning as the selective purge: detach, don't cascade-delete,
     # the AI knowledge corpus -- it's designed to outlive individual tickets.
     db.query(TicketKnowledge).update({"source_ticket_id": None}, synchronize_session=False)
+    db.query(TicketKnowledgeFeedback).update({"viewing_ticket_id": None}, synchronize_session=False)
     db.query(Ticket).delete(synchronize_session=False)
     db.query(ConsumableIssue).delete(synchronize_session=False)
     db.query(Consumable).delete(synchronize_session=False)
@@ -5079,6 +5158,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         ai_cfg = runtime_config.ai_config(db)
         ai_ctx = {
             "ai_enabled": ai_cfg["enabled"],
+            "ai_dialect_supported": runtime_config.ai_dialect_supported(db),
             "ai_provider": ai_cfg["provider"],
             "ai_gemini_key_set": bool(ai_cfg["gemini"]["key"]),
             "ai_gemini_embed_model": ai_cfg["gemini"]["embed_model"],
@@ -5093,6 +5173,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
                         TicketKnowledge.source == KnowledgeSource.TICKET).count(),
             "ai_import_batches": db.query(KnowledgeImportBatch)
                 .order_by(KnowledgeImportBatch.created_at.desc()).limit(10).all(),
+            "ai_feedback_bands": _ai_feedback_band_stats(db),
         }
 
     # Endpoint Control tab data (supervisor only) -- same "compute on every
