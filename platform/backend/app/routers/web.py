@@ -2541,6 +2541,63 @@ def ticket_new_submit(
                             status_code=303)
 
 
+# Allow-listed field -> Column map for /api/tickets/field-suggest, same
+# "never let a client-supplied name pick an arbitrary column" boundary as
+# print_templates.FIELD_CATALOG.
+_TICKET_TEXT_SUGGEST_FIELDS = {
+    "root_cause": Ticket.root_cause,
+    "preventive_action": Ticket.preventive_action,
+    "spare_parts": Ticket.spare_parts,
+}
+
+
+def _like_escape(s: str) -> str:
+    """Escape LIKE/ILIKE wildcards so a literal `%`/`_` in a technician's
+    typed query (e.g. a root cause genuinely containing "50%") searches
+    for that literal text instead of being treated as a wildcard."""
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+@router.get("/api/tickets/field-suggest")
+def api_ticket_field_suggest(field: str = "", q: str = "", db: Session = Depends(get_db)):
+    """Live search-as-you-type suggestions for the resolve form's
+    สาเหตุที่แท้จริง / การป้องกันไม่ให้เกิดซ้ำ / อะไหล่-วัสดุที่ใช้ fields.
+
+    Searches the FULL history of previously-typed values via a case-
+    insensitive substring match in SQL (`ILIKE`/`LIKE`, portable across
+    every dialect this app supports via SQLAlchemy's `.ilike()`), not a
+    fixed top-N list preloaded once per page load -- a technician typing
+    "ใบพัด" should find every past phrasing containing it (e.g. both "ใบพัด
+    ใหม่" and "ซื้อใบพัดลมใหม่"), not only whichever ones happened to be
+    common enough to make a capped top-30 list. That's what actually helps
+    reduce near-duplicate phrasing showing up as separate lines in reports
+    — the old version's list could only ever surface the 30 most frequent
+    values, so a real but less common prior phrasing was invisible to the
+    suggest box precisely when it would have mattered most.
+
+    Deliberately a plain substring scan, not full-text/trigram search —
+    this app's realistic data volume (one org's IATF repair history) makes
+    a `WHERE col ILIKE '%...%'` scan over the tickets table fast with no
+    new index or DB extension needed; revisit only if a real deployment's
+    row count ever makes this measurably slow. Results are ranked by how
+    often that exact value recurs (most-used phrasing first), same
+    "shared team fact, ranked by frequency" precedent the old preloaded
+    list already used."""
+    col = _TICKET_TEXT_SUGGEST_FIELDS.get(field)
+    if col is None:
+        return []
+    q = (q or "").strip()
+    query = db.query(col, func.count(Ticket.id)).filter(col.isnot(None), col != "")
+    if q:
+        query = query.filter(col.ilike(f"%{_like_escape(q)}%", escape="\\"))
+    # Capped at 100 -- keeps the dropdown from turning into an unreadable
+    # wall of matches on a very broad query, while still searching the
+    # whole history (not just a top-N preload) to find them in the first
+    # place.
+    rows = query.group_by(col).order_by(func.count(Ticket.id).desc()).limit(100).all()
+    return [v for v, _ in rows]
+
+
 @router.get("/tickets/{ticket_id}", response_class=HTMLResponse)
 def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db)):
     ticket = db.get(Ticket, ticket_id)
@@ -2558,26 +2615,9 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
     )
     me = db.get(User, request.session.get("user_id"))
     current_user_name = (me.full_name or me.username) if me else ""
-    # Suggest previously-used root causes / preventive actions, most
-    # frequent first -- these repeat across different technicians closing
-    # different tickets (a shared team fact, not one admin's typing
-    # history), same reasoning as the consumables catalog autocomplete.
-    # Capped and ranked by frequency (not every distinct value ever typed)
-    # so the list stays useful instead of accumulating one-off phrasing.
-    root_cause_suggestions = [
-        c for c, _ in db.query(Ticket.root_cause, func.count(Ticket.id))
-        .filter(Ticket.root_cause.isnot(None), Ticket.root_cause != "")
-        .group_by(Ticket.root_cause)
-        .order_by(func.count(Ticket.id).desc())
-        .limit(30).all()
-    ]
-    preventive_action_suggestions = [
-        c for c, _ in db.query(Ticket.preventive_action, func.count(Ticket.id))
-        .filter(Ticket.preventive_action.isnot(None), Ticket.preventive_action != "")
-        .group_by(Ticket.preventive_action)
-        .order_by(func.count(Ticket.id).desc())
-        .limit(30).all()
-    ]
+    # Root cause / preventive action / spare parts suggestions are now a
+    # live search against the full history via /api/tickets/field-suggest
+    # (see that route's docstring) -- no preload needed here anymore.
     # Flags a comment left by a supervisor (หัวหน้า) vs a regular admin in
     # the history feed below — reuses the `staff` list already queried
     # above instead of a second DB round trip.
@@ -2601,8 +2641,6 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
             TICKET_RESULT_LABELS=_ticket_result_labels(db),
             TICKET_MANUAL_STATUSES=TicketStatus.OPEN_STATES,
             current_user_name=current_user_name,
-            root_cause_suggestions=root_cause_suggestions,
-            preventive_action_suggestions=preventive_action_suggestions,
             supervisor_usernames=supervisor_usernames,
             can_transfer_tickets=_can_transfer_tickets(me),
             can_view_timeline=_can_view_timeline(me),
@@ -2898,6 +2936,44 @@ def _pct_change(current: float, previous: float, lower_is_better: bool = False) 
     return {"text": text, "css": css}
 
 
+# Category has no admin-managed label table (unlike TicketResultOption) --
+# a fixed 4-value enum, so one shared dict here beats redeclaring it at
+# every call site. Shared by report_tickets()'s "สรุปตามหมวดหมู่" breakdown
+# and report_tickets_export()'s per-row category column.
+_TICKET_CATEGORY_LABELS = {
+    TicketCategory.NETWORK: "อินเทอร์เน็ต / เครือข่าย",
+    TicketCategory.HARDWARE: "ฮาร์ดแวร์",
+    TicketCategory.SOFTWARE: "ซอฟต์แวร์",
+    TicketCategory.OTHER: "อื่น ๆ",
+}
+
+
+def _report_tickets_query(
+    db: Session, date_from: str | None, date_to: str | None,
+    month: int | None, year: int | None, branch: str | None, today: date,
+) -> dict:
+    """Resolves the period + branch filter and runs the one ticket-list
+    query both `/reports/tickets` (the on-screen detail table) and
+    `/reports/tickets/export.xlsx` (the tabular download) need — factored
+    out so the two can never quietly diverge on what "the current filter"
+    actually means."""
+    period_start, period_end, label_period, month, year = _report_period(
+        date_from, date_to, month, year, today
+    )
+    all_branches = db.query(Branch).order_by(Branch.name).all()
+    # Validate branch param against DB values; ignore if not found
+    selected_branch = branch if branch and any(b.name == branch for b in all_branches) else ""
+    q = db.query(Ticket).filter(Ticket.created_at >= period_start, Ticket.created_at < period_end)
+    if selected_branch:
+        q = q.filter(Ticket.branch == selected_branch)
+    tickets = q.order_by(Ticket.created_at.asc()).all()
+    return {
+        "period_start": period_start, "period_end": period_end, "label_period": label_period,
+        "month": month, "year": year, "all_branches": all_branches,
+        "selected_branch": selected_branch, "tickets": tickets,
+    }
+
+
 @router.get("/reports/tickets", response_class=HTMLResponse)
 def report_tickets(
     request: Request, db: Session = Depends(get_db),
@@ -2909,12 +2985,11 @@ def report_tickets(
     months_th = ["", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม",
                  "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม",
                  "พฤศจิกายน", "ธันวาคม"]
-    period_start, period_end, label_period, month, year = _report_period(
-        date_from, date_to, month, year, today
-    )
-    all_branches = db.query(Branch).order_by(Branch.name).all()
-    # Validate branch param against DB values; ignore if not found
-    selected_branch = branch if branch and any(b.name == branch for b in all_branches) else ""
+    qr = _report_tickets_query(db, date_from, date_to, month, year, branch, today)
+    period_start, period_end, label_period = qr["period_start"], qr["period_end"], qr["label_period"]
+    month, year = qr["month"], qr["year"]
+    all_branches, selected_branch = qr["all_branches"], qr["selected_branch"]
+    tickets_in_period = qr["tickets"]
 
     def _period_filter(q, ps=period_start, pe=period_end):
         q = q.filter(Ticket.created_at >= ps, Ticket.created_at < pe)
@@ -2995,12 +3070,7 @@ def report_tickets(
     cat_rows = _period_filter(
         db.query(Ticket.category, func.count(Ticket.id))
     ).group_by(Ticket.category).all()
-    cat_labels = {
-        TicketCategory.NETWORK: "อินเทอร์เน็ต / เครือข่าย",
-        TicketCategory.HARDWARE: "ฮาร์ดแวร์",
-        TicketCategory.SOFTWARE: "ซอฟต์แวร์",
-        TicketCategory.OTHER: "อื่น ๆ",
-    }
+    cat_labels = _TICKET_CATEGORY_LABELS
     by_category: dict[str, int] = {v: 0 for v in cat_labels.values()}
     for cat, cnt in cat_rows:
         label = cat_labels.get(cat, "อื่น ๆ")
@@ -3033,11 +3103,7 @@ def report_tickets(
         if count
     ]
 
-    # ── Detail table: lightweight query, no relationship loading ─────────────
-    tickets_in_period = _period_filter(
-        db.query(Ticket)
-    ).order_by(Ticket.created_at.asc()).all()
-
+    # tickets_in_period already computed by _report_tickets_query() above.
     return templates.TemplateResponse("report_tickets.html", ctx(request, db,
         month=month, year=year,
         now_year=today.year,
@@ -3062,6 +3128,82 @@ def report_tickets(
         TICKET_RESULT_LABELS=result_labels,
         tickets=tickets_in_period,
     ))
+
+
+_REPORT_TICKETS_EXPORT_HEADERS = [
+    "ลำดับ", "เลขที่ใบแจ้งซ่อม", "วันที่แจ้ง", "วันที่ปิดงาน", "ผู้แจ้ง", "แผนก", "สาขา",
+    "อุปกรณ์ (ในระบบ)", "หมวดหมู่", "ความสำคัญ", "วันครบกำหนด", "รายละเอียดปัญหา",
+    "สถานะ", "ผู้รับผิดชอบ", "ผลการดำเนินการ", "สาเหตุที่แท้จริง", "การป้องกัน",
+    "อะไหล่ที่ใช้", "เวลาหยุดทำงาน (นาที)", "ผู้ตรวจสอบ",
+]
+
+
+@router.get("/reports/tickets/export.xlsx")
+def report_tickets_export(
+    db: Session = Depends(get_db),
+    date_from: str | None = None, date_to: str | None = None,
+    month: int | None = None, year: int | None = None,
+    branch: str | None = None,
+):
+    """Tabular counterpart to /reports/tickets' PDF export (a browser
+    window.print() of the on-screen page) -- a real .xlsx so the report
+    can be filtered/sorted/searched with Excel's own tools instead of
+    read off a printed/image snapshot. Honors the exact same period +
+    branch filter as whatever's currently showing on the report page
+    (via the shared `_report_tickets_query()`), so "export" always means
+    "export what I'm looking at right now"."""
+    today = date.today()
+    qr = _report_tickets_query(db, date_from, date_to, month, year, branch, today)
+    result_labels = _ticket_result_labels(db)
+    # No admin-managed label table for the 3-state status (same "no
+    # shared constant, duplicated at every call site" precedent as
+    # web.py's ctx()/assignment.py/telegram_bot.py -- see CLAUDE.md
+    # "Things to NOT do" on TicketStatus.WORKING's display label).
+    status_labels = {"stalled": "งานค้าง", "working": "กำลังดำเนินการ", "done": "เสร็จแล้ว"}
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Tickets"
+    ws.append(_REPORT_TICKETS_EXPORT_HEADERS)
+    for i, t in enumerate(qr["tickets"], start=1):
+        asset_label = (t.asset.device_code or t.asset.pc_name or "") if t.asset else ""
+        assignee_label = (t.assignee.full_name or t.assignee.username) if t.assignee else ""
+        ws.append([_xlsx_safe(v) for v in [
+            i, t.code,
+            t.created_at.strftime("%Y-%m-%d %H:%M") if t.created_at else "",
+            t.resolved_at.strftime("%Y-%m-%d %H:%M") if t.resolved_at else "",
+            t.reporter_name or "", t.department or "", t.branch or "",
+            asset_label,
+            _TICKET_CATEGORY_LABELS.get(t.category, t.category or ""),
+            Priority.LABELS.get(t.priority, t.priority or ""),
+            _fmt_date(t.due_date),
+            t.description or t.title or "",
+            status_labels.get(t.status, t.status or ""),
+            assignee_label,
+            result_labels.get(t.result, t.result or ""),
+            t.root_cause or "", t.preventive_action or "", t.spare_parts or "",
+            t.downtime_minutes if t.downtime_minutes is not None else "",
+            t.verified_by or "",
+        ]])
+    widths = [6, 16, 16, 16, 20, 14, 12, 16, 18, 10, 12, 40,
+              14, 18, 16, 30, 30, 20, 14, 20]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+    ws.freeze_panes = "A2"
+    # Turn-key filter dropdowns on every header column -- the whole point
+    # of this export (vs. the printed/PDF report) is letting the org
+    # filter/search with Excel's own tools without an extra manual step.
+    ws.auto_filter.ref = ws.dimensions
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    filename = f"repair-tickets-{today:%Y%m%d-%H%M%S}.xlsx"
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/reports/consumables", response_class=HTMLResponse)

@@ -218,9 +218,12 @@
               <div class="list-group suggest-list" id="preventiveActionSuggest"
                    style="display:none; position:absolute; z-index:5; max-height:180px; overflow-y:auto; width:100%;"></div>
             </div>
-            <div class="mb-3">
+            <div class="mb-3 position-relative">
               <label class="form-label">อะไหล่ / วัสดุที่ใช้</label>
-              <input class="form-control" name="spare_parts" value="{{ ticket.spare_parts or '' }}" placeholder="ระบุอะไหล่หรือวัสดุที่ใช้ (ถ้ามี)">
+              <input class="form-control" name="spare_parts" id="sparePartsField" autocomplete="off"
+                     value="{{ ticket.spare_parts or '' }}" placeholder="ระบุอะไหล่หรือวัสดุที่ใช้ (ถ้ามี)">
+              <div class="list-group suggest-list" id="sparePartsSuggest"
+                   style="display:none; position:absolute; z-index:5; max-height:180px; overflow-y:auto; width:100%;"></div>
             </div>
           </div>
           <div id="duplicateNote" class="alert alert-warning py-2 mb-3" style="display:none">
@@ -306,21 +309,28 @@
           });
         })();
         (function(){
-          // Root cause / preventive action are shared team suggestions
-          // (previously-used values ranked by how often they recur across
-          // *any* technician's tickets, from the server) -- not a per-
-          // browser localStorage history like ผู้ตรวจสอบ above. Native
-          // <datalist> doesn't work on a <textarea>, so this is a small
-          // custom filtered dropdown instead.
-          function setupSuggest(fieldId, panelId, items) {
+          // Root cause / preventive action / spare parts are shared team
+          // suggestions (previously-used values, ranked by how often they
+          // recur across *any* technician's tickets) -- not a per-browser
+          // localStorage history like ผู้ตรวจสอบ above. Native <datalist>
+          // doesn't work on a <textarea>, so this is a small custom
+          // filtered dropdown instead.
+          //
+          // Live search against /api/tickets/field-suggest (debounced),
+          // not a client-side filter over a preloaded list -- searching
+          // the server's full history (not just a capped top-30) is what
+          // actually surfaces a less-common-but-real past phrasing (e.g.
+          // "ซื้อใบพัดลมใหม่") when a technician types a substring it
+          // shares with a more common one (e.g. "ใบพัด"), which is the
+          // whole point: finding and reusing prior wording is what keeps
+          // near-duplicate phrasing from piling up in reports.
+          function setupSuggest(fieldId, panelId, fieldName) {
             var field = document.getElementById(fieldId);
             var panel = document.getElementById(panelId);
-            if (!field || !panel || !items.length) return;
-            function render() {
-              var q = field.value.trim().toLowerCase();
-              var matches = (q ? items.filter(function(v) {
-                return v.toLowerCase().indexOf(q) !== -1;
-              }) : items).slice(0, 8);
+            if (!field || !panel) return;
+            var debounceTimer = null;
+            var requestSeq = 0;
+            function renderMatches(matches) {
               panel.innerHTML = '';
               if (!matches.length) { panel.style.display = 'none'; return; }
               matches.forEach(function(v) {
@@ -329,7 +339,7 @@
                 btn.className = 'list-group-item list-group-item-action py-1 small';
                 btn.textContent = v;
                 btn.title = v;
-                // mousedown (not click) fires before the textarea's blur
+                // mousedown (not click) fires before the field's blur
                 // hides the panel, so the click still registers.
                 btn.addEventListener('mousedown', function(e) {
                   e.preventDefault();
@@ -340,14 +350,33 @@
               });
               panel.style.display = '';
             }
-            field.addEventListener('focus', render);
-            field.addEventListener('input', render);
+            function fetchAndRender() {
+              var q = field.value.trim();
+              var seq = ++requestSeq;
+              fetch('/api/tickets/field-suggest?field=' + encodeURIComponent(fieldName)
+                    + '&q=' + encodeURIComponent(q))
+                .then(function(r) { return r.ok ? r.json() : []; })
+                .then(function(items) {
+                  // A slower earlier request landing after a newer one
+                  // must never overwrite it with stale results.
+                  if (seq !== requestSeq) return;
+                  renderMatches(items || []);
+                })
+                .catch(function() { /* network hiccup -- leave panel as-is */ });
+            }
+            function onType() {
+              clearTimeout(debounceTimer);
+              debounceTimer = setTimeout(fetchAndRender, 250);
+            }
+            field.addEventListener('focus', fetchAndRender);
+            field.addEventListener('input', onType);
             field.addEventListener('blur', function() {
               setTimeout(function() { panel.style.display = 'none'; }, 150);
             });
           }
-          setupSuggest('rootCauseField', 'rootCauseSuggest', {{ root_cause_suggestions | tojson }});
-          setupSuggest('preventiveActionField', 'preventiveActionSuggest', {{ preventive_action_suggestions | tojson }});
+          setupSuggest('rootCauseField', 'rootCauseSuggest', 'root_cause');
+          setupSuggest('preventiveActionField', 'preventiveActionSuggest', 'preventive_action');
+          setupSuggest('sparePartsField', 'sparePartsSuggest', 'spare_parts');
         })();
         (function(){
           var form = document.getElementById('resolveForm');

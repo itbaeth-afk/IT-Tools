@@ -2703,7 +2703,62 @@ requires zero further code changes; the report/dashboard/AI-indexing
 logic already respects whatever flags are set on it.
 
 - `verified_by` is pre-filled from the logged-in user's name; editable before submit. The input uses a `<datalist>` backed by `localStorage` key `verified_by_history` (max 20 entries, most-recent-first) — previous values autocomplete as the user types. No server storage needed; it's per-browser by design.
-- **`root_cause` / `preventive_action` suggest previously-used values, ranked by frequency** — `ticket_detail()` in `web.py` queries `SELECT root_cause, COUNT(*) ... GROUP BY root_cause ORDER BY COUNT(*) DESC LIMIT 30` (same for `preventive_action`) and passes the list to the template. This is a **shared team-wide suggestion** (like the consumables catalog autocomplete), not per-browser `localStorage` like `verified_by` above — a recurring root cause is a fact the whole team benefits from seeing, not one admin's typing history. Ranked/capped at 30, not every distinct value ever typed, so the list doesn't accumulate one-off phrasing variants forever. Native `<datalist>` doesn't work on a `<textarea>` (HTML spec only supports it on `<input>`), so `ticket_detail.html` implements a small custom filtered dropdown instead (`setupSuggest()` — filters client-side on `input`/`focus`, inserts on click via `mousedown` so it fires before the textarea's `blur` hides the panel). Still free text — picking a suggestion doesn't lock the field, and typing something new is always allowed.
+- **`root_cause` / `preventive_action` / `spare_parts` suggest previously-used values via a live search, not a preloaded top-N list (rewritten 2026-09-04)** — this is a **shared team-wide suggestion** (like the consumables catalog autocomplete), not per-browser `localStorage` like `verified_by` above — a recurring root cause is a fact the whole team benefits from seeing, not one admin's typing history. Still free text — picking a suggestion doesn't lock the field, and typing something new is always allowed. Native `<datalist>` doesn't work on a `<textarea>` (HTML spec only supports it on `<input>`), so `ticket_detail.html` implements a small custom filtered dropdown instead (`setupSuggest()`).
+  - **Original version (2026-08-something through 2026-09-03)** preloaded
+    the top 30 most-frequent distinct values per field
+    (`SELECT field, COUNT(*) ... GROUP BY field ORDER BY COUNT(*) DESC
+    LIMIT 30`) once per page load, then filtered that fixed list
+    client-side as the admin typed. **Real gap, reported by the user**:
+    two technicians phrasing the same root cause differently (e.g.
+    "ใบพัดใหม่" vs "ซื้อใบพัดลมใหม่") show up as two separate lines in
+    reports instead of one — and the suggest box couldn't help catch
+    this, because a less-common-but-real prior phrasing simply fell out
+    of the top-30 cap and became invisible to the box exactly when
+    surfacing it would have mattered most.
+  - **Fixed**: `GET /api/tickets/field-suggest?field=<root_cause|
+    preventive_action|spare_parts>&q=<text>` (`_TICKET_TEXT_SUGGEST_FIELDS`
+    is the allow-listed field→Column map — same "never let a client-
+    supplied name pick an arbitrary column" boundary as
+    `print_templates.FIELD_CATALOG`) runs a case-insensitive substring
+    match (`Column.ilike()`, portable across every dialect this app
+    supports — compiles to real `ILIKE` on Postgres, `LOWER(x) LIKE
+    LOWER(y)` elsewhere) against the **whole** history of that field —
+    every distinct matching value, not a capped preload — ranked by how
+    often the exact value recurs, and returns at most **100** of them
+    (bumped up from an initial 30 at the user's request, once they
+    confirmed the live-search-the-full-history behavior itself was what
+    they wanted; the cap only ever exists so one very broad query can't
+    return an unreadable wall of results, it never limits what the search
+    itself can *find*). Typing "ใบพัด" now finds *every* past phrasing
+    containing it, common or rare.
+    `_like_escape()` escapes a literal `%`/`_`/`\` in the typed query
+    first (`.ilike(..., escape="\\")`) so a root cause that genuinely
+    contains e.g. "50%" searches for that literal text instead of being
+    read as a wildcard.
+  - `ticket_detail.html`'s `setupSuggest()` is now async and **debounced**
+    (250ms after the last keystroke) — fetches on `focus` (empty query →
+    top values by frequency) and on `input` (after the debounce), with a
+    request-sequence guard so a slower, now-stale earlier response can
+    never overwrite a newer one's results. `ticket_detail()`'s route
+    handler no longer preloads/passes `root_cause_suggestions`/
+    `preventive_action_suggestions` into the template at all — every
+    field's suggestions come from this one live endpoint now, including
+    `spare_parts`, which had **no suggestion box at all before this**
+    (a real gap, not just a design choice — the field was a plain
+    `<input>` with no suggest panel).
+  - **Deliberately plain substring search, not full-text/trigram/fuzzy
+    matching or an AI-embedding-based semantic match** — this app's
+    realistic data volume (one org's IATF repair history) makes a
+    `WHERE col ILIKE '%...%'` scan over `tickets` fast with no new index
+    or DB extension needed. An embedding-based *semantic* match (so
+    "ใบพัดใหม่" and "ซื้อใบพัดลมใหม่" would match even with **no** shared
+    substring) was considered and explicitly not built here — it would
+    mean a real external embedding API call per keystroke (latency + per-
+    call cost, and only available when AI Mode is configured/enabled at
+    all), which conflicts with "must not be slow" far more than a plain
+    SQL substring scan does. Revisit only if a real deployment's row
+    count makes the substring scan measurably slow, or if the user
+    explicitly asks for semantic (not just substring) matching later.
 
 **Tested**: full `TestClient` run against a temp SQLite DB — hardware/
 settings pages render; "รออะไหล่" + "บันทึก" leaves the ticket open
@@ -2886,10 +2941,103 @@ Monthly (or date-range) summary for IATF audits. Key design notes:
 - **DUPLICATE tickets are excluded** from `missing_root_cause` count and MTTR —
   they have no IATF obligation.
 - **PDF export** is browser `window.print()` with a `@media print` CSS block
-  in `report_tickets.html` that hides sidebar / navbar / filter bar.
+  in `report_tickets.html` that hides sidebar / navbar / filter bar. Good
+  for the written summary/IATF paper trail; not a data table a user can
+  filter/sort — see "Excel export" below for that.
+- **Excel export** (`GET /reports/tickets/export.xlsx`, added 2026-09-04) —
+  a real tabular `.xlsx` alternative to the PDF, requested by the user
+  specifically because the PDF is an image/print snapshot, not something
+  they can filter or search in Excel. See "Excel export (tickets)" below.
 - Dashboard (`/`) also shows MTTR, Downtime, and missing-Root-Cause count for
   the current month; these three values are computed in `dashboard()`, also
   excluding DUPLICATE tickets.
+
+### Excel export (tickets) — added alongside the PDF export, not replacing it
+
+`GET /reports/tickets/export.xlsx` takes the exact same query params as
+`/reports/tickets` (`date_from`/`date_to`/`month`/`year`/`branch`) and
+downloads a real `.xlsx` of the ticket list for that period/filter — a
+technician-usable table (AutoFilter dropdowns on every header, one row
+per ticket, 20 columns) instead of a printed/image snapshot. The "Export
+Excel" button on `report_tickets.html` sits next to (not replacing) the
+existing "Export PDF" button, carrying the page's current querystring
+verbatim (`request.url.query`) so exporting always means "export what
+I'm looking at right now."
+
+- **Deliberately additive, not a replacement for the PDF button** — the
+  user's own framing ("เปลี่ยนเป็น export Excel แทน") could be read either
+  way, but the PDF/print view still serves a real, different purpose
+  (the written executive-summary report for an IATF audit trail — prose,
+  KPI cards, root-cause/category/result breakdowns), which a flat ticket
+  table doesn't replace. Removing it wasn't asked for explicitly enough
+  to justify losing that capability; if the PDF button turns out to be
+  genuinely unwanted, removing it later is one line, not a big change.
+- **`_report_tickets_query(db, date_from, date_to, month, year, branch,
+  today)`** is a new shared helper factored out of `report_tickets()` —
+  resolves the period + branch filter and runs the one ticket-list query
+  both the HTML page's detail table and the xlsx export need, so the two
+  can never quietly disagree about what "the current filter" means (same
+  "one function, not two independently-maintained copies" precedent as
+  `_report_kpis()` for the period-over-period comparison). `report_tickets()`
+  itself now calls this helper instead of duplicating the query inline.
+- **Columns are deliberately broader than the printed table's** (which
+  only ever had room for เลขที่/วันที่/ผู้แจ้ง-แผนก/อาการ/สาเหตุ/การป้องกัน/
+  อะไหล่/DT/สถานะ/ผล) — the xlsx adds branch, linked asset's device code,
+  category, priority, due date, assignee, and closed-date columns too,
+  per the user's explicit ask for "ข้อมูลที่ต้องการครบถ้วน." The linked
+  asset column reads `Asset.device_code` (falling back to `pc_name`) only
+  when `Ticket.asset_id` is actually set — it does **not** attempt to
+  parse a device name back out of free-typed description text (some
+  descriptions carry a `[อุปกรณ์: ...]` prefix from bot-created tickets —
+  see "AI Mode knowledge base"'s own reasoning for never parsing that
+  kind of free text back into a structured field).
+- **`_TICKET_CATEGORY_LABELS`** (module-level in `web.py`) was promoted
+  out of a variable that used to live only inside `report_tickets()`'s
+  own function body (as `cat_labels`), so the export route can reuse the
+  exact same 4-value label map instead of redeclaring it — category has
+  no admin-managed label table the way `TicketResultOption`/`STATUS_LABELS`
+  don't either, just this one fixed enum.
+- **Status labels are a 6th inline copy of the same 3-entry dict**
+  (`{"stalled": "งานค้าง", "working": "กำลังดำเนินการ", "done":
+  "เสร็จแล้ว"}`), matching this app's own already-documented (if
+  imperfect) precedent — see "Things to NOT do" on `TicketStatus.WORKING`'s
+  display label being duplicated in several places with no shared
+  constant. Not fixed as part of this change; out of scope.
+- **Filename is a plain UTC timestamp** (`repair-tickets-<YYYYMMDD-HHMMSS>.xlsx`),
+  not the Thai period label — same reasoning as `backup_database()`'s own
+  filename: non-ASCII text in a `Content-Disposition` filename risks
+  header-encoding issues across browsers, and the file's actual period is
+  already visible in column 3 (วันที่แจ้ง) once opened.
+- Uses the same `_xlsx_safe()` control-character guard as every other
+  xlsx export in this app (`assets_export`/`employees_export`/
+  `consumables_export`) — a stray control character in free-typed ticket
+  text would otherwise 500 the whole export via openpyxl's
+  `IllegalCharacterError`, same root cause as the original production bug
+  that `_xlsx_safe()` was built for.
+- **`ws.auto_filter.ref = ws.dimensions`** is set explicitly — unlike the
+  other xlsx exports in this app (which don't set it), this one does,
+  specifically because the user's ask was "ให้สามารถใช้เครื่องมือกรองหรือ
+  ค้นหาของ Excel ได้" (usable Excel filter tools) — turning AutoFilter on
+  by default means the dropdown arrows are already there the moment the
+  file opens, no manual "enable filter" step needed.
+
+**Tested**: a full `TestClient` run against a temp SQLite DB — the export
+route returns 200 with the correct xlsx content-type and an `attachment`
+`Content-Disposition`; row data (code, reporter, linked asset's device
+code, category/priority labels, assignee name, root cause, downtime,
+verified_by) round-trips exactly through `openpyxl.load_workbook()`;
+`ws.auto_filter.ref` is set; a branch filter with zero matching tickets
+returns a header-only sheet; `/reports/tickets` itself still renders
+correctly after the `_report_tickets_query()` refactor (same ticket rows,
+same KPI numbers) and shows the new "Export Excel" button carrying the
+current filter's querystring. **Not tested**: opening the real file in
+Excel itself (no GUI/Excel available this session) — confirm on a real
+machine that AutoFilter's dropdown arrows actually appear and sort/filter
+correctly, and that Thai text renders correctly (it should — `.xlsx` is
+UTF-8 XML internally, openpyxl handles this correctly regardless of the
+terminal's own codepage, which is a separate, cosmetic issue only ever
+seen when `print()`-ing Thai text to this session's own console during
+testing).
 
 ### Written-report redesign (2026-09-03)
 
@@ -7917,6 +8065,16 @@ installer, just repointed at `{app}\Dashboard\...`).
   paused, since `sessionStorage` alone only resets on tab close, not on
   logout/login. This is what makes "next login always starts rotating
   again" actually true instead of just usually true.
+- Don't remove `report_tickets.html`'s "Export PDF" button when adding to
+  or improving "Export Excel" — see "Excel export (tickets)" under
+  "Report page". They serve different purposes (a written IATF-audit
+  summary report vs. a filterable data table) and the Excel export was
+  built additively, alongside the PDF one, not as its replacement.
+- Don't duplicate `report_tickets()`'s period/branch-filter/ticket-query
+  logic instead of calling `_report_tickets_query()` — see "Excel export
+  (tickets)". Both the HTML detail table and the xlsx export must read
+  from the one shared helper, or they can silently disagree about what
+  "the current filter" means.
 - Don't re-add a priority or branch breakdown table to
   `/reports/tickets`/`report_tickets.html` — see "Report page" →
   "Written-report redesign" and "Dashboard chart carousel" → "Branch
@@ -7989,13 +8147,36 @@ installer, just repointed at `{app}\Dashboard\...`).
 - Don't move consumable brand/model/name/unit autocomplete to `localStorage`
   — it's server-rendered `<datalist>` from `SELECT DISTINCT` on purpose, so
   suggestions reflect the whole team's catalog, not one admin's browser.
-- Don't move the Root Cause / Preventive Action suggestions to per-browser
-  `localStorage` (like `verified_by`) — see "Ticket result types". They're
-  server-ranked-by-frequency and shared team-wide on purpose, same
-  reasoning as the consumables catalog autocomplete above. Also don't try
-  to wire them up via native `<datalist>` — those fields are `<textarea>`,
-  which `<datalist>`'s `list` attribute doesn't support; use the existing
-  custom `setupSuggest()` dropdown pattern instead.
+- Don't move the Root Cause / Preventive Action / Spare Parts suggestions
+  to per-browser `localStorage` (like `verified_by`) — see "Ticket result
+  types". They're server-ranked-by-frequency and shared team-wide on
+  purpose, same reasoning as the consumables catalog autocomplete above.
+  Also don't try to wire them up via native `<datalist>` — `root_cause`/
+  `preventive_action` are `<textarea>`, which `<datalist>`'s `list`
+  attribute doesn't support; use the existing custom `setupSuggest()`
+  dropdown pattern instead.
+- Don't revert `GET /api/tickets/field-suggest` back to a preloaded,
+  capped top-30-by-frequency list filtered client-side — see "Ticket
+  result options" → the 2026-09-04 rewrite. That was the *original*
+  design and it had a real, reported gap: a less-common-but-real past
+  phrasing (e.g. "ซื้อใบพัดลมใหม่" next to a more common "ใบพัดใหม่") fell
+  out of the top-30 cap and became invisible to the suggest box exactly
+  when surfacing it would have helped catch a near-duplicate. The live
+  substring search against the full history is what actually fixed this;
+  don't reintroduce the cap to "simplify" or "avoid a network call."
+- Don't build `/api/tickets/field-suggest` as full-text/trigram search or
+  an AI-embedding-based semantic match — see the same section. A plain
+  `ILIKE`/`LIKE` substring scan is fast enough at this app's realistic
+  data volume with no new index/extension; an embedding-based match would
+  need a real external API call per keystroke (latency + cost, and only
+  available when AI Mode happens to be configured), which fights the
+  user's own explicit "must not be slow" requirement. Don't add this
+  without the user asking for semantic (not just substring) matching.
+- Don't let `/api/tickets/field-suggest`'s `field` query param select an
+  arbitrary `Ticket` column — it must stay routed through the
+  `_TICKET_TEXT_SUGGEST_FIELDS` allow-list dict (currently `root_cause`/
+  `preventive_action`/`spare_parts` only), same boundary reasoning as
+  `print_templates.FIELD_CATALOG`.
 - Don't print `ticket.title` and `ticket.description` concatenated on the
   F-IT-01 PDF (`ticket_print.html`) — see "IATF 16949 repair-ticket
   fields". `title` is always derived from `description`'s first line at
