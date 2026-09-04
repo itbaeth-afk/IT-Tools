@@ -3970,7 +3970,10 @@ def api_ai_similar_tickets(q: str = "", ticket_id: int | None = None, db: Sessio
     by the panel's auto-fetch-on-load search. Omitted entirely by the
     panel's manual search box, which deliberately searches the whole
     corpus instead (an escape hatch for when the auto-scoped suggestions
-    aren't what the admin is looking for)."""
+    aren't what the admin is looking for). It also doubles as the
+    self-match exclusion: the ticket being viewed is dropped from its own
+    candidate set (real production report -- a resolved ticket's own
+    panel was suggesting itself as a "similar case")."""
     if not runtime_config.ai_config(db)["enabled"] or len((q or "").strip()) < 15:
         return {"results": [], "tier": None}
     asset_type = None
@@ -3980,7 +3983,8 @@ def api_ai_similar_tickets(q: str = "", ticket_id: int | None = None, db: Sessio
         if t:
             asset_type = t.asset.asset_type if t.asset else None
             category = t.category
-    found = knowledge.search_similar(db, q, limit=30, asset_type=asset_type, category=category)
+    found = knowledge.search_similar(db, q, limit=30, asset_type=asset_type, category=category,
+                                      exclude_ticket_id=ticket_id)
     return {
         "tier": found["tier"],
         "results": [

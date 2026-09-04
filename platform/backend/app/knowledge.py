@@ -135,14 +135,24 @@ _CANDIDATE_SQL = (
 
 
 def _fetch_candidates(db: Session, provider: str, qvec_literal: str, fetch_n: int,
-                       extra_where: str, params: dict) -> list:
+                       extra_where: str, params: dict, exclude_ticket_id: int | None = None) -> list:
     """Ranks in SQL (`ORDER BY ... <=> ...`) and returns only the top
     `fetch_n` rows for this tier -- `fetch_n` is always >=
     `_MIN_TIER_CANDIDATES`, so the returned row count still correctly
     reflects "does this tier have enough candidates to stop widening"
     (see `search_similar()`'s tier-widening comment) without ever pulling
-    a tier's full row count into Python."""
+    a tier's full row count into Python.
+
+    `exclude_ticket_id` drops the ticket currently being viewed out of
+    its own candidate set -- see `search_similar()`'s own docstring for
+    why a resolved ticket's similar-cases panel must never suggest
+    itself. `k.source_ticket_id IS NULL` is kept true (never excluded) so
+    this can't accidentally drop an Excel-imported legacy case, which has
+    no source ticket to compare against at all."""
     sql = _CANDIDATE_SQL + (f" AND {extra_where}" if extra_where else "")
+    if exclude_ticket_id is not None:
+        sql += " AND (k.source_ticket_id IS NULL OR k.source_ticket_id != :exclude_ticket_id)"
+        params = {**params, "exclude_ticket_id": exclude_ticket_id}
     sql += " ORDER BY k.embedding <=> CAST(:qvec AS vector) LIMIT :fetch_n"
     return db.execute(
         text(sql), {"provider": provider, "qvec": qvec_literal, "fetch_n": fetch_n, **params}
@@ -150,7 +160,8 @@ def _fetch_candidates(db: Session, provider: str, qvec_literal: str, fetch_n: in
 
 
 def search_similar(db: Session, query_text: str, limit: int = 30,
-                    asset_type: str | None = None, category: str | None = None) -> dict:
+                    asset_type: str | None = None, category: str | None = None,
+                    exclude_ticket_id: int | None = None) -> dict:
     """Returns `{"results": [], "tier": None}` (never raises) whenever AI
     Mode isn't usable or nothing clears `_MIN_SIMILARITY` -- the caller
     should treat an empty `results` list as "nothing to show", not an
@@ -172,7 +183,21 @@ def search_similar(db: Session, query_text: str, limit: int = 30,
     This both fixes relevance (never compares a printer ticket against a
     notebook ticket when enough printer cases exist) and keeps this fast
     at real scale (the DB only ever ranks+returns one tier's top rows via
-    `ORDER BY ... LIMIT`, not every row ever indexed)."""
+    `ORDER BY ... LIMIT`, not every row ever indexed).
+
+    `exclude_ticket_id`, when given, drops that ticket's own indexed
+    knowledge row from every tier -- without this, a technician viewing
+    an already-resolved ticket's own detail page would see that same
+    ticket listed as a "similar case" to itself (real production report:
+    the panel auto-fetches using the ticket's own `description`, which
+    is always going to rank as one of the closest matches to its own
+    indexed row). Note this indexed row was embedded from
+    `description + "\n" + solution text` (see `index_resolved_ticket()`),
+    not `description` alone -- so even before this exclusion, a
+    self-match could never have scored a literal 100%, since the query
+    and the indexed vector were never embedding the exact same text to
+    begin with. That's expected embedding behavior, not a bug; excluding
+    the self-match entirely is the actual fix."""
     query_text = (query_text or "").strip()
     if not query_text:
         return {"results": [], "tier": None}
@@ -196,14 +221,16 @@ def search_similar(db: Session, query_text: str, limit: int = 30,
     tier: str | None = None
     if asset_type:
         rows = _fetch_candidates(db, provider, qvec_literal, fetch_n,
-                                  "k.asset_type = :asset_type", {"asset_type": asset_type})
+                                  "k.asset_type = :asset_type", {"asset_type": asset_type},
+                                  exclude_ticket_id)
         tier = "device"
     if len(rows) < _MIN_TIER_CANDIDATES and category:
         rows = _fetch_candidates(db, provider, qvec_literal, fetch_n,
-                                  "k.category = :category", {"category": category})
+                                  "k.category = :category", {"category": category},
+                                  exclude_ticket_id)
         tier = "category"
     if len(rows) < _MIN_TIER_CANDIDATES:
-        rows = _fetch_candidates(db, provider, qvec_literal, fetch_n, "", {})
+        rows = _fetch_candidates(db, provider, qvec_literal, fetch_n, "", {}, exclude_ticket_id)
         tier = "all"
 
     out = []

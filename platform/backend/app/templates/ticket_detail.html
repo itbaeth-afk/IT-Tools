@@ -74,7 +74,6 @@
           </button>
         </div>
         <div class="small text-danger mb-2 d-none" id="similar-manual-hint">กรุณาพิมพ์อย่างน้อย 15 ตัวอักษร</div>
-        <div class="small text-muted mb-2 d-none" id="similar-tier-note"></div>
         <div class="list-group" id="similar-cases-list"></div>
         <button type="button" class="btn btn-sm btn-outline-secondary mt-2 d-none" id="similar-load-more">
           ดูเพิ่มเติม
@@ -436,7 +435,6 @@
   const box            = document.getElementById('similar-cases-box');
   const list           = document.getElementById('similar-cases-list');
   const spinner        = document.getElementById('similar-spinner');
-  const tierNote       = document.getElementById('similar-tier-note');
   const loadMoreBtn    = document.getElementById('similar-load-more');
   const manualInput    = document.getElementById('similar-manual-input');
   const manualBtn      = document.getElementById('similar-manual-btn');
@@ -455,14 +453,6 @@
   function esc(s) {
     return String(s || '').replace(/[&<>"]/g,
       c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-  }
-
-  function tierMessage(tier) {
-    // "device" is the tightest/default tier -- no extra note needed, the
-    // admin doesn't need to be told the normal case worked normally.
-    if (tier === 'category') return 'ไม่พบเคสประเภทอุปกรณ์เดียวกันมากพอ — ขยายผลไปทั้งหมวดหมู่เดียวกันแทน';
-    if (tier === 'all') return 'ไม่พบเคสในหมวดหมู่เดียวกันมากพอ — ขยายผลไปทั้งฐานข้อมูล';
-    return '';
   }
 
   function renderList() {
@@ -543,12 +533,9 @@
     loadMoreBtn.classList.toggle('d-none', visibleCount >= currentResults.length);
   }
 
-  function showResults(results, tier) {
+  function showResults(results) {
     currentResults = results;
     visibleCount = Math.min(PAGE_SIZE, results.length);
-    const msg = tierMessage(tier);
-    tierNote.textContent = msg;
-    tierNote.classList.toggle('d-none', !msg);
     if (!results.length) {
       list.innerHTML = '<div class="list-group-item text-muted small">ไม่พบเคสที่ใกล้เคียงเพียงพอ</div>';
       loadMoreBtn.classList.add('d-none');
@@ -570,7 +557,7 @@
       const r = await fetch(url);
       if (!r.ok) return;
       const data = await r.json();
-      showResults(data.results || [], data.tier || null);
+      showResults(data.results || []);
     } catch (_) {
       // AI service hiccup -- fail silently, never block viewing the ticket.
     } finally {

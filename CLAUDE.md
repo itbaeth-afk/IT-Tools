@@ -3862,12 +3862,19 @@ each point below is a decision they picked, not a default):
   only ever runs over **one tier's row count**, never every row ever
   indexed, which is what actually answers the "must stay fast with a lot
   of data" requirement (the SQL `WHERE` does the heavy filtering; Python
-  only ranks what's left). The API response includes which `tier` was
-  actually used (`"device"`/`"category"`/`"all"`), and the panel shows a
-  small note when it had to widen ("ไม่พบเคสประเภทอุปกรณ์เดียวกันมากพอ —
-  ขยายผลไปทั้งหมวดหมู่เดียวกันแทน" / "...ขยายผลไปทั้งฐานข้อมูล") so the
-  admin knows *why* an unexpectedly different-looking case showed up,
-  rather than silently mixing tiers with no explanation.
+  only ranks what's left). The API response still includes which `tier`
+  was actually used (`"device"`/`"category"`/`"all"`) for whoever wants
+  it later, but **the panel itself no longer shows a "had to widen" note
+  at all** — it originally showed one for both the `category` widen
+  ("ไม่พบเคสประเภทอุปกรณ์เดียวกันมากพอ — ขยายผลไปทั้งหมวดหมู่เดียวกันแทน")
+  and the `all` widen ("ไม่พบเคสในหมวดหมู่เดียวกันมากพอ — ขยายผลไปทั้ง
+  ฐานข้อมูล"); both were removed at the user's explicit request
+  (2026-09-04, two separate asks in the same session). `tierMessage()`,
+  the `tierNote` element, and the `similar-tier-note` div in
+  `ticket_detail.html` were deleted outright (not just made to return
+  `''`) once neither tier's message was wanted — `showResults()` no
+  longer takes a `tier` argument at all. Don't add a widen-explanation
+  note back without being asked again.
 - **`_MIN_SIMILARITY = 0.55`** (`knowledge.py`) — a case below this
   cosine score is dropped entirely, even if it's the best match found
   within its tier. This is a starting heuristic (genuinely related short
@@ -3941,7 +3948,41 @@ instead of "Printer" simply won't equality-match the tight tier-1 search
 other row with no asset_type at all — never lost, just less precisely
 targeted).
 
-### Config keys (`runtime_config.py`)
+#### Self-match exclusion (2026-09-04)
+
+**Real production report**: reviewing an already-closed ticket, the
+similar-cases panel suggested that same ticket as one of its own
+"similar cases." Root cause: the auto-fetch search embeds
+`ticket.description` as the query and searches the whole
+`ticket_knowledge` corpus — including that same ticket's own row, which
+`index_resolved_ticket()` already wrote when it was resolved. Nothing
+was excluding a ticket from matching against its own indexed history.
+
+**Fixed**: `GET /api/ai/similar-tickets`'s existing `ticket_id` param
+(already sent by the panel's auto-fetch, already used to seed the
+device/category tiers) now doubles as a self-match exclusion —
+`knowledge.search_similar()`/`_fetch_candidates()` take a new
+`exclude_ticket_id` param and add `AND (k.source_ticket_id IS NULL OR
+k.source_ticket_id != :exclude_ticket_id)` to every tier's query. The
+`IS NULL` half keeps Excel-imported legacy cases (which have no source
+ticket at all) unaffected — only a real ticket's own row is ever
+excluded, and only from *its own* panel. The manual search box still
+omits `ticket_id` entirely (unchanged — deliberately un-scoped, whole-
+corpus search), so it doesn't get this exclusion; not raised as a
+problem and not in scope for this fix.
+
+**The "why isn't a self-match 100%?" follow-up question has a real
+answer, not a bug**: `index_resolved_ticket()` embeds `description +
+"\n" + solution text` (root cause + preventive action + resolution) into
+the indexed row, but the panel's auto-fetch query only ever embeds
+`ticket.description` alone. Those are two different strings, so even
+before this fix, a ticket could never have scored a literal 100% against
+its own indexed row — the closer a ticket's description was to *also*
+describing its own resolution, the closer it would drift toward 100%,
+but they were never going to be identical vectors. This is expected
+embedding behavior (comparing two different texts), not a similarity-
+math bug — excluding the self-match entirely (above) is what actually
+resolves it, not chasing the score itself.
 
 Same `Setting` key/value table as SMTP/Telegram/app-url, no dedicated
 table: `ai_mode_enabled`, `ai_provider` (`"gemini"`/`"openai"`), then per
@@ -8736,6 +8777,21 @@ installer, just repointed at `{app}\Dashboard\...`).
   — vectors from different providers/models aren't comparable even at the
   same dimension. Rows embedded under a since-changed provider must stay
   excluded from search until "สร้าง embedding ใหม่ทั้งหมด" re-indexes them.
+- Don't drop the `exclude_ticket_id` self-match exclusion from
+  `knowledge.search_similar()`/`_fetch_candidates()` — see "Self-match
+  exclusion (2026-09-04)" under "AI Mode knowledge base". Without it, a
+  resolved ticket's own similar-cases panel suggests that same ticket to
+  itself, a real reported bug. Keep the `k.source_ticket_id IS NULL`
+  half of that clause too — dropping it would also exclude every
+  Excel-imported legacy case (which has no source ticket at all) from
+  every search, not just the one ticket actually being excluded.
+- Don't expect (or try to force) a ticket's self-match to score a literal
+  100% before this exclusion existed, and don't reintroduce that
+  expectation elsewhere — see the same section. The auto-fetch query
+  embeds `ticket.description` alone; the indexed row embeds `description
+  + solution text`. They're different strings by design, so a self-match
+  was never going to be an exact 1.0 similarity — that's expected
+  embedding behavior, not evidence of a scoring bug.
 - Don't remove `search_similar()`'s `_MIN_SIMILARITY` floor, and don't
   drop it to "let more results through" — see "Relevance + scale
   overhaul (2026-09-03)" under "AI Mode knowledge base". This is exactly
