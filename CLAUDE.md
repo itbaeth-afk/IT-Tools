@@ -7265,6 +7265,57 @@ interaction, and full carousel auto-rotation in a live browser (no GUI
 display this session, same limitation as the report-page redesign
 above) — confirm on a real machine before relying on this.
 
+### Click-a-bar drill-down by department (2026-09-07)
+
+Real user request: clicking a bar in "อุปกรณ์ตามประเภท" (asset type) or
+"ใบแจ้งซ่อมตามสาขา" (branch, this month) should break that one slice down
+further by department, instead of the bar being purely decorative.
+
+- **No new API route** — `dashboard()` in `web.py` computes two extra
+  grouped-by-department breakdowns (`asset_type_by_dept`,
+  `branch_by_dept`) alongside the existing `asset_type`/`by_branch`
+  aggregations and embeds them in the same `chart_data` JSON blob the
+  page already ships — a click just looks up the already-loaded data,
+  no extra round-trip. Both breakdowns are keyed by the **exact same
+  display name** the summary chart already uses for that bar
+  ("Unknown"/"ไม่ระบุสาขา" etc.), so a click can never fail to find its
+  own bucket.
+- **Department source differs per chart, since neither table has its own
+  department column in the relevant place**: `asset_type_by_dept` joins
+  `Asset` → `Employee.department` (an asset has no department of its
+  own — only its owning employee does; `outerjoin` so an unassigned
+  asset still counts, bucketed as "ไม่มีผู้ใช้งาน"); `branch_by_dept`
+  groups on `Ticket.department` directly (already snapshotted at
+  ticket-creation time, same field the printed F-IT-01 and reports use),
+  filtered to the same `Ticket.created_at >= month_start` window the
+  `by_branch` summary already uses, falling back to "ไม่ระบุแผนก" for a
+  ticket with no department on file.
+- **UI**: a shared `#chartDrilldownModal` (one modal, reused by both
+  charts) renders a horizontal ApexCharts bar chart of the clicked
+  slice's department breakdown, built from `chart-asset-type`'s and
+  `chart-branch`'s own `dataPointSelection` event handler — no fetch,
+  the breakdown data is already sitting in `CHART.asset_type_by_dept`/
+  `CHART.branch_by_dept`. A small "คลิกแท่งกราฟเพื่อดูแยกตามแผนก" hint
+  line was added under both chart headers so the click affordance isn't
+  purely discoverable by accident.
+- **Doesn't touch the asset-status donut or the ticket-trend chart** —
+  only the two bar charts whose bars represent a category that can
+  itself be split by department (type, branch); a donut slice (asset
+  status) or a time-series point (trend) has no equally natural
+  department drill-down and wasn't asked for.
+
+**Tested**: via `TestClient` against a real temp SQLite DB — seeded 2 PC
+assets (one per department) + 1 unassigned notebook + 1 ticket with a
+department, confirmed the rendered page's `CHART` JSON blob (found via
+`const CHART = ...`) carries correctly-grouped `asset_type_by_dept`
+(`{"pc": [{"name": "QC", "value": 1}, {"name": "Engineering", "value":
+1}], "notebook": [{"name": "ไม่มีผู้ใช้งาน", "value": 1}]}`) and
+`branch_by_dept` entries; Jinja-parsed the whole template cleanly.
+**Not tested**: the actual click → modal → chart render in a live
+browser (no GUI display this session) — confirm on a real machine that
+clicking a bar opens the modal with a correctly-rendered horizontal
+breakdown chart before relying on it.
+
 ## Long tables & scroll-to-top button
 
 - **`.table-wrap.scrollable`** (add alongside the existing `.table-wrap` class): caps a table at `65vh` with a sticky header, so a long table scrolls inside its own card instead of growing the whole page. Used on `/employees` (no pagination — a ~300-person org, a search-as-you-scroll box beats page numbers), and on `/assets`, `/tickets`, `/consumables` **alongside** their existing `_pagination.html` bar (assets/tickets) — the combo means a 50-row page still scrolls in a fixed-height box with the header pinned, instead of pushing the whole page tall before you reach the pager. New paginated list pages should get `.scrollable` too, not just the bare pagination bar. Any list page NOT expected to grow large (e.g. a details sub-table like `asset_detail.html`'s or `consumable_detail.html`'s own history tables, scoped to one entity's realistic activity) can stay plain `.table-wrap`.
@@ -8281,6 +8332,18 @@ installer, just repointed at `{app}\Dashboard\...`).
   into the pre-existing "วัสดุสิ้นเปลือง" sidebar card as a second
   ("ใช้มากสุด") tab at the user's request, specifically to avoid splitting
   consumables information across two separate places on the same page.
+- Don't add a fetch-driven API route for the asset-type/branch
+  drill-down modal — see "Click-a-bar drill-down by department". Both
+  `asset_type_by_dept` and `branch_by_dept` are already embedded in the
+  same `chart_data` JSON blob the dashboard already ships; a click just
+  looks up the already-loaded data. Don't reintroduce a network round
+  trip for something already sitting in `CHART`.
+- Don't key `asset_type_by_dept`/`branch_by_dept` by anything other than
+  the exact same display name the summary chart (`asset_type`/
+  `by_branch`) already uses for that bar — see the same section. The
+  click handler looks up the breakdown by the clicked bar's own label;
+  a mismatched fallback string (e.g. "Unknown" vs "ไม่ระบุ") would make
+  a real category's drill-down silently show as empty.
 - Don't add a new carousel slide without also adding its
   `data-bs-slide-to` indicator button — see "Dashboard chart carousel".
   The indicator list is a fixed, hand-written sequence in the markup, not

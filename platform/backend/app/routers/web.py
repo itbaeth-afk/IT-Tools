@@ -1962,6 +1962,45 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
         Ticket.result.notin_(root_cause_excluded),
     ).scalar() or 0
 
+    # --- Drill-down breakdowns (2026-09-07) --------------------------------
+    # Clicking a bar in "อุปกรณ์ตามประเภท" / "ใบแจ้งซ่อมตามสาขา" opens a modal
+    # showing that same slice split by department -- built here, alongside
+    # the two summary aggregations below, keyed by the exact same display
+    # name each summary chart already uses ("Unknown" / "ไม่ระบุสาขา" etc.),
+    # so the drill-down can never disagree with what was actually clicked.
+    # Department comes from Asset.employee.department for assets (Asset has
+    # no department column of its own) and from Ticket.department (snapshotted
+    # at ticket-creation time) for tickets -- no new query shape invented,
+    # just a second GROUP BY key alongside the existing ones.
+    def _dept_breakdown(counts: dict) -> dict:
+        return {
+            key: [
+                {"name": name, "value": n}
+                for name, n in sorted(dept_counts.items(), key=lambda kv: -kv[1])
+            ]
+            for key, dept_counts in counts.items()
+        }
+
+    asset_type_by_dept: dict = {}
+    for t, dept in (
+        db.query(Asset.asset_type, Employee.department)
+          .outerjoin(Employee, Asset.employee_id == Employee.id)
+          .all()
+    ):
+        bucket = asset_type_by_dept.setdefault(t or "Unknown", {})
+        dept_name = dept or "ไม่มีผู้ใช้งาน"
+        bucket[dept_name] = bucket.get(dept_name, 0) + 1
+
+    branch_by_dept: dict = {}
+    for b, dept in (
+        db.query(Ticket.branch, Ticket.department)
+          .filter(Ticket.created_at >= month_start)
+          .all()
+    ):
+        bucket = branch_by_dept.setdefault(b or "ไม่ระบุสาขา", {})
+        dept_name = dept or "ไม่ระบุแผนก"
+        bucket[dept_name] = bucket.get(dept_name, 0) + 1
+
     chart_data = {
         "trend": {
             "30d": _trend_daily(db, 30),
@@ -1979,6 +2018,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
             for t, n in db.query(Asset.asset_type, func.count(Asset.id))
                          .group_by(Asset.asset_type).all()
         ],
+        "asset_type_by_dept": _dept_breakdown(asset_type_by_dept),
         # Moved here from the /reports/tickets page (2026-09-03, at the
         # user's request) — a live snapshot instead of a period-filtered
         # table, scoped to *this month's* ticket volume (a hotspot view,
@@ -1996,6 +2036,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
                           .group_by(Ticket.branch)
                           .order_by(func.count(Ticket.id).desc()).all()
         ],
+        "branch_by_dept": _dept_breakdown(branch_by_dept),
     }
 
     return templates.TemplateResponse(

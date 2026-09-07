@@ -292,7 +292,8 @@
         <div class="chart-slide">
           <div class="chart-head">
             <h2><i class="bi bi-bar-chart-fill text-primary"></i> อุปกรณ์ตามประเภท</h2>
-            <small class="text-muted">PC · Notebook · Monitor · Printer · UPS · Network</small>
+            <small class="text-muted d-block">PC · Notebook · Monitor · Printer · UPS · Network</small>
+            <small class="text-muted"><i class="bi bi-cursor"></i> คลิกแท่งกราฟเพื่อดูแยกตามแผนก</small>
           </div>
           <div id="chart-asset-type"></div>
         </div>
@@ -310,7 +311,8 @@
         <div class="chart-slide">
           <div class="chart-head">
             <h2><i class="bi bi-geo-alt-fill text-primary"></i> ใบแจ้งซ่อมตามสาขา</h2>
-            <small class="text-muted">เดือนนี้</small>
+            <small class="text-muted d-block">เดือนนี้</small>
+            <small class="text-muted"><i class="bi bi-cursor"></i> คลิกแท่งกราฟเพื่อดูแยกตามแผนก</small>
           </div>
           <div id="chart-branch"></div>
         </div>
@@ -501,6 +503,24 @@
     </div>
   </div>
 </div>
+
+{# Drill-down modal — clicking a bar in "อุปกรณ์ตามประเภท" or "ใบแจ้งซ่อมตามสาขา"
+   shows that same slice split by department, using the asset_type_by_dept /
+   branch_by_dept breakdowns already embedded in CHART below (no extra
+   round-trip). #}
+<div class="modal fade" id="chartDrilldownModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="chartDrilldownTitle"></h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body" style="max-height:70vh; overflow-y:auto;">
+        <div id="chart-drilldown"></div>
+      </div>
+    </div>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -625,7 +645,14 @@ const typeData = CHART.asset_type.filter(d => d.value > 0);
 new ApexCharts(document.getElementById('chart-asset-type'), {
   chart: { type: 'bar', height: 320, toolbar: { show: false },
            fontFamily: 'Sarabun, system-ui, sans-serif',
-           animations: { speed: 500 } },
+           animations: { speed: 500 },
+           events: {
+             dataPointSelection: (_e, _ctx, config) => {
+               const name = typeData[config.dataPointIndex].name;
+               showDrilldown('อุปกรณ์ ' + name + ' แยกตามแผนก', 'เครื่อง',
+                              (CHART.asset_type_by_dept || {})[name] || []);
+             },
+           } },
   series: [{ name: 'จำนวน', data: typeData.map(d => d.value) }],
   xaxis: { categories: typeData.map(d => d.name),
            labels: { style: { colors: TOK.muted } },
@@ -653,13 +680,54 @@ function renderEmptyChart(elId, message) {
   el.innerHTML = `<div class="d-flex align-items-center justify-content-center text-muted small" style="height:280px;">${message}</div>`;
 }
 
+// ---- Drill-down modal (click a bar in Asset Type / Branch to split by
+// department) -- reuses whichever CHART.*_by_dept map the clicking chart
+// passes in, so no extra network round-trip is needed. ----
+const drilldownModalEl = document.getElementById('chartDrilldownModal');
+const drilldownModal = bootstrap.Modal.getOrCreateInstance(drilldownModalEl);
+const drilldownTitleEl = document.getElementById('chartDrilldownTitle');
+let drilldownChart = null;
+
+function showDrilldown(title, unit, breakdown) {
+  drilldownTitleEl.textContent = title;
+  const el = document.getElementById('chart-drilldown');
+  if (drilldownChart) { drilldownChart.destroy(); drilldownChart = null; }
+  if (!breakdown.length) {
+    el.innerHTML = '<div class="text-muted text-center py-4">ไม่มีข้อมูลแยกตามแผนก</div>';
+  } else {
+    el.innerHTML = '';
+    drilldownChart = new ApexCharts(el, {
+      chart: { type: 'bar', height: Math.max(240, breakdown.length * 46), toolbar: { show: false },
+               fontFamily: 'Sarabun, system-ui, sans-serif' },
+      series: [{ name: 'จำนวน', data: breakdown.map(d => d.value) }],
+      xaxis: { categories: breakdown.map(d => d.name),
+               labels: { style: { colors: TOK.muted } } },
+      plotOptions: { bar: { horizontal: true, borderRadius: 6, distributed: true } },
+      colors: breakdown.map((_, i) => PALETTE[i % PALETTE.length]),
+      dataLabels: { enabled: true, style: { fontSize: '12px', fontWeight: 600, colors: [TOK.ink] } },
+      legend: { show: false },
+      grid: { borderColor: TOK.hairline, strokeDashArray: 4 },
+      tooltip: { y: { formatter: (v) => v + ' ' + unit } },
+    });
+    drilldownChart.render();
+  }
+  drilldownModal.show();
+}
+
 // ---- Slide 4: Branch bar (this month) ----
 const branchData = CHART.by_branch.filter(d => d.value > 0);
 if (branchData.length) {
   new ApexCharts(document.getElementById('chart-branch'), {
     chart: { type: 'bar', height: 320, toolbar: { show: false },
              fontFamily: 'Sarabun, system-ui, sans-serif',
-             animations: { speed: 500 } },
+             animations: { speed: 500 },
+             events: {
+               dataPointSelection: (_e, _ctx, config) => {
+                 const name = branchData[config.dataPointIndex].name;
+                 showDrilldown('สาขา ' + name + ' แยกตามแผนก', 'ใบ',
+                                (CHART.branch_by_dept || {})[name] || []);
+               },
+             } },
     series: [{ name: 'จำนวน', data: branchData.map(d => d.value) }],
     xaxis: { categories: branchData.map(d => d.name),
              labels: { style: { colors: TOK.muted } },
