@@ -1,5 +1,6 @@
 import { shell } from 'electron'
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'child_process'
+import { existsSync } from 'fs'
 import type { WindowsSettingDeepLink, WindowsSettingResult, WingetDoneResult } from '@shared/windowsSetting'
 
 const DEEP_LINK_URIS: Record<WindowsSettingDeepLink, string> = {
@@ -28,10 +29,6 @@ const WINGET_UPGRADE_ARGS = [
   '--accept-source-agreements'
 ]
 
-// Same command the old PowerShell dialog used for item 10 (see CLAUDE.md), just launched from
-// Node instead of PowerShell's own Start-Process.
-const SMART_CLEAN_COMMAND = "& ([scriptblock]::Create((irm 'https://debloat.raphi.re/')))"
-
 function toErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
@@ -40,6 +37,11 @@ export class WindowsSettingService {
   private wingetProcess: ChildProcessWithoutNullStreams | null = null
   private onWingetOutput: ((chunk: string) => void) | null = null
   private onWingetDone: ((result: WingetDoneResult) => void) | null = null
+
+  // Path to the bundled Win11Debloat.ps1 (resources/win11debloat/Win11Debloat.ps1, see
+  // electron-builder.yml's extraResources), resolved once in main/index.ts (dev vs. packaged
+  // path differ) and passed in here rather than each service re-deriving it.
+  constructor(private readonly smartCleanScriptPath: string) {}
 
   setWingetListeners(onOutput: (chunk: string) => void, onDone: (result: WingetDoneResult) => void): void {
     this.onWingetOutput = onOutput
@@ -102,14 +104,37 @@ export class WindowsSettingService {
     }
   }
 
-  // detached + unref so the console survives independently of this app - it's not tied to this
-  // app's own lifetime the way the winget job above is.
+  // Runs the bundled Win11Debloat.ps1 directly from disk -- NOT `irm https://debloat.raphi.re/ |
+  // iex` (the original design, see CLAUDE.md history for this item). That "download and execute
+  // a remote script" pattern is exactly what Windows Defender/EDR/AMSI commonly kill on sight
+  // (a real reported bug: clicking Run visibly did nothing, no window, no error -- the process
+  // was almost certainly being terminated before it could draw anything), and it also silently
+  // depends on outbound HTTPS to debloat.raphi.re/github.com being reachable at click time. A
+  // local .ps1 run via -File has neither problem, and lets the org pin a specific vetted version
+  // instead of always trusting whatever's live on the upstream shortlink at that moment (a
+  // tradeoff explicitly accepted: updating the bundled copy is now this app's own job, not
+  // automatic). -File (not -Command) is used so the script's own `param()` block and its relative
+  // references to Config/Regfiles/Scripts/Schemas/Assets resolve correctly -- those only work
+  // when PowerShell knows the file's real path ($PSScriptRoot), which -Command input never sets.
+  // detached + unref so the console/GUI survives independently of this app's own lifetime, same
+  // as the original design.
   runSmartClean(): Promise<WindowsSettingResult> {
+    if (!existsSync(this.smartCleanScriptPath)) {
+      return Promise.resolve({ ok: false, error: 'script_missing' })
+    }
     try {
-      const child = spawn('powershell.exe', ['-NoExit', '-Command', SMART_CLEAN_COMMAND], {
-        detached: true,
-        stdio: 'ignore'
-      })
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.smartCleanScriptPath],
+        { detached: true, stdio: 'ignore' }
+      )
+      // Without this, a spawn failure that only surfaces asynchronously (e.g. powershell.exe not
+      // resolvable on PATH in some locked-down environment) would emit an unhandled 'error' event
+      // and crash this whole process outright -- Node's default behavior for an EventEmitter with
+      // no 'error' listener. Fires after the promise below has already resolved either way, since
+      // this is deliberately fire-and-forget (see the class-level comment on the old version) --
+      // there's nothing left to report it to, so just make sure it can't take the app down.
+      child.on('error', () => {})
       child.unref()
       return Promise.resolve({ ok: true })
     } catch (err) {

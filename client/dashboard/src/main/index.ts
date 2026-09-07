@@ -759,7 +759,15 @@ if (!gotSingleInstanceLock) {
     // background interval of its own); no-ops instantly if it's not actually due yet, if the
     // Central server isn't configured, or if this machine has no owner on file yet.
     runDailyAssetSyncIfDue(assetSyncClient).catch(() => {})
-    windowsSettingService = new WindowsSettingService()
+    // extraResources (see electron-builder.yml) places the bundled Win11Debloat.ps1 outside the
+    // asar, directly under resources/win11debloat -- it has to be a real file on disk, not inside
+    // app.asar, since powershell.exe (an external process) reading `-File <path>` has no notion
+    // of Electron's asar virtual filesystem. Only assembled at packaging time, so dev mode falls
+    // back to the project's own resources/ folder instead (same files, checked into git).
+    const smartCleanScriptPath = isDev
+      ? join(app.getAppPath(), 'resources', 'win11debloat', 'Win11Debloat.ps1')
+      : join(process.resourcesPath, 'win11debloat', 'Win11Debloat.ps1')
+    windowsSettingService = new WindowsSettingService(smartCleanScriptPath)
     windowsSettingService.setWingetListeners(
       (chunk) => mainWindow?.webContents.send('windowsSetting:winget-output', chunk),
       (result) => mainWindow?.webContents.send('windowsSetting:winget-done', result)

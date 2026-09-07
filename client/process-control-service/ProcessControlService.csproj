@@ -5,6 +5,17 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>dotnet-ITAssetSyncProcessControl-9c9c6e9a-9c2c-4c0a-8f8f-3e6a0a6b6b6c</UserSecretsId>
+    <!-- Self-contained (2026-09-07, explicit user decision: file size doesn't matter, the
+         target machine must never need a separate .NET Runtime install for this service to
+         start). Bundles the .NET runtime into the publish output instead of requiring the .NET 9
+         Runtime pre-installed on every machine this gets deployed to. Set as project defaults
+         here (not just passed on the `dotnet publish` command line) so a future publish can't
+         silently regress back to framework-dependent by someone typing the command from memory.
+         Deliberately NOT PublishTrimmed: this service leans on WMI/System.Management and
+         reflection-ish hosting/logging bits that trimming's static analysis can silently break;
+         the user asked for reliability over a smaller file, not the other way around. -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
   </PropertyGroup>
 
   <ItemGroup>

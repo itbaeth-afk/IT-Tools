@@ -10,7 +10,9 @@ $exePath = Join-Path $publishDir "ProcessControlService.exe"
 
 if (-not (Test-Path $exePath)) {
     Write-Host "Publishing ($Configuration)..."
-    dotnet publish -c $Configuration -r win-x64 --self-contained false -o $publishDir
+    # Self-contained -- see ProcessControlService.csproj's own comment. The target machine must
+    # never need a separate .NET Runtime install for this service to start.
+    dotnet publish -c $Configuration -r win-x64 --self-contained true -o $publishDir
 }
 
 if (-not (Test-Path $exePath)) {

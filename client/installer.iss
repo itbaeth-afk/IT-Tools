@@ -12,15 +12,17 @@
 ; Before compiling, both components must already be built:
 ;   1. Dashboard:               (in client\dashboard)  npm run dist:win  -> dist\win-unpacked\
 ;   2. process-control-service: (in client\process-control-service)
-;      dotnet publish -c Release -r win-x64 --self-contained false
+;      dotnet publish -c Release -r win-x64 --self-contained true
 ;      -> bin\Release\net9.0-windows\win-x64\publish\
+;      (self-contained since 2026-09-07 -- the target machine must never need a separate .NET
+;      Runtime install for this service to start; see CLAUDE.md's Process Control write-up)
 ; Then compile this script with ISCC.exe (Inno Setup 6).
 ;
 ; Bump AppVersion here on every real change to this bundle -- there is no automatic version link
 ; to the dashboard's own package.json or process-control-service's .csproj.
 
 #define MyAppName "IT Asset Sync"
-#define MyAppVersion "5.3"
+#define MyAppVersion "5.4"
 #define MyAppPublisher "IT Department"
 ; No longer bundled -- kept only so upgrade cleanup (InstallDelete below) can remove a leftover
 ; copy + its shortcuts from a machine that installed an older, collector-included version of this

@@ -42,6 +42,12 @@ client/ITAssetSync.exe
 client/build/
 client/output/
 
+# --- Raw upstream download, not shipped -------------------------------------
+# The actual bundled copy that item 10 (SmartCleanAI) runs lives at
+# client/dashboard/resources/win11debloat/ (tracked) -- this is just the full
+# GitHub release dump it was trimmed from, kept locally for reference only.
+client/Source/
+
 # --- Bundled installer output (repo root) -------------------------------------
 # Where client/installer.iss's compiled ITAssetSync-Setup-vX.X.exe (and any
 # unpacked dashboard build copied there for convenience) get placed when built

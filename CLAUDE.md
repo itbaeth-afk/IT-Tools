@@ -4945,6 +4945,74 @@ tested" gaps flagged above (a real install/uninstall pass, and real
 different-DPI/real-machine verification of the dashboard's websocket
 client) — both need a disposable/VM machine this session didn't have.
 
+### Real user report (2026-09-07): "Process Control" shows "service isn't running" even after Run as Administrator
+
+**Reported by the user**, screenshot attached: enabled the app, went to
+Process Control, saw "The ITAssetSyncProcessControl background service
+isn't running - reinstall or restart it to use this feature" despite
+having run the program elevated (Run as Administrator).
+
+**Not a code bug — confirmed by directly checking this machine**:
+`sc.exe query ITAssetSyncProcessControl` returned "the specified service
+does not exist as an installed service." **Running `Endpoint Smart
+Guard.exe` (even elevated) never installs or starts the
+`ITAssetSyncProcessControl` Windows Service** — there is no service-
+installation code anywhere in the dashboard's main process (confirmed via
+grep: no `sc.exe`/`ServiceController` calls in `src/main`). The service
+is registered in exactly one place: `client/installer.iss`'s `[Run]`
+section (`sc.exe create`/`description`/`sdset`/`failure`/`failureflag`/
+`start`), which only runs as part of the full Inno Setup installer
+(`ITAssetSync-Setup-v5.x.exe`). Elevating the dashboard exe by hand
+elevates *that process only* — it has no effect on whether the separate
+LocalSystem service exists. `ProcessControlService.pollHeartbeat()`
+(`processControlService.ts`) correctly reports `'failed'` whenever
+`%ProgramData%\ITAssetSync\ProcessControl\heartbeat.json` is missing or
+stale, which is exactly what happens when the service was never
+installed at all — this is the UI doing its job, not malfunctioning.
+
+**Fix for the user**: either (1) run the actual compiled installer
+(`ITAssetSync-Setup-v5.3.exe`, built from `client/installer.iss` — see
+its own "Common tasks" build sequence), which registers and starts the
+service automatically, or (2) for quick dev/test purposes only, run
+`client\process-control-service\install-service.ps1` as Administrator —
+it publishes (if needed) and registers+starts the service directly
+without going through the full installer.
+
+**Secondary risk found the same day, then fixed on explicit user request
+("file size doesn't matter, I want it to install once with everything
+included")**: `process-control-service` used to be published with
+`--self-contained false`, meaning the target machine had to already have
+the .NET 9 Runtime installed or the service would fail to start (same
+"service isn't running" symptom, just with the service actually
+registered this time) — `installer.iss` never checked for or bundled
+that runtime. **Fixed**: `ProcessControlService.csproj` now sets
+`<RuntimeIdentifier>win-x64</RuntimeIdentifier>` +
+`<SelfContained>true</SelfContained>` as project defaults (so even a
+bare `dotnet publish -c Release` with no `-r`/`--self-contained` flags
+still produces a self-contained build, not just whatever the command
+line happens to say), and every documented publish command
+(`install-service.ps1`, `installer.iss`'s own header comment, "Common
+tasks" below) was updated from `--self-contained false` to `true`.
+Deliberately **not** `PublishTrimmed` — this service uses WMI/
+`System.Management` and reflection-adjacent hosting/logging code that
+trimming's static analysis can silently break, and the user asked for
+reliability over a smaller file, not the reverse. Output folder shape is
+unchanged (`bin\Release\net9.0-windows\win-x64\publish\`, just now with
+the runtime's own DLLs alongside the app's), so `installer.iss`'s
+`Source: "{#MyServiceSourceDir}\*"` needed no path change.
+
+**Tested**: re-published (`dotnet publish -c Release -r win-x64
+--self-contained true`) — publish output size confirmed jumped from
+~1.2MB (framework-dependent) to real self-contained-sized output
+carrying the .NET runtime DLLs (`coreclr.dll`, `System.Private.CoreLib.dll`,
+etc. — absent from the old framework-dependent publish, present now); a
+fresh `ISCC.exe client\installer.iss` compile succeeded with the larger
+service payload folded in. **Not tested**: installing on a genuinely
+.NET-runtime-free machine (this dev box already has .NET 9 installed, so
+it can't by itself prove the dependency is actually gone) — the file-size
+jump is the closest available confirmation this session that a real
+runtime got bundled in, not just a config comment.
+
 ### Real production bug (2026-08-31): elevated post-install launch broke reopening the dashboard
 
 **Reported by the user, on the real install/uninstall pass the checkpoint
@@ -5858,6 +5926,68 @@ really open the right Windows page, winget's output actually streams
 live, and the SmartCleanAI confirm-then-launch flow works, on a real
 machine before relying on this.
 
+### Real production bug (2026-09-07): SmartCleanAI's "Run" did nothing — switched to a bundled local script
+
+**Reported by the user**: clicking Run (item 10) after confirming did
+nothing visible — no console, no error, no window. Root cause: the
+command was `irm https://debloat.raphi.re/ | iex`-shaped (`powershell.exe
+-NoExit -Command "& ([scriptblock]::Create((irm '...'))"`) — a live
+"download a remote script and execute it" pattern, which is exactly what
+Windows Defender/EDR/AMSI heuristics commonly kill on sight (same class
+of concern already documented for Endpoint Control's abandoned
+LocalSystem-polling design — see "Phase 3, first attempt (superseded)").
+No error surfaced either way, since `runSmartClean()` never attached an
+`error` listener to the spawned child — an async spawn failure would
+have silently thrown and could have crashed the whole main process
+(Node's default behavior for an unlistened `EventEmitter` 'error' event),
+not just failed quietly.
+
+**Fixed**: `Win11Debloat.ps1` (the actual tool behind `debloat.raphi.re`
+— confirmed by fetching and reading it: that URL is itself just a
+bootstrapper that downloads the full repo zip from GitHub via
+`Invoke-RestMethod` and unzips it before running, so bundling *that* file
+alone would not have removed either the network dependency or the
+download-and-execute pattern) plus its `Config`/`Regfiles`/`Scripts`/
+`Schemas`/`Assets` support folders are now vendored directly into the
+repo at `client/dashboard/resources/win11debloat/` (from the "Source
+code (zip)" GitHub release asset, ~1.6MB) and shipped via
+`electron-builder.yml`'s new `extraResources` entry
+(`resources/win11debloat` → `win11debloat`, landing at
+`process.resourcesPath/win11debloat` in the packaged app — outside the
+asar, since `powershell.exe` as an external process has no notion of
+Electron's asar virtual filesystem and needs a real file on disk).
+`windowsSettingService.ts`'s `runSmartClean()` now spawns
+`powershell.exe -NoProfile -ExecutionPolicy Bypass -File
+<bundled path>` (not `-Command`, so `$PSScriptRoot`-relative references
+to the support folders resolve correctly) instead of the remote
+`irm | iex`, checks `existsSync()` first, and attaches a no-op `error`
+listener on the child so a spawn failure can never take the whole app
+down. `main/index.ts` resolves the bundled path (`app.getAppPath()` in
+dev, `process.resourcesPath` when packaged) and passes it into
+`WindowsSettingService`'s constructor. `installer.iss` needed **no
+change** — its existing `Source: "...\dist\win-unpacked\*"` recursive
+copy already picks up the new `resources\win11debloat\` folder
+automatically.
+
+**Tradeoff, accepted**: the org now owns updating the bundled script by
+hand instead of always getting whatever's live upstream — judged worth
+it for reliability (no network dependency at click time, no more
+"download-and-execute" pattern for AV/EDR to flag) and for pinning a
+known-good version instead of trusting an unpinned shortlink (this was
+already flagged as the one deliberate risk in this item's own original
+design writeup, above).
+
+**Tested**: `npm run typecheck`/`npm run build` pass clean; a full
+`npm run dist:win` confirmed `dist\win-unpacked\resources\win11debloat\`
+contains the real files and the compiled `out/main/index.js` references
+the new path/error-handling code; a full `ISCC.exe client\installer.iss`
+compile (after a fresh `dotnet publish` for process-control-service)
+succeeded and visibly compressed every `win11debloat\*` file into the
+resulting `ITAssetSync-Setup-v5.3.exe`. **Not tested**: actually clicking
+Run in a live installed app (no GUI display this session) — confirm on a
+real machine that Win11Debloat's own GUI opens correctly from the
+bundled copy.
+
 **Goal, confirmed explicitly with the user**: stop shipping two separate
 programs (the WPF/PowerShell collector `ITAssetSync.exe` and the
 Electron dashboard `Endpoint Smart Guard.exe`) and fold the collector's
@@ -6080,6 +6210,40 @@ Same "no GUI display this session" limitation as every other
 `AssetSyncPage.tsx` change so far — confirm on a real machine (server
 unreachable → hardware card still shows; server back up → "Sync latest"
 recovers the owner section without a page reload) before relying on it.
+
+### Real production bug (2026-09-07): employee auto-fill only fired on blur, not on selecting a name
+
+**Reported by the user**: picking an owner name shouldn't require then
+separately picking department/branch/phone/Telegram by hand — the whole
+point of auto-fill (see the "Employee auto-fill-and-clear" bullet above)
+is that selecting a known employee fills in everything else on file for
+them, so there's nothing left for a technician to type wrong or
+mismatch. In practice this felt like it wasn't happening.
+
+**Root cause**: the auto-fill logic (`handleEmployeeBlur()`, now
+`applyEmployeeName()`) was wired to the employee `<input list="...">`'s
+`onBlur` only. Clicking a suggestion out of a native `<datalist>`
+dropdown sets the input's value (and fires `onChange`) but does **not**
+move focus out of the field the way tabbing away or clicking elsewhere
+does — so `onBlur` never fired at the moment the name was actually
+picked, only later if/when the technician happened to click away.
+
+**Fixed**: the match-and-autofill logic now runs from the input's
+`onChange` (every keystroke and every datalist-selection value change),
+via a new `applyEmployeeName(name)` that sets `employeeName` and, only
+when it exactly matches a known employee, overwrites
+Department/Branch/Email/Phone/TelegramChatId in the same state update —
+same "always overwrite on match, including clearing an empty field,
+never leave a stale value" rule as before, just triggered at the right
+moment. `onBlur` is kept pointed at the same function too, as a harmless
+no-op safety net for any edge case that sets the value without going
+through `onChange`.
+
+**Verified**: `npm run typecheck` and `npm run build` both pass clean.
+**Not tested**: the actual datalist-click interaction in a live browser
+window (no GUI display this session) — confirm on a real machine that
+clicking a suggested name immediately fills Department/Branch/Email/
+Phone/Telegram ID with no extra click needed.
 
 ### Not yet built (beyond Phase 2)
 
@@ -8096,7 +8260,10 @@ first:
 npm run dist:win
 
 # 2. process-control-service (from client\process-control-service)
-dotnet publish -c Release -r win-x64 --self-contained false
+# --self-contained true (2026-09-07) -- the target machine must never need a separate .NET
+# Runtime install for this service to start. Set as csproj defaults too, so a bare
+# `dotnet publish -c Release` (no -r/--self-contained flags) still produces the same thing.
+dotnet publish -c Release -r win-x64 --self-contained true
 
 # 3. Compile the installer (from repo root or client\)
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" client\installer.iss

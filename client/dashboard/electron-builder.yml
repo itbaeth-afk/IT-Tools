@@ -11,6 +11,15 @@ files:
   - build/tray-locked@2x.png
   - build/tray-unlocked.png
   - build/tray-unlocked@2x.png
+# Win11Debloat, bundled so item 10 (SmartCleanAI) runs the local, vetted copy at
+# resources/win11debloat/Win11Debloat.ps1 instead of `irm https://debloat.raphi.re/ | iex` at
+# click time -- see windowsSettingService.ts. Ends up at process.resourcesPath/win11debloat in
+# the packaged app (dist/win-unpacked/resources/win11debloat), which installer.iss's existing
+# recursive `dist\win-unpacked\*` copy already carries into the bundled installer with no
+# installer.iss change needed.
+extraResources:
+  - from: resources/win11debloat
+    to: win11debloat
 win:
   target:
     - target: dir

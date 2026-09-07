@@ -227,18 +227,27 @@ export default function AssetSyncPage(): JSX.Element {
   // fix ported from ITAssetSync.ps1 (see CLAUDE.md "PowerShell quirks" -> the
   // Sync-SelectedEmployee bug write-up): a bare "if employee has a value, fill it" with no
   // clearing branch let a stale Telegram ID leak onto the wrong Employee row server-side.
-  const handleEmployeeBlur = (): void => {
-    const match = options?.employees.find(
-      (e) => e.name.trim().toLowerCase() === form.employeeName.trim().toLowerCase()
-    )
-    if (!match) return
+  //
+  // Wired to the text input's onChange (every keystroke/value change), not onBlur -- clicking a
+  // suggestion out of the native <datalist> dropdown sets the input's value and fires onChange,
+  // but does NOT move focus out of the field, so an onBlur-only trigger left the rest of the form
+  // sitting empty until the technician clicked somewhere else by hand. Real reported UX gap: this
+  // page is meant to save the "pick a name, everything else fills itself in" flow the PowerShell
+  // collector already had, not add a second manual step at the front of it.
+  const applyEmployeeName = (name: string): void => {
+    const match = options?.employees.find((e) => e.name.trim().toLowerCase() === name.trim().toLowerCase())
     setForm((prev) => ({
       ...prev,
-      department: match.department,
-      branch: match.branch,
-      email: match.email,
-      phone: match.phone,
-      telegramChatId: match.telegram_chat_id
+      employeeName: name,
+      ...(match
+        ? {
+            department: match.department,
+            branch: match.branch,
+            email: match.email,
+            phone: match.phone,
+            telegramChatId: match.telegram_chat_id
+          }
+        : {})
     }))
   }
 
@@ -426,8 +435,8 @@ export default function AssetSyncPage(): JSX.Element {
                 list="asset-sync-employee-list"
                 disabled={form.stockOnly}
                 value={form.employeeName}
-                onChange={(e) => setForm((prev) => ({ ...prev, employeeName: e.target.value }))}
-                onBlur={handleEmployeeBlur}
+                onChange={(e) => applyEmployeeName(e.target.value)}
+                onBlur={(e) => applyEmployeeName(e.target.value)}
                 className="rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none disabled:opacity-50"
               />
               <datalist id="asset-sync-employee-list">
