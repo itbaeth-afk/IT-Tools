@@ -6372,6 +6372,26 @@ Manager's Startup Apps tab) and that a login-triggered launch really
 does arrive with `--auto-launch` and stays hidden — no real
 install/reboot cycle available this session.
 
+**Real rebuild, done in a later session (2026-09-07, same day)**: both
+the daily-sync feature and the auto-start fix above had only ever been
+verified via `npm run typecheck`/`npm run build` (compile-only, writes
+to `out/`) — the actual distributable had gone stale. Rebuilt for real:
+`npm run dist:win` in `client/dashboard` (fresh `dist/win-unpacked/
+Endpoint Smart Guard.exe`), `dotnet publish -c Release -r win-x64
+--self-contained false` in `client/process-control-service` (fresh
+`publish/` output — this component's own source hadn't changed, but the
+bundled installer needs a `publish/` folder to exist), then `ISCC.exe
+client/installer.iss` — compiled clean, produced
+`client/output/ITAssetSync-Setup-v5.3.exe`. Confirmed the new code
+actually made it into the rebuilt bundle by grepping the compiled
+`out/main/index.js` for `auto-launch`/`asset-sync-state`/
+`runDailyAssetSyncIfDue` — all present (the previous `dist/win-unpacked`
+build, dated Aug 31, predated both features entirely). **Still not
+tested**: same gap as above — a real install/reboot cycle on a real or
+disposable machine to confirm the Startup entry registers and a
+login-triggered launch actually arrives hidden with `--auto-launch`, and
+that the daily sync fires for real against a live backend.
+
 Replaces the original Phase 3 design's manual "Central server" entry
 form (a free-typed Server URL + API token pair in Settings) with a
 Manager-driven, file-based enrollment flow — explicit user decision,
