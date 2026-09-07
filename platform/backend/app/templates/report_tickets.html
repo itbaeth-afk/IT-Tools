@@ -249,6 +249,7 @@
   <div class="card-body">
     <h2 class="card-title h5"><i class="bi bi-list-ul"></i> รายการใบแจ้งซ่อม</h2>
     {% if tickets %}
+    <div class="table-wrap scrollable">
     <div class="table-responsive">
       <table class="table table-sm table-hover align-middle mb-0">
         <thead>
@@ -308,6 +309,7 @@
           {% endfor %}
         </tbody>
       </table>
+    </div>
     </div>
     {% else %}
     <p class="text-muted mb-0">ไม่มีใบแจ้งซ่อมในช่วงเวลานี้</p>

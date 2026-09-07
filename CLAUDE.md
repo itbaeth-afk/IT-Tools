@@ -6243,7 +6243,134 @@ controls right-aligned as before) rather than left in place or built out
 deferred, not requested. The unused `topbar.search` i18n key was removed
 from both locale files too.
 
-## Endpoint Smart Guard device enrollment: "Generate Api Key" (2026-08-29)
+### Daily auto-sync (2026-09-07)
+
+**Real user question, traced back to a real gap**: the Dashboard's
+"ไม่อัปเดตข้อมูลเกิน 60 วัน" warning (see "Long tables & scroll-to-top
+button" → "Audit sweep (2026-09-04)" for its explanatory tooltip) counts
+assets whose `Asset.last_sync` hasn't moved in 60+ days — and
+`last_sync` only ever updates when a human opens an asset-sync tool and
+manually clicks submit (`legacy._submit()` only stamps it on
+`action == "submit"`, never on a plain `getOptions`/`getAsset` lookup —
+see `routers/legacy.py`). A machine in daily active use could still sit
+"stale" for months, since ordinary use (turning it on, opening other
+programs) never touches this at all. The user asked whether this daily
+re-sync should live in the legacy PowerShell collector or in Endpoint
+Smart Guard — **confirmed: Endpoint Smart Guard only**, since it already
+runs continuously in the background (Process Control/USB Control need
+it to) and already has an asset-sync client (`assetSync/
+assetSyncClient.ts`) doing the identical `/exec` job — the legacy
+collector is launched deliberately and rarely reopened once a machine is
+set up, which is the actual reason this problem exists in the first
+place.
+
+**Built**: `client/dashboard/src/main/assetSync/dailyAssetSync.ts`'s
+`runDailyAssetSyncIfDue(client)`, called once from `main/index.ts`'s
+`app.whenReady()` handler right after `assetSyncClient` is constructed
+— fire-and-forget (`.catch(() => {})`), never blocking startup.
+
+- **Checked only at app start, never a background interval/poll loop of
+  its own** — matches the "no continuous beaconing" reasoning already
+  established for `EndpointBridge`'s own persistent-but-quiet connection
+  (see "Endpoint Control" → "Phase 3, first attempt (superseded)"): this
+  app already starts once per boot/login and stays resident, so "checked
+  at every start, skip if already done today" is a good proxy for "once
+  a day while the machine is genuinely in use" with zero new scheduled
+  network activity.
+- **Last-success timestamp persisted in a plain JSON file**
+  (`asset-sync-state.json` under `app.getPath('userData')`, same tier as
+  `AppSettingsService`'s own state file — not `%ProgramData%`, since it's
+  a per-install cosmetic/scheduling detail, not a contract with the
+  Windows Service) — `{lastSuccessAt: <epoch ms>}`, only ever updated
+  **on a successful submit**. A failed attempt (server unreachable, not
+  yet configured) leaves the timestamp untouched, so the very next app
+  start tries again rather than waiting a full day from a failed attempt
+  — an extra sync landing a day early is harmless (the server just
+  overwrites the same row), so this deliberately favors "retry readily"
+  over "strict once-per-24h."
+- **Only ever re-submits an already-registered asset** — calls
+  `client.getAsset(serial)` first and bails out silently unless
+  `existing.asset.User` is non-empty (a real owner already on file, the
+  same "non-empty User means owned" convention `ExistingAssetRecord`'s
+  own doc comment already states). A never-registered machine (no
+  record, or a stock/no-owner asset) has nothing safe to auto-fill —
+  Department/Branch/Email need a human pick the first time — and is left
+  entirely to System Info's existing manual flow, unchanged.
+- **Resubmits fresh hardware info + the existing owner's fields
+  unchanged** — rebuilds `AssetSubmitData` from a fresh
+  `getAssetSystemInfo()` call (so CPU/RAM/storage/OS-build etc. stay
+  current) plus `existing.asset`'s own User/Department/Branch/Email/
+  Phone/TelegramChatId/Antivirus/AVExpireDate verbatim — never asks the
+  user anything, never changes ownership. `StockOnly` is always sent
+  `false`, since only an owned asset (this function's own precondition)
+  ever reaches the submit call.
+- **No IPC/renderer involvement at all** — this is a silent, main-process
+  -only background action with no UI of its own (no toast, no visible
+  status), matching the "auto" framing the user asked for.
+
+**Tested**: `npm run typecheck` and `npm run build` both pass clean.
+**Not tested**: an actual real submit against a live backend, or a real
+multi-day run proving the "once per day" gating behaves correctly over
+real elapsed time (no GUI display and no live Central server configured
+this session) — confirm on a real machine with a real `.itkey` imported
+and a real already-registered asset before relying on this: first launch
+after import should trigger an immediate sync (no prior state file), a
+second launch the same day should skip it (log/verify via the state
+file's `lastSuccessAt`), and `Asset.last_sync` should visibly move on
+the web dashboard after a real successful run.
+
+**Follow-up, same day — auto-start at Windows login.** The daily-sync
+feature above only ever runs when this app actually starts, and the
+user asked a sharp follow-up question that exposed a real gap: **there
+was no auto-start mechanism at all anywhere in this codebase** (searched
+both the Electron app itself and `client/installer.iss` — neither
+registers a Startup/Run entry). The app only ever ran because someone
+ticked "Launch" right after install or manually reopened it — turning
+the computer on was never the same thing as opening the program, so a
+rebooted machine that nobody manually reopens would silently stop
+running Process Control/USB Control enforcement *and* the daily sync
+both, for as long as it stayed unopened. Confirmed with the user: fix
+this by making Endpoint Smart Guard auto-start at every Windows login.
+
+- **`main/index.ts`'s `app.whenReady()` now calls
+  `app.setLoginItemSettings({ openAtLogin: true, args: ['--auto-launch'] })`**
+  unconditionally on every real launch — cheap and idempotent (Electron/
+  Windows no-ops if the value's already set), so this needs no separate
+  "first run only" guard or Settings toggle.
+- **`--auto-launch` is a custom CLI flag passed back by Windows on the
+  login-triggered relaunch, checked via `process.argv.includes(...)`**
+  (`isAutoLaunch`, computed at module scope) — deliberately not
+  Electron's own `app.getLoginItemSettings().wasOpenedAtLogin`
+  detection, which has real platform-specific quirks; a custom flag is
+  unambiguous and matches this exact file's own existing convention for
+  CLI-flag-driven behavior (`--is-another-instance-running`,
+  `--check-uninstall-password-required`, `--verify-uninstall-password-file`
+  — see the uninstall-CLI dispatch at the top of `main/index.ts`).
+- **An auto-launched instance starts hidden in the tray instead of
+  popping the window up** — `createWindow()`'s `ready-to-show` handler
+  now only calls `mainWindow?.show()` when `!isAutoLaunch`. Deliberately
+  **not** implemented by calling `performCloseToTray()` right after
+  creation — that function has its own side effects (arms the lock,
+  can show a Process Control nag) that assume a real "the user just
+  closed this" moment, not "starting up already hidden"; skipping the
+  initial `.show()` call is the simpler, correct equivalent. The window
+  object still exists and is fully functional the moment it's revealed
+  — the tray icon's existing `click` handler (`mainWindow?.show()` +
+  `.focus()`) already works unchanged, no new code needed to make a
+  hidden-since-launch window reopenable.
+- **No Settings toggle to disable auto-start was requested or built** —
+  if this ever needs to become opt-out, `openAtLogin` would need to
+  become a stored, user-configurable value (same tier as
+  `AppSettingsService`'s display-name setting) instead of a hardcoded
+  `true` on every launch; don't add that speculatively without being
+  asked.
+
+**Tested**: `npm run typecheck` and `npm run build` both pass clean.
+**Not tested**: an actual Windows login after a real install to confirm
+the registered Startup entry actually exists (`shell:startup` / Task
+Manager's Startup Apps tab) and that a login-triggered launch really
+does arrive with `--auto-launch` and stays hidden — no real
+install/reboot cycle available this session.
 
 Replaces the original Phase 3 design's manual "Central server" entry
 form (a free-typed Server URL + API token pair in Settings) with a
@@ -7140,9 +7267,27 @@ above) — confirm on a real machine before relying on this.
 
 ## Long tables & scroll-to-top button
 
-- **`.table-wrap.scrollable`** (add alongside the existing `.table-wrap` class): caps a table at `65vh` with a sticky header, so a long table scrolls inside its own card instead of growing the whole page. Used on `/employees` (no pagination — a ~300-person org, a search-as-you-scroll box beats page numbers), and on `/assets`, `/tickets`, `/consumables` **alongside** their existing `_pagination.html` bar (assets/tickets) — the combo means a 50-row page still scrolls in a fixed-height box with the header pinned, instead of pushing the whole page tall before you reach the pager. New paginated list pages should get `.scrollable` too, not just the bare pagination bar. Any list page NOT expected to grow large (e.g. a details sub-table) can stay plain `.table-wrap`.
+- **`.table-wrap.scrollable`** (add alongside the existing `.table-wrap` class): caps a table at `65vh` with a sticky header, so a long table scrolls inside its own card instead of growing the whole page. Used on `/employees` (no pagination — a ~300-person org, a search-as-you-scroll box beats page numbers), and on `/assets`, `/tickets`, `/consumables` **alongside** their existing `_pagination.html` bar (assets/tickets) — the combo means a 50-row page still scrolls in a fixed-height box with the header pinned, instead of pushing the whole page tall before you reach the pager. New paginated list pages should get `.scrollable` too, not just the bare pagination bar. Any list page NOT expected to grow large (e.g. a details sub-table like `asset_detail.html`'s or `consumable_detail.html`'s own history tables, scoped to one entity's realistic activity) can stay plain `.table-wrap`.
 - **The max-height/overflow-y must live on `.table-responsive`, not `.table-wrap`** ([app.css](platform/backend/app/static/app.css)). Bootstrap's `.table-responsive` already sets `overflow-x: auto`, which makes *it* the scroll container the sticky `thead th` resolves against. Putting the vertical scroll on the outer `.table-wrap` instead leaves the header scrolling away with the body — looks fine until you actually scroll.
 - **Scroll-to-top button**: `#scrollTopBtn` in `base.html`, styled by `.scroll-top-btn` in `app.css`, site-wide (every logged-in page, not just long tables). Shows once `window.scrollY > 400`, smooth-scrolls to `0` on click. Hidden in `@media print`.
+
+### Audit sweep (2026-09-04) — 3 real gaps found and fixed
+
+Real user concern: worried that a page with a lot of real data (a busy month of tickets, a big backlog of pending assets, a long login-attempt history) would just keep growing the whole page taller instead of scrolling in place. Swept every template with a `<table>` for one missing `.table-wrap`/`.list-wrap` or `.scrollable`, cross-checked against whether that page's query actually has a row cap. Found 3 real, unbounded-or-effectively-unbounded pages that had been missed when `.scrollable` was rolled out elsewhere, all fixed the same way (wrap the existing `.table-responsive` in `.table-wrap.scrollable`, no query changes needed):
+
+- **`/assets/inbox`** (`assets_inbox.html`) — `_assets_inbox_ctx()` loads **every** `PENDING` asset with no `LIMIT` at all. Normally small (admins clear it quickly), but a big batch of collector submissions arriving faster than they're approved could genuinely grow this long. Was a plain `<div class="card"><div class="card-body p-0">` wrapper (not even `.table-wrap`) — swapped to `<div class="table-wrap scrollable">` to match every other global list page's convention.
+- **`/settings/audit`** (`audit_log.html`) — `audit_log_view()` already caps at `.limit(200)`, but 200 unscrolled rows still makes for a very tall page. Had a bare `.table-wrap` with no `.scrollable`. Added it.
+- **`/reports/tickets`**'s detail table (`report_tickets.html`) — `tickets_in_period` has no cap at all (every ticket in the selected period/branch, could be hundreds for a wide date range) and had no `.table-wrap` wrapper whatsoever, just a bare `.table-responsive`. Added the wrapper.
+
+**Checked and deliberately left alone** (confirmed via the actual query behind each, not just by eye):
+- Every Dashboard widget (`ใบงานล่าสุด`/`กิจกรรมล่าสุด` at `.limit(8)` each, ประกัน/Antivirus expiring lists at `.limit(12)` each, `low_stock_items` at `.limit(8)`) — all server-side row-capped small enough that a scroll cap would add nothing.
+- `/reports/consumables`'s detail table — already has real `_pagination.html` pagination (not just a scroll cap), same as `/assets`/`/tickets`.
+- `/endpoint-control`'s device grid — already paginated (`per_page=24`), a card grid not a table, unrelated mechanism (see "Endpoint Control").
+- `asset_detail.html`/`consumable_detail.html`'s own per-entity history sub-tables (ประวัติ, ประวัติต่ออายุ Antivirus, ประวัติการเบิกวัสดุ) — the documented "details sub-table" exception above; scoped to one asset/consumable's own realistic activity, not a global list.
+- Settings' staff table (`.table-wrap`, no `.scrollable`) — bounded by org headcount (an IT department's own account count), realistically never large enough to matter.
+- Print Templates list, AI Mode's import-batch list (`.limit(10)`) — config/audit lists that don't grow the way ticket/asset/login-attempt data does.
+
+**Dashboard's "ไม่อัปเดตข้อมูลเกิน 60 วัน" chip also got a `ⓘ` tooltip** (same `data-bs-toggle="tooltip"` pattern as the data-purge IATF hint) explaining what it actually means, per a real user question: it counts assets whose `Asset.last_sync` (last time that machine's data was submitted back to the server) is more than 60 days old — the underlying hardware/owner data on file for those machines may no longer reflect reality. Purely explanatory; doesn't change what counts as "stale" or the `stale_cutoff` logic itself.
 
 ## Modal validation UX (keep-open + inline errors)
 
@@ -9109,6 +9254,48 @@ installer, just repointed at `{app}\Dashboard\...`).
   `build.ps1`'s own output must stay just the one `.exe`; the bundled
   `client/installer.iss` consumes that same output as one of its three
   inputs, it doesn't replace it.
+- Don't add the daily asset auto-sync (`runDailyAssetSyncIfDue()`) to
+  the legacy PowerShell collector (`ITAssetSync.ps1`) — see "Daily
+  auto-sync (2026-09-07)". Explicit user decision: it lives in Endpoint
+  Smart Guard only, since that app already runs continuously in the
+  background and already has its own `/exec` asset-sync client; the
+  collector is launched deliberately and rarely reopened, which is the
+  actual reason a registered machine could go "stale" for months in the
+  first place.
+- Don't turn `runDailyAssetSyncIfDue()` into a background
+  `setInterval`/poll loop — see the same section. It's checked exactly
+  once, at app start, gated on a persisted last-success timestamp; the
+  whole point is "no new continuous network activity," matching the
+  same reasoning that put `EndpointBridge`'s connection in this app
+  instead of a LocalSystem service polling on a schedule.
+- Don't let the daily auto-sync silently register a never-seen-before
+  asset or touch ownership fields — see the same section. It must keep
+  bailing out unless `getAsset(serial)` already returns a non-empty
+  `User` (a real owner on file); Department/Branch/Email/etc. always
+  come from that existing record verbatim, never freshly guessed or
+  left blank.
+- Don't remove `app.setLoginItemSettings({ openAtLogin: true, args:
+  ['--auto-launch'] })` from `main/index.ts`'s `whenReady()` — see "Daily
+  auto-sync (2026-09-07)" → "auto-start at Windows login." Without it,
+  a rebooted machine that nobody manually reopens silently stops running
+  Process Control/USB Control enforcement *and* the daily asset sync,
+  for as long as it stays unopened — confirmed as a real, previously
+  unnoticed gap (this app had no auto-start mechanism at all before
+  this).
+- Don't detect an auto-launched instance via Electron's own
+  `app.getLoginItemSettings().wasOpenedAtLogin` — see the same section.
+  It has real platform-specific quirks; the custom `--auto-launch` CLI
+  flag (checked via `process.argv.includes(...)`, same convention as
+  this file's existing `--is-another-instance-running`/
+  `--check-uninstall-password-required` flags) is unambiguous and is
+  what `createWindow()`'s `ready-to-show` handler actually keys off of
+  to decide whether to show the window.
+- Don't make an auto-launched instance appear by calling
+  `performCloseToTray()` right after window creation instead of simply
+  skipping the initial `.show()` call — see the same section.
+  `performCloseToTray()` has its own side effects (arms the lock, can
+  trigger the Process Control nag) that assume a real "user just closed
+  this" moment, not "starting up already hidden."
 - Don't write `EndpointLogExport.csv_data` (or any future export like it)
   to a file on the app container's disk — see "Endpoint Control". No
   persistent volume; it's gone on the next `up -d --build app`. DB blob +

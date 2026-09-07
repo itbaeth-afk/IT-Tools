@@ -13,6 +13,7 @@ import { EndpointBridge } from './endpointBridge/endpointBridge'
 import { EndpointBridgeConfigService } from './endpointBridge/endpointBridgeConfig'
 import { AssetSyncClient } from './assetSync/assetSyncClient'
 import { getAssetSystemInfo } from './assetSync/assetInfoService'
+import { runDailyAssetSyncIfDue } from './assetSync/dailyAssetSync'
 import { WindowsSettingService } from './windowsSetting/windowsSettingService'
 import type { AssetSubmitData } from '@shared/assetSync'
 import type { WindowsSettingDeepLink } from '@shared/windowsSetting'
@@ -29,6 +30,14 @@ const checkFlagIndex = process.argv.indexOf('--check-uninstall-password-required
 const verifyFlagIndex = process.argv.indexOf('--verify-uninstall-password-file')
 const checkRunningFlagIndex = process.argv.indexOf('--is-another-instance-running')
 const isUninstallCliInvocation = checkFlagIndex !== -1 || verifyFlagIndex !== -1 || checkRunningFlagIndex !== -1
+
+// Windows passes this back on every login-triggered launch once setLoginItemSettings() (below)
+// registers it with this exact arg - a custom flag (same convention as the uninstall-CLI flags
+// above), not Electron's own wasOpenedAtLogin/wasOpenedAsHidden detection, since the latter has
+// real platform-specific quirks and this app is Windows-only anyway. Used to start the window
+// hidden in the tray on an auto-launch instead of popping up in the user's face at every login -
+// see createWindow()'s ready-to-show handler.
+const isAutoLaunch = process.argv.includes('--auto-launch')
 
 if (checkRunningFlagIndex !== -1) {
   // Doesn't need app.whenReady() - requestSingleInstanceLock() works immediately. If another
@@ -330,7 +339,11 @@ if (!gotSingleInstanceLock) {
     })
 
     mainWindow.on('ready-to-show', () => {
-      mainWindow?.show()
+      // An auto-launched instance (see isAutoLaunch above) stays hidden in the tray from the
+      // very first frame - same end state as a manual close (performCloseToTray()), just without
+      // that function's own side effects (Process Control nag, lock-state bookkeeping), which
+      // assume a real "the user just closed this" moment, not "starting up already hidden."
+      if (!isAutoLaunch) mainWindow?.show()
     })
 
     mainWindow.on('close', (event) => {
@@ -716,6 +729,15 @@ if (!gotSingleInstanceLock) {
   }
 
   app.whenReady().then(() => {
+    // Registered on every real launch (cheap, idempotent - Electron/Windows no-ops if the value
+    // is already set) so the app is always running by the next login regardless of whether
+    // anyone manually reopens it - this is what makes the daily asset auto-sync (see
+    // dailyAssetSync.ts) and continuous Process Control/USB Control enforcement actually reliable
+    // across a reboot, not just "runs until the machine restarts and nobody remembers to reopen
+    // it." `args` carries the flag isAutoLaunch checks above, so this specific launch knows to
+    // stay hidden in the tray instead of showing the window - see createWindow().
+    app.setLoginItemSettings({ openAtLogin: true, args: ['--auto-launch'] })
+
     lockManager = new LockManager()
     appSettingsService = new AppSettingsService()
     monitoringService = new MonitoringService()
@@ -732,6 +754,11 @@ if (!gotSingleInstanceLock) {
     // backend and the same shared static token either way (see CLAUDE.md "Endpoint Smart Guard:
     // single unified program").
     assetSyncClient = new AssetSyncClient(endpointBridgeConfigService)
+    // Silent, best-effort daily re-sync for an already-registered machine -- see CLAUDE.md
+    // "Endpoint Smart Guard: single unified program". Checked once per app start (never a
+    // background interval of its own); no-ops instantly if it's not actually due yet, if the
+    // Central server isn't configured, or if this machine has no owner on file yet.
+    runDailyAssetSyncIfDue(assetSyncClient).catch(() => {})
     windowsSettingService = new WindowsSettingService()
     windowsSettingService.setWingetListeners(
       (chunk) => mainWindow?.webContents.send('windowsSetting:winget-output', chunk),
