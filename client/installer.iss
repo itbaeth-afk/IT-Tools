@@ -47,7 +47,12 @@ DefaultDirName={autopf}\ITAssetSync
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
-OutputDir=output
+; Repo-root output/ (one level up from this .iss file, which lives in client/), not client/output/
+; -- explicit user request (2026-09-07): the compiled installer must always land in the same
+; place regardless of how ISCC.exe is invoked (no /O override to remember), since that's where
+; they actually look for it. Relative (not an absolute D:\... path) so this still resolves
+; correctly if the repo is ever cloned to a different drive/folder name.
+OutputDir=..\output
 OutputBaseFilename=ITAssetSync-Setup-v{#MyAppVersion}
 SetupIconFile=..\settings.ico
 UninstallDisplayIcon={app}\Dashboard\{#MyDashboardExeName}
