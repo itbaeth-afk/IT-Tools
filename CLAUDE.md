@@ -2779,6 +2779,103 @@ MySQL's `timestampdiff()` syntax, which SQLite doesn't have), so that
 route was verified by calling its new helper functions directly instead
 of rendering the full page. Confirm on a real Postgres/MySQL environment.
 
+## Ticket resolution log (`TicketResolutionLog`) — the "สรุปการดำเนินการ" box keeps a full history (2026-09-08)
+
+**Real user report**: the "สรุปการดำเนินการ" textarea on the resolve card
+overwrote itself on every save — a "รออะไหล่" note typed today and a
+"เสร็จสิ้น" note typed a week later collapsed into a single field, losing
+which text belonged to which save and when. The ask was for each submit
+to become its own timestamped, attributed entry instead of one shared
+blob, plus an edit permission split: an Admin can never edit an existing
+entry's text, only a Manager (supervisor) can — and doing so must still
+leave the original wording recoverable and record who changed it.
+
+- **`TicketResolutionLog`** (`models.py`) is a brand-new, append-only
+  table — one row per `POST /tickets/{id}/resolve` submit (both "บันทึก"
+  and "บันทึกและปิดงาน"), unconditionally, regardless of whether the
+  chosen result or the ticket's status actually changed from the
+  previous submit. Columns: `ticket_id`, `action` (`save`/
+  `save_and_close`), `result` (the `TicketResultOption.value` picked for
+  *this* submit), `resolution` (the typed text), `actor` (who submitted
+  it), `created_at`, plus `edited_by`/`edited_at` (both `NULL` until a
+  Manager edits it). **`Ticket.resolution`/`.root_cause`/etc are
+  untouched by this** — they still hold just the latest snapshot, since
+  print (`ticket_print.html`), the Telegram close message
+  (`telegram_bot.py`), MTTR/downtime, and AI Mode indexing
+  (`knowledge.index_resolved_ticket()`) only ever want "the current
+  state," not a full history.
+- **`TicketResolutionLogRevision`** stores what a log entry's `resolution`
+  text read *before* a Manager's edit overwrote it — inserted right
+  before the overwrite, never after, so it's always a true "what it said
+  a moment ago" snapshot. A log entry can accumulate any number of these
+  across repeated edits; nothing is ever deleted from this table except
+  alongside its parent ticket.
+- **Edit permission is enforced server-side, not just hidden in the
+  UI**: `POST /tickets/{id}/resolution-log/{log_id}/edit` calls
+  `require_supervisor()` first — an Admin posting directly to this route
+  (bypassing the hidden edit button) still gets a 403, same as every
+  other supervisor-only action in this app. Editing to the exact same
+  text is a no-op (no new revision, no `edited_by`/`edited_at` stamp) —
+  only a genuine text change counts as an edit worth logging.
+- **A reason is mandatory whenever the text actually changes** (added
+  2026-09-08, explicit user request) — `reason` is a required field on
+  the inline edit form (`required` client-side) and re-checked
+  server-side (`if not reason.strip(): return flash(..., "danger")`,
+  same "never trust the client attribute alone" boundary as every other
+  required field in this app). Stored twice: `TicketResolutionLog
+  .edit_reason` holds the reason for the *latest* edit (shown inline as
+  "แก้ไขล่าสุดโดย X เมื่อ Y · เหตุผล: ..."), and each
+  `TicketResolutionLogRevision.reason` holds the reason that specific
+  historical edit was made for, so a box edited more than once keeps a
+  distinct reason per edit, not just the most recent one. A no-op submit
+  (text unchanged) never requires or stores a reason — there's nothing to
+  justify if nothing actually changed.
+- **UI** (`ticket_detail.html`): the old single-paragraph "ผลการแก้ไข"
+  card lost its `ticket.resolution` line (now redundant) and gained a
+  second card, "บันทึกการดำเนินการ", listing every `TicketResolutionLog`
+  row newest-first — each as its own bordered box with a result badge,
+  actor + timestamp, and the text. **Everyone** who can view the ticket
+  can expand "ดูข้อความเดิมก่อนแก้" on an edited entry to read its full
+  prior-version history (this is read-only transparency, not gated on
+  role) — only the **edit** action itself (the "แก้ไข" button + inline
+  form) is wrapped in `{% if is_supervisor %}`. The resolve form's
+  "สรุปการดำเนินการ" textarea no longer pre-fills with the last saved
+  text (it used to, back when the field was a single overwritten blob) —
+  it now always starts blank with a placeholder explaining each submit
+  becomes its own separate entry, so re-opening the ticket doesn't tempt
+  a technician into re-submitting the same old text as if it were new.
+- **All three ticket-deleting sites** (`data_purge_execute()`,
+  `settings_full_reset()`, and `_warranty_checker_loop()`'s daily
+  auto-purge in `main.py`) delete `TicketResolutionLogRevision` then
+  `TicketResolutionLog` rows for the tickets being removed, before
+  deleting the `Ticket` rows themselves — same "grep
+  `ForeignKey(\"tickets.id\")` before trusting any of the three is
+  complete" rule as `TicketKnowledge`/`TicketKnowledgeFeedback` (see
+  "Data purge" → "Real production bug (2026-09-03)"). Unlike those two
+  (which are *detached*, not deleted, since their data is meant to
+  outlive one ticket), these two are deleted outright — a resolution-log
+  entry has no meaning independent of the ticket it was written on.
+- **No DB migration needed for a fresh/existing install** — both are
+  plain new tables with no dialect-specific column types, so
+  `Base.metadata.create_all()` creates them automatically on next app
+  boot, same as `login_qr_tokens`/`print_templates` before them.
+
+**Tested**: full `TestClient` run against a temp SQLite DB — two
+resolve-form submits ("รออะไหล่" via "บันทึก", then "เสร็จสิ้น" via
+"บันทึกและปิดงาน") on the same ticket produce two separate
+`TicketResolutionLog` rows, each with the correct `result`/`resolution`/
+`actor`; an Admin posting to the edit route gets a 403 and the row is
+provably unchanged in the DB; a Manager's edit updates the row, stamps
+`edited_by`/`edited_at`, and pushes the prior text into
+`TicketResolutionLogRevision`; re-submitting the identical text as a
+second "edit" correctly adds no second revision; `/tickets/{id}` renders
+correctly for both roles, with the edit button present only for the
+Manager and the entry text/history visible to both; a selective purge
+(`tickets`, scope `all`) and a full system reset both correctly remove
+every `TicketResolutionLog`/`TicketResolutionLogRevision` row alongside
+their ticket with no FK `IntegrityError` (the exact bug class the
+2026-09-03 `TicketKnowledge` incident was caused by).
+
 ## Asset tag auto-generation (`device_code`)
 
 `Department.code_prefix` (nullable `String(20)`, e.g. `"PL"`, `"ENG"`) is

@@ -82,14 +82,13 @@
     </div>
     {% endif %}
 
-    {% if ticket.resolution or ticket.result %}
+    {% if ticket.result %}
     <div class="card mb-3 border-success">
       <div class="card-body">
         <h3 class="card-title text-success"><i class="bi bi-check2-circle"></i> ผลการแก้ไข</h3>
-        {% if ticket.resolution %}<p style="white-space:pre-wrap">{{ ticket.resolution }}</p>{% endif %}
-        {% if ticket.result %}<p class="mb-1"><strong>ผล:</strong>
+        <p class="mb-1"><strong>ผลล่าสุด:</strong>
           {{ TICKET_RESULT_LABELS.get(ticket.result, ticket.result) }}
-        </p>{% endif %}
+        </p>
         {% if ticket.verified_by %}<p class="mb-1"><strong>ผู้ตรวจสอบ:</strong> {{ ticket.verified_by }}</p>{% endif %}
         {% if ticket.root_cause %}<p class="mb-1"><strong>สาเหตุที่แท้จริง:</strong> {{ ticket.root_cause }}</p>{% endif %}
         {% if ticket.preventive_action %}<p class="mb-1"><strong>การป้องกัน:</strong> {{ ticket.preventive_action }}</p>{% endif %}
@@ -97,6 +96,113 @@
         {% if ticket.downtime_minutes is not none %}<p class="mb-0"><strong>เวลาหยุดทำงาน:</strong> {{ ticket.downtime_minutes // 60 }} ชั่วโมง {{ ticket.downtime_minutes % 60 }} นาที</p>{% endif %}
       </div>
     </div>
+    {% endif %}
+
+    {% if ticket.resolution_logs %}
+    <div class="card mb-3">
+      <div class="card-body">
+        <h3 class="card-title"><i class="bi bi-journal-text"></i> บันทึกการดำเนินการ</h3>
+        <p class="small text-muted mb-2">
+          แต่ละครั้งที่กด "บันทึก" หรือ "บันทึกและปิดงาน" จะถูกเก็บเป็นข้อความแยกกล่อง
+          พร้อมวันเวลาและผู้บันทึก — ไม่ทับข้อความเดิม
+        </p>
+        <div class="d-flex flex-column gap-2">
+          {% for log in ticket.resolution_logs|reverse %}
+          <div class="border rounded p-2">
+            <div class="d-flex justify-content-between align-items-start flex-wrap gap-1">
+              <div>
+                <span class="badge {{ 'bg-success' if log.action == 'save_and_close' else 'bg-warning text-dark' }}">
+                  {{ TICKET_RESULT_LABELS.get(log.result, log.result) }}
+                </span>
+                <small class="text-muted ms-1">
+                  {{ log.actor or 'system' }} · {{ log.created_at.strftime('%Y-%m-%d %H:%M') if log.created_at else '' }}
+                </small>
+              </div>
+              {% if is_supervisor %}
+              <button type="button" class="btn btn-sm btn-outline-secondary resolution-log-edit-btn" data-log-id="{{ log.id }}">
+                <i class="bi bi-pencil"></i> แก้ไข
+              </button>
+              {% endif %}
+            </div>
+            <p class="mb-1 mt-2 resolution-log-text" id="resolutionLogText-{{ log.id }}" style="white-space:pre-wrap">{{ log.resolution or '-' }}</p>
+
+            {% if is_supervisor %}
+            <form method="post" action="/tickets/{{ ticket.id }}/resolution-log/{{ log.id }}/edit"
+                  class="resolution-log-edit-form d-none mt-2" id="resolutionLogForm-{{ log.id }}">
+              <textarea class="form-control form-control-sm mb-1" name="resolution" rows="2">{{ log.resolution or '' }}</textarea>
+              <label class="form-label small mb-1">เหตุผลในการแก้ไข <span class="text-danger">*</span></label>
+              <textarea class="form-control form-control-sm mb-1" name="reason" rows="2"
+                        placeholder="ระบุเหตุผลที่ต้องแก้ไขข้อความนี้" required></textarea>
+              <div class="d-flex gap-1">
+                <button type="submit" class="btn btn-sm btn-primary">บันทึกการแก้ไข</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary resolution-log-cancel-btn" data-log-id="{{ log.id }}">ยกเลิก</button>
+              </div>
+            </form>
+            {% endif %}
+
+            {% if log.edited_at %}
+            <div class="small text-muted mt-1">
+              <i class="bi bi-pencil-square"></i> แก้ไขล่าสุดโดย {{ log.edited_by }} เมื่อ {{ log.edited_at.strftime('%Y-%m-%d %H:%M') }}
+              {% if log.edit_reason %} · เหตุผล: {{ log.edit_reason }}{% endif %}
+              {% if log.revisions %}
+              · <a href="#" class="resolution-log-history-toggle" data-log-id="{{ log.id }}">ดูข้อความเดิมก่อนแก้</a>
+              {% endif %}
+            </div>
+            {% if log.revisions %}
+            <div class="resolution-log-history d-none small text-muted border-top pt-2 mt-2" id="resolutionLogHistory-{{ log.id }}">
+              {% for rev in log.revisions|reverse %}
+              <div class="mb-1">
+                <em>{{ rev.edited_by or 'system' }} · {{ rev.created_at.strftime('%Y-%m-%d %H:%M') if rev.created_at else '' }}</em>
+                <div style="white-space:pre-wrap">{{ rev.resolution or '-' }}</div>
+                {% if rev.reason %}<div><strong>เหตุผลที่แก้ไข:</strong> {{ rev.reason }}</div>{% endif %}
+              </div>
+              {% endfor %}
+            </div>
+            {% endif %}
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+    <script>
+    (function(){
+      // Supervisor-only inline edit toggle + everyone-visible "view old
+      // text" toggle for each resolution-log entry -- see CLAUDE.md
+      // "TicketResolutionLog". Server-side require_supervisor() on the
+      // edit route is the real permission boundary; this is UI only.
+      document.querySelectorAll('.resolution-log-edit-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var id = btn.dataset.logId;
+          var form = document.getElementById('resolutionLogForm-' + id);
+          var text = document.getElementById('resolutionLogText-' + id);
+          if (!form) return;
+          form.classList.remove('d-none');
+          if (text) text.classList.add('d-none');
+          btn.classList.add('d-none');
+        });
+      });
+      document.querySelectorAll('.resolution-log-cancel-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var id = btn.dataset.logId;
+          var form = document.getElementById('resolutionLogForm-' + id);
+          var text = document.getElementById('resolutionLogText-' + id);
+          var editBtn = document.querySelector('.resolution-log-edit-btn[data-log-id="' + id + '"]');
+          if (form) form.classList.add('d-none');
+          if (text) text.classList.remove('d-none');
+          if (editBtn) editBtn.classList.remove('d-none');
+        });
+      });
+      document.querySelectorAll('.resolution-log-history-toggle').forEach(function (link) {
+        link.addEventListener('click', function (e) {
+          e.preventDefault();
+          var id = link.dataset.logId;
+          var box = document.getElementById('resolutionLogHistory-' + id);
+          if (box) box.classList.toggle('d-none');
+        });
+      });
+    })();
+    </script>
     {% endif %}
 
     {% if can_view_timeline %}
@@ -200,7 +306,7 @@
           </div>
           <div class="mb-2">
             <label class="form-label">สรุปการดำเนินการ</label>
-            <textarea class="form-control" name="resolution" rows="2">{{ ticket.resolution or '' }}</textarea>
+            <textarea class="form-control" name="resolution" rows="2" placeholder="พิมพ์ความคืบหน้าหรือสรุปครั้งนี้ — แต่ละครั้งที่บันทึกจะถูกเก็บเป็นข้อความแยกกล่อง ไม่ทับข้อความเดิม"></textarea>
           </div>
           <div id="iatfSection">
             <div class="mb-2 position-relative">

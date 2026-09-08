@@ -55,7 +55,8 @@ def _warranty_checker_loop() -> None:
     from datetime import date
     from .models import (
         Asset, Notification, NotificationOutbox, Ticket, TicketEvent,
-        TicketKnowledge, TicketKnowledgeFeedback, TicketStatus, User, WebNotificationKind,
+        TicketKnowledge, TicketKnowledgeFeedback, TicketResolutionLog,
+        TicketResolutionLogRevision, TicketStatus, User, WebNotificationKind,
     )
     from .assignment import get_setting, web_notify
 
@@ -104,6 +105,20 @@ def _warranty_checker_loop() -> None:
                             db.query(TicketKnowledgeFeedback).filter(
                                 TicketKnowledgeFeedback.viewing_ticket_id.in_(old_ids)
                             ).update({"viewing_ticket_id": None}, synchronize_session=False)
+                            # TicketResolutionLog(Revision) FKs here too --
+                            # no meaning without their ticket, deleted outright.
+                            old_log_ids = [
+                                row[0] for row in db.query(TicketResolutionLog.id).filter(
+                                    TicketResolutionLog.ticket_id.in_(old_ids)
+                                ).all()
+                            ]
+                            if old_log_ids:
+                                db.query(TicketResolutionLogRevision).filter(
+                                    TicketResolutionLogRevision.log_id.in_(old_log_ids)
+                                ).delete(synchronize_session=False)
+                            db.query(TicketResolutionLog).filter(
+                                TicketResolutionLog.ticket_id.in_(old_ids)
+                            ).delete(synchronize_session=False)
                             purged = db.query(Ticket).filter(Ticket.id.in_(old_ids)).delete(synchronize_session=False)
                             db.commit()
                             log.info("Auto-purge: deleted %d DONE tickets older than 3 years", purged)

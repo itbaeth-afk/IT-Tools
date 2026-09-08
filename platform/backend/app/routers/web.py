@@ -81,6 +81,8 @@ from ..models import (
     TicketEvent,
     TicketKnowledge,
     TicketKnowledgeFeedback,
+    TicketResolutionLog,
+    TicketResolutionLogRevision,
     TicketResult,
     TicketResultOption,
     TicketStatus,
@@ -2863,6 +2865,19 @@ def ticket_resolve(
             elapsed = datetime.now() - ticket.created_at
             ticket.downtime_minutes = max(0, int(elapsed.total_seconds() / 60))
 
+    # Append-only log of this submit -- a new row every time, never
+    # overwriting a prior entry, so a "รออะไหล่" entry and a later
+    # "เสร็จสิ้น" entry both stay visible side by side in the "ผลการแก้ไข"
+    # card instead of one silently replacing the other (see CLAUDE.md
+    # "TicketResolutionLog"). `Ticket.resolution` above still holds just
+    # the latest text, for print/Telegram/AI indexing, which only ever
+    # want the current snapshot.
+    db.add(TicketResolutionLog(
+        ticket=ticket, action=action, result=result,
+        resolution=resolution.strip() or None,
+        actor=request.session.get("user", "web"),
+    ))
+
     # Whoever submits either action becomes responsible for the ticket if
     # nobody is yet -- prevents a ticket someone is clearly, actively
     # working on (they just filled out this very form) from still showing
@@ -2894,6 +2909,43 @@ def ticket_resolve(
         return flash("/tickets", "บันทึกผลการแก้ไขแล้ว")
 
     return flash(f"/tickets/{ticket_id}", "บันทึกข้อมูลแล้ว (ยังไม่ปิดงาน)")
+
+
+@router.post("/tickets/{ticket_id}/resolution-log/{log_id}/edit")
+def ticket_resolution_log_edit(
+    ticket_id: int, log_id: int, request: Request, db: Session = Depends(get_db),
+    resolution: str = Form(""), reason: str = Form(""),
+):
+    """Manager-only correction of an already-recorded resolution-log entry.
+
+    An Admin sees every entry read-only -- only a supervisor (Manager) can
+    change what one says after the fact, and doing so never destroys the
+    prior wording: it's pushed onto TicketResolutionLog.revisions first, so
+    anyone can still open and read exactly what the entry said before this
+    edit, and by whom. A reason is mandatory whenever the text is actually
+    being changed -- the whole point of keeping this a real audit trail is
+    knowing *why* an already-recorded entry was corrected, not just that
+    it was.
+    """
+    require_supervisor(request, db)
+    log = db.get(TicketResolutionLog, log_id)
+    if not log or log.ticket_id != ticket_id:
+        return flash(f"/tickets/{ticket_id}", "ไม่พบรายการบันทึก", "danger")
+
+    new_text = resolution.strip() or None
+    if new_text != log.resolution:
+        if not reason.strip():
+            return flash(f"/tickets/{ticket_id}", "กรุณาระบุเหตุผลในการแก้ไข", "danger")
+        db.add(TicketResolutionLogRevision(
+            log=log, resolution=log.resolution, reason=reason.strip(),
+            edited_by=request.session.get("user", "web"),
+        ))
+        log.resolution = new_text
+        log.edited_by = request.session.get("user", "web")
+        log.edited_at = datetime.now()
+        log.edit_reason = reason.strip()
+        db.commit()
+    return flash(f"/tickets/{ticket_id}", "แก้ไขบันทึกแล้ว")
 
 
 # --- reports ---------------------------------------------------------------
@@ -4147,6 +4199,20 @@ def data_purge_execute(
         db.query(TicketKnowledgeFeedback).filter(
             TicketKnowledgeFeedback.viewing_ticket_id.in_(plan["ticket_ids"])
         ).update({"viewing_ticket_id": None}, synchronize_session=False)
+        # TicketResolutionLog(Revision) FKs here too -- these have no real
+        # meaning without their ticket (unlike TicketKnowledge above), so
+        # they're deleted outright, not detached.
+        log_ids = [
+            row[0] for row in
+            db.query(TicketResolutionLog.id).filter(TicketResolutionLog.ticket_id.in_(plan["ticket_ids"])).all()
+        ]
+        if log_ids:
+            db.query(TicketResolutionLogRevision).filter(
+                TicketResolutionLogRevision.log_id.in_(log_ids)
+            ).delete(synchronize_session=False)
+        db.query(TicketResolutionLog).filter(TicketResolutionLog.ticket_id.in_(plan["ticket_ids"])).delete(
+            synchronize_session=False
+        )
         deleted["tickets"] = db.query(Ticket).filter(Ticket.id.in_(plan["ticket_ids"])).delete(
             synchronize_session=False
         )
@@ -4440,6 +4506,8 @@ def settings_full_reset(
     # the AI knowledge corpus -- it's designed to outlive individual tickets.
     db.query(TicketKnowledge).update({"source_ticket_id": None}, synchronize_session=False)
     db.query(TicketKnowledgeFeedback).update({"viewing_ticket_id": None}, synchronize_session=False)
+    db.query(TicketResolutionLogRevision).delete(synchronize_session=False)
+    db.query(TicketResolutionLog).delete(synchronize_session=False)
     db.query(Ticket).delete(synchronize_session=False)
     db.query(ConsumableIssue).delete(synchronize_session=False)
     db.query(Consumable).delete(synchronize_session=False)

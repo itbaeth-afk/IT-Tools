@@ -483,6 +483,12 @@ class Ticket(Base):
         order_by="TicketEvent.created_at",
         cascade="all, delete-orphan",
     )
+    resolution_logs = relationship(
+        "TicketResolutionLog",
+        back_populates="ticket",
+        order_by="TicketResolutionLog.created_at",
+        cascade="all, delete-orphan",
+    )
 
 
 class TicketEvent(Base):
@@ -503,6 +509,61 @@ class TicketEvent(Base):
     created_at = Column(DateTime, server_default=func.now(), index=True)
 
     ticket = relationship("Ticket", back_populates="events")
+
+
+class TicketResolutionLog(Base):
+    """One append-only entry per resolve-form submit ("บันทึก" /
+    "บันทึกและปิดงาน") -- the "สรุปการดำเนินการ" box's own log.
+
+    `Ticket.resolution`/`.root_cause`/etc stay the *current* snapshot
+    (still what print/Telegram/AI indexing read), but this table is never
+    overwritten on a new submit: a fresh row is inserted every time,
+    tagged with whichever TicketResultOption value was selected for that
+    submit, so a "รออะไหล่" entry and a later "เสร็จสิ้น" entry both stay
+    visible side by side instead of one silently replacing the other.
+
+    Only a Manager (supervisor) can edit an existing entry's text after
+    the fact -- an Admin sees it read-only. `edited_by`/`edited_at` record
+    who last changed it; `revisions` keeps every prior version so the
+    original wording is never actually lost, just superseded.
+    """
+    __tablename__ = "ticket_resolution_logs"
+    id = Column(Integer, primary_key=True)
+    ticket_id = Column(Integer, ForeignKey("tickets.id"), nullable=False, index=True)
+    action = Column(String(20), nullable=False)  # "save" | "save_and_close"
+    result = Column(String(20))                  # TicketResultOption.value at the time
+    resolution = Column(Text)
+    actor = Column(String(200))                  # who submitted this entry
+    created_at = Column(DateTime, server_default=func.now(), index=True)
+    edited_by = Column(String(200))
+    edited_at = Column(DateTime)
+    edit_reason = Column(Text)                    # why the *latest* edit was made -- required at edit time
+
+    ticket = relationship("Ticket", back_populates="resolution_logs")
+    revisions = relationship(
+        "TicketResolutionLogRevision",
+        back_populates="log",
+        order_by="TicketResolutionLogRevision.created_at",
+        cascade="all, delete-orphan",
+    )
+
+
+class TicketResolutionLogRevision(Base):
+    """Snapshot of a TicketResolutionLog's text right before a Manager
+    edit overwrote it -- lets anyone viewing the ticket open and read
+    what the entry said before the edit, who changed it, and why
+    (`reason` is required at edit time -- see the resolve-form's
+    resolution-log edit route).
+    """
+    __tablename__ = "ticket_resolution_log_revisions"
+    id = Column(Integer, primary_key=True)
+    log_id = Column(Integer, ForeignKey("ticket_resolution_logs.id"), nullable=False, index=True)
+    resolution = Column(Text)     # the text as it read before this edit
+    reason = Column(Text)         # why this edit was made
+    edited_by = Column(String(200))
+    created_at = Column(DateTime, server_default=func.now(), index=True)
+
+    log = relationship("TicketResolutionLog", back_populates="revisions")
 
 
 class Setting(Base):
