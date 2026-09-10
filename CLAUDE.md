@@ -2527,9 +2527,11 @@ silently dropped by the double-submit guard). Buttons sit on one row,
   gating it on `requires_root_cause` would defeat the point. It writes
   whatever fields were typed, does **not** set `downtime_minutes`, does
   **not** run AI Mode indexing, and moves the ticket to **`TicketStatus
-  .STALLED`** (งานค้าง) — unconditionally, regardless of which option was
-  picked (not just "รออะไหล่" specifically — the user's own framing:
-  "ถ้าไม่ใช่ตัวเลือกปิดงานมันจะเป็นงานค้างทันที").
+  .WORKING`** (กำลังดำเนินการ) — unconditionally, regardless of which
+  option was picked. **This was `TicketStatus.STALLED` from 2026-09-01
+  through 2026-09-09** (the original framing: "ถ้าไม่ใช่ตัวเลือกปิดงานมันจะ
+  เป็นงานค้างทันที") — **reversed 2026-09-10**, see "'เปลี่ยนสถานะ' merged
+  into the resolve form" below for the full redesign and why.
 - **`บันทึกและปิดงาน` (`action=save_and_close`) is the original resolve
   behavior**, gated by the *selected option's own* `requires_root_cause`
   flag instead of a hardcoded `== DUPLICATE` check. Sets `TicketStatus
@@ -2637,15 +2639,68 @@ bypassing the resolve form's Root Cause requirement. **Now restricted to
 `TicketStatus.OPEN_STATES` (STALLED/WORKING only)** — `DONE` is only
 ever reachable through the resolve form's "บันทึกและปิดงาน" button, so
 every closed ticket always has a recorded result (and, if required, a
-Root Cause). This card doubles as the **only way to reopen a DONE
-ticket** (pick WORKING or STALLED) — there is no dedicated "reopen"
-button; picking either from this dropdown works on a DONE ticket the
-same as any other. The template's status `<select>` reads from a new
-`TICKET_MANUAL_STATUSES` context var (`ticket_detail()` route only, =
-`TicketStatus.OPEN_STATES`) — **not** the global `TICKET_STATUSES`
-(`= TicketStatus.ALL`, injected by `ctx()` into every page and still used
-unchanged by `tickets_list.html`'s filter dropdown, which must keep
-DONE as a real filter option).
+Root Cause). The route itself still accepts either OPEN_STATES value —
+see "'เปลี่ยนสถานะ' merged into the resolve form" immediately below for
+what actually calls it now that the manual dropdown is gone.
+
+### "เปลี่ยนสถานะ" merged into the resolve form (2026-09-10)
+
+**Real user request, discussed against how other ITSM/ticketing tools
+(ServiceNow, Jira Service Management, Zendesk) model this**: the
+standalone "เปลี่ยนสถานะ" card (a plain dropdown offering "กำลังดำเนินการ"/
+"งานค้าง") was redundant with the resolve form right below it on the same
+page — both cards could move a ticket between the same two open states,
+with no clear reason to use one over the other. The user's own framing:
+base status purely on which resolve button was pressed — "บันทึก" →
+กำลังดำเนินการ, "บันทึกและปิดงาน" → ปิดงาน, and let "งานค้าง" only ever
+happen automatically (a ticket nobody has claimed yet), never as a manual
+choice. This is exactly the Open/Unassigned vs. In Progress vs. Resolved
+distinction every mainstream ITSM tool already draws, so no external
+research beyond that reasoning was needed to confirm the design was
+sound.
+
+**What changed**:
+- **`ticket_resolve()`'s "บันทึก" (non-closing) action now sets
+  `TicketStatus.WORKING` instead of `TicketStatus.STALLED`** — see the
+  "Two actions on one resolve form" section above for the before/after.
+  `TicketStatus.STALLED` is now reached only two ways: automatically, the
+  moment a new ticket is created with nobody assigned yet (Manual Queue/
+  self-pull mode — unchanged, this was always automatic), or if an admin
+  explicitly reassigns/unclaims a ticket some other way. There is no
+  manual "set to STALLED" control left anywhere in the UI — it was never
+  actually asked for as a manual action, only described as "what happens
+  automatically when nobody's claimed the work."
+- **The standalone "เปลี่ยนสถานะ" card is gone from `ticket_detail.html`
+  entirely.** In its place, a much smaller card — **"เปิดงานอีกครั้ง"**
+  (reopen) — renders only when `ticket.status == 'done'`, with a single
+  button that posts `status=working` to the same `/tickets/{id}/status`
+  route (unchanged server-side; only the template stopped offering a
+  full dropdown). This is still the only "undo close" path in the app —
+  it just no longer doubles as a general-purpose status changer for
+  tickets that are still open, since the resolve form's own two buttons
+  already cover that completely now.
+- **Simpler, not more redundant**: an admin working a ticket now only
+  ever interacts with one card (the resolve form) for the entire open
+  lifecycle of a ticket, and only sees a second, different card
+  ("เปิดงานอีกครั้ง") after the ticket is already closed and needs
+  reopening. No dropdown, no picking a status by hand while the ticket is
+  still open.
+
+**Not changed**: `assignment.claim_ticket()`/`assign_new_ticket()`
+already flip STALLED → WORKING the moment a ticket is claimed/assigned
+(round-robin or self-pull) — this was true before this redesign and
+still is; `ticket_resolve()`'s own `assignment.claim_ticket()` call
+(claiming for whoever submits the form, if nobody's claimed it yet) is
+unaffected and still runs before the status transition.
+
+**Tested**: `TestClient` run against a temp SQLite DB — submitting
+"บันทึก" on a previously-STALLED, unclaimed ticket claims it for the
+submitting user and leaves it `WORKING` (not `STALLED`); submitting
+"บันทึกและปิดงาน" still closes it (`DONE`) exactly as before; the
+"เปลี่ยนสถานะ" card no longer renders on any open ticket; "เปิดงานอีกครั้ง"
+renders only once a ticket is `DONE` and correctly posts it back to
+`working`. **Not tested**: the actual button/card rendering in a live
+browser (no GUI display this session).
 
 ### Where the old hardcoded checks got generalized
 
@@ -4080,6 +4135,70 @@ but they were never going to be identical vectors. This is expected
 embedding behavior (comparing two different texts), not a similarity-
 math bug — excluding the self-match entirely (above) is what actually
 resolves it, not chasing the score itself.
+
+#### Per-tier similarity floor (2026-09-10)
+
+**Real production report, with a screenshot**: viewing a ticket for
+"โน้ตบุ๊คเปิดไม่ติด เครื่องใช้งานมาแล้วประมาณ 7 ปี" (notebook won't power
+on), the similar-cases panel suggested "หมึกปริ้นเตอร์...ใกล้จะหมด" (a
+printer running low on ink) at 64.2% — completely unrelated equipment,
+scored well above the flat `_MIN_SIMILARITY = 0.55` floor from the
+2026-09-03 relevance overhaul above. The user asked whether this is just
+the free embedding model being imprecise.
+
+**Root cause, confirmed by reading the code, not guessed**: that
+overhaul's whole point was "never compare a printer ticket against a
+notebook ticket" — but it only works when tier 1 (`asset_type`) actually
+has something to scope by. This specific ticket has **no linked
+`Asset`** (visible in the screenshot: "อุปกรณ์: —") — its device is only
+free-typed text in the description, which `TicketKnowledge.asset_type`
+deliberately never parses out of free text (see that column's own
+docstring). `GET /api/ai/similar-tickets` therefore calls
+`search_similar(..., asset_type=None, category="hardware")`, and
+`search_similar()`'s `if asset_type:` guard means tier "device" is never
+even attempted — the search drops straight to tier "category". Category
+is coarse (only `hardware`/`software`/`network`/`other`), so a
+dead-notebook ticket and a low-ink-printer ticket both land in the same
+"hardware" candidate pool and get ranked purely by raw text-embedding
+similarity, with nothing else telling the search "these are different
+equipment entirely." The embedding model itself isn't wildly wrong here
+— 64% cosine similarity for two short, structurally similar Thai
+IT-ticket sentences ("...ไม่ติด...มาแล้วประมาณ 7 ปี" vs
+"...ใกล้จะหมด...") is a real, if imprecise, textual resemblance — the
+actual bug was trusting a single flat floor to separate "textually
+similar" from "actually the same kind of problem" once the tightest,
+structurally-guaranteed tier (device) wasn't available at all.
+
+**Fixed**: `knowledge._MIN_SIMILARITY_BY_TIER` replaces the single flat
+`_MIN_SIMILARITY` constant as what the post-ranking accept/reject check
+in `search_similar()` actually reads (`_MIN_SIMILARITY` itself is kept,
+now just tier "device"'s own value, unchanged at `0.55`) — the floor a
+result must clear now depends on which tier `search_similar()` actually
+had to use for that request:
+
+| Tier | Floor | Why |
+|---|---|---|
+| `device` (same `Asset.asset_type`) | `0.55` (unchanged) | An equality match on a real, structured asset type never lies — this tier already guarantees "same kind of equipment" before similarity even enters the picture, so the original, more lenient floor stays. |
+| `category` (same broad category) | `0.70` | No equipment-type guarantee at all — "hardware" alone can't tell a notebook from a printer, so a result has to be a noticeably closer semantic match before it's trusted enough to show. |
+| `all` (whole corpus) | `0.75` | Zero scoping signal whatsoever — the strictest of the three, reached only when both narrower tiers were too thin. |
+
+Tier 1 (device) is unaffected by this fix — it was already reliable; this
+only tightens the two wider, structurally-unscoped tiers a ticket with
+no linked asset (or a genuinely thin device-specific corpus) actually
+falls back to.
+
+**Tested**: a unit test against `search_similar()` with `_fetch_candidates`
+mocked to return canned candidate rows (no live Postgres+pgvector needed
+for this part — the tiering/threshold logic itself is plain Python,
+independent of the real ranking SQL) reproduced the exact screenshot
+scenario — `asset_type=None`, `category="hardware"`, a genuinely related
+notebook case at 0.80 and the unrelated printer case at 0.642 both in the
+"category" tier's candidate set — and confirmed the printer case is now
+excluded (0.642 clears the old flat 0.55 floor but not the new 0.70
+category floor) while the real match still shows. **Not tested**: the
+real pgvector ranking SQL end-to-end (same accepted gap as the rest of
+AI Mode — see "Postgres-only pgvector migration" below, this session had
+no Postgres+pgvector instance available either).
 
 Same `Setting` key/value table as SMTP/Telegram/app-url, no dedicated
 table: `ai_mode_enabled`, `ai_provider` (`"gemini"`/`"openai"`), then per
@@ -7076,17 +7195,18 @@ by the existing `mysqldump` backup with zero extra work.
   modal's preview and on `ticket_print.html`.
 - **"ผู้ซ่อม"** on the print (`ticket.assignee`) shows that user's own
   signature directly — it's already a real FK, no extra config needed.
-- **"ผู้ตรวจสอบ"** is different: `Ticket.verified_by` is (and stays) a
-  free-typed name, not a FK — see "Ticket result types" above. Converting
-  it into a staff picker was considered and rejected; instead there's a
-  single **org-wide default** — `runtime_config.KEY_VERIFIER_SIGNATURE_USER_ID`
-  — set via `POST /settings/verifier-signature` (**supervisor-only**,
-  `require_supervisor()`), restricted to supervisor-role (Manager) users
-  only. Every printed ticket shows that one configured Manager's signature
-  next to whatever name is typed in `verified_by` — it is not a per-ticket
-  choice. If the org needs a different verifier on a specific ticket, the
-  printed name still reflects who actually verified it; only the signature
-  image is the fixed default.
+- **"ผู้ตรวจสอบ"** — **redesigned 2026-09-10, see "'ผู้ตรวจสอบ' — org-wide
+  default + per-ticket override" below for the current design.**
+  `Ticket.verified_by` is still a plain text column (not a FK), but it's
+  no longer free-typed and no template/route treats it as the source of
+  truth — the new `Ticket.verified_by_user_id` FK, resolved via
+  `_resolve_ticket_verifier()`, is. `runtime_config.KEY_VERIFIER_SIGNATURE_USER_ID`
+  (below) is the **org-wide default for every ticket** (not a legacy
+  fallback), overridable per-ticket only by a Manager clicking "ตั้งเป็น
+  ผู้ตรวจสอบ" on that specific ticket. It's still set via
+  `POST /settings/verifier-signature` (**supervisor-only**,
+  `require_supervisor()`), restricted to
+  supervisor-role (Manager) users only.
   - **UI**: not a standalone dropdown card, and not inside the per-user
     edit modal either — a per-user "ใช้ลายเซ็น" switch inline in the
     **staff table's สถานะ column** on `/settings?tab=staff` (right under
@@ -7115,11 +7235,163 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS signature_mime VARCHAR(30);
 "
 ```
 
+### "ผู้ตรวจสอบ" — org-wide default + per-ticket override (2026-09-10)
+
+**Real user report, with 3 screenshots**: on the printed F-IT-01, the
+"ผู้ตรวจสอบ" **name** showed the ผู้ซ่อม (repairer)'s name instead of the
+actual verifying manager's, even though the printed **signature** image
+was already correct.
+
+**Root cause, confirmed by reading the code, not guessed**: before this
+change, `Ticket.verified_by` was a genuinely free-typed field —
+`ticket_detail.html`'s resolve form pre-filled it with the logged-in
+user's name purely as a *default*, editable before submit, with a
+`localStorage`-backed `<datalist>` history for convenience. Meanwhile
+the **signature** shown next to it came from a completely independent
+source: the single org-wide `KEY_VERIFIER_SIGNATURE_USER_ID` default
+(one Manager, toggled via the staff table's "ใช้ลายเซ็น" switch — see
+"Signature images" above). In practice, whoever actually clicks
+"บันทึก"/"บันทึกและปิดงาน" is very often the repairer themself — and
+unless they remembered to manually overwrite "ผู้ตรวจสอบ" with the real
+verifying manager's name, the printed name silently stayed the resolver
+(the repairer), while the signature kept showing the separately-
+configured Manager — two independent sources that were never guaranteed
+to agree.
+
+**First fix attempt (superseded within the same session, kept here only
+as history)**: locking "ผู้ตรวจสอบ" to whoever submits the resolve form
+(`Ticket.verified_by_user_id` stamped from the session in
+`ticket_resolve()` on every submit). The user reviewed this and asked
+for something different — see below for what actually shipped.
+
+**Final design, confirmed by the user**: "ผู้ตรวจสอบ" is the org-wide
+`KEY_VERIFIER_SIGNATURE_USER_ID` default for every ticket (**not** a
+fallback — it's the everyday, primary source now), **unless a Manager
+has explicitly overridden it for that one specific ticket** via a new
+"ตั้งเป็นผู้ตรวจสอบ" button, visible only to supervisors. This is a
+genuine architectural reversal from the first attempt above — resolving
+a ticket no longer touches the verifier at all:
+
+- **`ticket_resolve()` no longer touches `verified_by`/
+  `verified_by_user_id` in any way** — neither field is set/read there
+  any more, on either "บันทึก" or "บันทึกและปิดงาน". Whoever happens to
+  submit the resolve form has no bearing on who "ผู้ตรวจสอบ" is.
+- **New `POST /tickets/{id}/verifier`** (`ticket_set_verifier_self()` in
+  `web.py`) — the only place `Ticket.verified_by_user_id`/`.verified_by`
+  are ever written. Manager-only (`me.role == UserRole.SUPERVISOR`, a
+  plain 403 otherwise — the button itself is also only rendered for
+  `is_supervisor` in the template, but the server-side check is the real
+  boundary). Sets both fields to whichever Manager clicks it,
+  **immediately** (its own POST, independent of the resolve form and its
+  own commit) — overriding the org-wide default for *this ticket only*,
+  every other ticket is unaffected. **Logged**: a new
+  `EventType.VERIFIER_CHANGED` `TicketEvent` row (`actor` + a note
+  naming the new verifier) is added in the same request, so
+  `ticket_detail.html`'s "ประวัติ" timeline shows who changed it and
+  when — satisfies the user's explicit "เก็บ Log ตรงนี้ไว้ด้วย" ask.
+- **`_resolve_ticket_verifier(db, ticket)`** (`web.py`) is the *one*
+  place that decides whose `User` row is "ผู้ตรวจสอบ" for a given ticket
+  — `ticket.verified_by_user_id` (the per-ticket override) **first**,
+  else the org-wide `KEY_VERIFIER_SIGNATURE_USER_ID` default. Every
+  caller that needs the verifier's signature or name goes through this
+  one function: `ticket_print()`, `print_template_edit()`'s live
+  preview, both branches of `_render_print_template()` (coordinate-mode
+  HTML and Excel cell-mode), `ticket_detail()`, and the tickets xlsx
+  export (`report_tickets_export()`). This mirrors the same "one
+  resolver, every caller" precedent `print_templates.resolve_fields()`
+  already established for the Print Template Designer.
+- **The printed/exported NAME is never read from the `Ticket.verified_by`
+  text column directly anywhere anymore** — `ticket_print.html`,
+  `print_templates.py`'s `"result.verified_by"` field resolver (now
+  takes the same `verifier` object every image resolver already did),
+  `ticket_detail.html`'s "ผลการแก้ไข" card, and the tickets xlsx export
+  all render `(verifier.full_name or verifier.username)` from the live-
+  resolved `User`, never the stored text. This is deliberate and
+  important: the org-wide toggle can change at any moment behind a
+  ticket's back, and reading a stale stored name would silently
+  reintroduce the exact name/signature mismatch this whole redesign
+  exists to prevent. `Ticket.verified_by` (text) still exists as a
+  column and is still written by the override button (for anything that
+  wants a quick raw-column read), but nothing treats it as the source of
+  truth for display/print any longer.
+- **No fallback for a missing signature — the box just stays blank.**
+  Explicit user correction: don't fall back to some *other* person's
+  signature if the resolved verifier (default or override) hasn't
+  uploaded/drawn one yet — `ticket_print.html`'s existing `{% if
+  verifier and verifier.signature %}` guard already does exactly this
+  (unchanged), so no code change was needed there, only confirming the
+  behavior stayed correct through the redesign.
+- **The per-ticket override hotlink**: `ticket_detail.html` shows "ผู้
+  ตรวจสอบยังไม่มีลายเซ็นต์ — อัปโหลดหรือวาดลายเซ็นต์ที่หน้าตั้งค่า" (linking
+  to `/settings?tab=staff&open_modal=editModal-{{ verifier_id }}`) when
+  the *currently-resolved* verifier — default or override, not
+  necessarily the viewer — has no signature yet. Any logged-in admin can
+  manage any user's signature from the staff table already (see
+  "Signature images" above), so the link always points at the right
+  person's own edit modal regardless of who's viewing the ticket.
+- **The org-wide toggle (`KEY_VERIFIER_SIGNATURE_USER_ID`, the "ใช้ลายเซ็น
+  ผู้ตรวจสอบ" switch) is unchanged and is the everyday path** — not a
+  fallback for legacy data (there is no legacy-ticket concept here; every
+  ticket, old or new, resolves the same way).
+
+**Signature image positioning + consistent sizing** (same batch, real
+user feedback: "move the signature right and down a bit, closer to the
+dotted line, and make the box the same size/position for both ผู้ซ่อม and
+ผู้ตรวจสอบ"): `ticket_print.html` previously rendered each `<img>` with
+identical *inline* styles (`max-height:16mm; max-width:100%;
+margin:0 auto;`) for both blocks — already nominally "the same," but
+visually inconsistent in practice because an uploaded photo of a paper
+signature typically carries far more internal whitespace/padding than a
+hand-drawn digital signature (which fills its canvas edge-to-edge — see
+"Assign-button fix + digital signature drawing"), so the two could look
+differently sized/positioned even under identical CSS. Fixed with a
+shared `.sig-img-box` class (both blocks now use the exact same markup,
+not two independently-styled `<img>` tags): a fixed `16mm`-tall flex box
+with `align-items:flex-end; justify-content:flex-end`, pushing whichever
+image is inside it toward the bottom-right corner — closer to the "……"
+dotted placeholder text in `.role` right below it, and identical for
+both ผู้ซ่อม and ผู้ตรวจสอบ regardless of source. **Known limitation, not
+fixed by this change**: this doesn't crop or normalize an uploaded
+image's own internal whitespace — two signatures with very different
+amounts of blank padding baked into the uploaded file itself will still
+look different in scale even inside an identically-sized/positioned box.
+Fixing that would need real image-processing (auto-crop to the ink's
+bounding box) and wasn't asked for; flag it if a user reports this again
+specifically about upload-vs-drawn scale, not position.
+
+DB migration (a fresh install's `create_all()` adds this column
+automatically):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS verified_by_user_id INTEGER REFERENCES users(id);
+CREATE INDEX IF NOT EXISTS ix_tickets_verified_by_user_id ON tickets (verified_by_user_id);
+"
+```
+
+**Tested**: `TestClient` run against a temp SQLite DB — resolving a
+ticket (either "บันทึก"/"บันทึกและปิดงาน") leaves `verified_by_user_id`
+`None` (never touched); the print route resolves to the org-wide
+default's name + signature when no override exists; a non-supervisor
+gets a 403 posting `/tickets/{id}/verifier` directly and never sees the
+button on the page; a Manager's override POST immediately updates
+`verified_by_user_id`/`.verified_by` and adds a `verifier_changed`
+`TicketEvent`; the print route then shows the *overridden* verifier's
+name with a correctly **blank** signature box (the override target had
+no signature uploaded) instead of falling back to anyone else's; the
+"ผู้ตรวจสอบยังไม่มีลายเซ็นต์" hotlink correctly targets the *resolved*
+verifier's own edit modal, not the viewer's. **Not tested**: the actual
+printed layout and the override button's click interaction in a live
+browser (no GUI display this session) — confirm on a real machine that
+the signature image sits correctly and the button visibly updates the
+page.
+
 ### Staff table columns (`/settings?tab=staff`)
 
-`ใช้งานบัญชี` (account active) and `ใช้ลายเซ็น` (verifier signature,
-Manager rows only) each have **their own dedicated table column** —
-`User ID | ตำแหน่ง | สถานะ | ใช้งานบัญชี | ใช้ลายเซ็น | จัดการ` — not inside
+`ใช้งานบัญชี` (account active) and `ใช้ลายเซ็น ผู้ตรวจสอบ` (verifier
+signature, Manager rows only — renamed from the shorter `ใช้ลายเซ็น` on
+2026-09-10 for clarity, see "'ผู้ตรวจสอบ' — org-wide default + per-ticket
+override" below) each have **their own dedicated table column** —
+`User ID | ตำแหน่ง | สถานะ | ใช้งานบัญชี | ใช้ลายเซ็น ผู้ตรวจสอบ | จัดการ` — not inside
 the per-user edit modal, and not crammed together inside the สถานะ
 column either. Both of those were tried first and both were explicitly
 rejected after the user actually looked at the rendered page:
@@ -8641,9 +8913,21 @@ installer, just repointed at `{app}\Dashboard\...`).
   plausibly be zero for a small/new org — see "Dashboard chart carousel".
   An empty ApexCharts series renders as a blank or broken-looking chart,
   not as "no data yet."
-- Don't move `verified_by` autocomplete history to the server — it lives in
-  `localStorage` (`verified_by_history`) by design so it's per-browser with
-  zero backend cost.
+- **This one reversed on 2026-09-10 — read the current text, not an old
+  memory of this rule**: "ผู้ตรวจสอบ" is no longer a free-typed field with
+  a `localStorage`-backed autocomplete history at all — see "'ผู้ตรวจสอบ'
+  — org-wide default + per-ticket override" under "Staff accounts:
+  signatures". It's a locked, read-only display of the org-wide default
+  (or this ticket's own Manager-set override) now, never editable and
+  never touched by `ticket_resolve()` at all. Don't bring back an
+  editable `<input name="verified_by">` or its `verified_by_history`
+  `localStorage` datalist, and don't go back to stamping
+  `verified_by_user_id` from the session inside `ticket_resolve()`
+  either (a real, tried-and-reverted intermediate design, same session)
+  — both are exactly the kind of design that let the printed name and
+  the printed signature silently disagree (a real reported bug: the name
+  showed the repairer, not the actual verifier, even though the
+  signature was already correct).
 - Don't remove `novalidate` from the resolve form in `ticket_detail.html` —
   it's intentional; validation is handled by the custom JS block (Bootstrap
   `is-invalid`) rather than the browser's native popup, which also supports
@@ -9284,13 +9568,24 @@ installer, just repointed at `{app}\Dashboard\...`).
   + solution text`. They're different strings by design, so a self-match
   was never going to be an exact 1.0 similarity — that's expected
   embedding behavior, not evidence of a scoring bug.
-- Don't remove `search_similar()`'s `_MIN_SIMILARITY` floor, and don't
-  drop it to "let more results through" — see "Relevance + scale
-  overhaul (2026-09-03)" under "AI Mode knowledge base". This is exactly
-  what let a genuinely unrelated case ("64% similar") show up as if it
-  meant something, in production, before this was added. If real usage
-  shows 0.55 is miscalibrated, adjust the constant with real evidence —
-  don't remove the floor outright.
+- Don't remove `search_similar()`'s similarity floor(s), and don't drop
+  them to "let more results through" — see "Relevance + scale overhaul
+  (2026-09-03)" and "Per-tier similarity floor (2026-09-10)" under "AI
+  Mode knowledge base". This is exactly what let a genuinely unrelated
+  case ("64% similar") show up as if it meant something, in production,
+  before either of these was added. If real usage shows a tier's floor
+  is miscalibrated, adjust it with real evidence — don't remove it outright.
+- Don't collapse `knowledge._MIN_SIMILARITY_BY_TIER` back into one flat
+  `_MIN_SIMILARITY` value shared by every tier — see "Per-tier
+  similarity floor (2026-09-10)" under "AI Mode knowledge base". A real
+  production report showed exactly why a single floor isn't enough: tier
+  "device" is scoped by a real `Asset.asset_type` equality match (always
+  trustworthy), but tier "category"/"all" have no such guarantee — a
+  ticket with no linked asset skips tier "device" entirely and can land
+  totally unrelated equipment (a printer, a notebook) in the same
+  "hardware" category bucket, at a similarity score high enough to clear
+  a single lenient floor but not high enough to actually mean "the same
+  case." Keep the wider tiers' floors stricter than tier "device"'s.
 - Don't rank the whole `ticket_knowledge` corpus in one flat Python loop
   again — see the same section. `search_similar()`'s 3-tier SQL
   pre-filter (`asset_type` → `category` → whole corpus) exists precisely
@@ -9328,15 +9623,48 @@ installer, just repointed at `{app}\Dashboard\...`).
   "Staff accounts: signatures". There's no persistent volume for
   arbitrary uploads; anything written there is gone on the next
   `up -d --build app`. Keep them as `User.signature` bytes in Postgres.
-- Don't convert `Ticket.verified_by` into a staff-picker dropdown to make
-  signatures work — see "Staff accounts: signatures". It stays a free-typed
-  name; the signature shown next to it comes from the separate org-wide
-  `KEY_VERIFIER_SIGNATURE_USER_ID` default, not a per-ticket choice.
+- Don't convert `Ticket.verified_by` into a free-standing staff-picker
+  **dropdown** on the resolve form — see "'ผู้ตรวจสอบ' — org-wide default
+  + per-ticket override" under "Staff accounts: signatures". **Nuanced,
+  not a flat "never change it" rule**: as of 2026-09-10 a Manager CAN
+  change a specific ticket's verifier — but only via the dedicated
+  "ตั้งเป็นผู้ตรวจสอบ" button (always sets it to *themselves*, immediately,
+  logged as a `TicketEvent`), never via a `<select>` letting anyone pick
+  an arbitrary target user. Don't add a picker/dropdown for this field on
+  the resolve form itself.
+- Don't stamp `Ticket.verified_by_user_id`/`.verified_by` from
+  `request.session["user_id"]` inside `ticket_resolve()` again — this
+  was tried as this redesign's *first* attempt (same session) and
+  explicitly reversed: resolving a ticket must never touch the verifier
+  at all. Only `POST /tickets/{id}/verifier` (Manager-only) is allowed
+  to write these two fields.
 - Don't bring back the standalone "ลายเซ็นผู้ตรวจสอบสำหรับใบพิมพ์" dropdown
-  card on `/settings?tab=staff` — replaced by a per-user "ใช้ลายเซ็น" switch
-  (explicit user decision). Don't show it for Admin-role users either —
-  the feature stays restricted to Manager/supervisor-role targets, same as
-  the route's existing server-side guard.
+  card on `/settings?tab=staff` — the per-user "ใช้ลายเซ็น ผู้ตรวจสอบ"
+  switch (`KEY_VERIFIER_SIGNATURE_USER_ID`) is what replaced it, and it's
+  the **org-wide default for every ticket** (not a legacy fallback) —
+  see "'ผู้ตรวจสอบ' — org-wide default + per-ticket override". Don't show
+  it for Admin-role users — the feature stays restricted to Manager/
+  supervisor-role targets, same as the route's existing server-side guard.
+- Don't revert `ticket_resolve()`'s "บันทึก" action back to setting
+  `TicketStatus.STALLED` — see "'เปลี่ยนสถานะ' merged into the resolve
+  form (2026-09-10)". Recording progress on a ticket you're actively
+  handling is "in progress" (`WORKING`), not "back in the unclaimed
+  pool" — `STALLED` is reached automatically now (an unclaimed new
+  ticket), never as a manual resolve outcome. Don't reintroduce the
+  standalone "เปลี่ยนสถานะ" dropdown card either — only a single
+  "เปิดงานอีกครั้ง" (reopen) button, shown when the ticket is already
+  `DONE`, remains in `ticket_detail.html`.
+- Don't revert the staff-table column label "ใช้ลายเซ็น ผู้ตรวจสอบ" back to
+  the shorter "ใช้ลายเซ็น" — renamed 2026-09-10 for clarity (explicit user
+  request), see "'ผู้ตรวจสอบ' — org-wide default + per-ticket override".
+- Don't read `Ticket.verified_by` (the text column) as the source of
+  truth for a printed/exported "ผู้ตรวจสอบ" name anywhere — see the same
+  section. `ticket_print.html`, `print_templates.py`'s
+  `"result.verified_by"` resolver, `ticket_detail.html`'s "ผลการแก้ไข"
+  card, and the tickets xlsx export all read the *live-resolved* `User`
+  via `_resolve_ticket_verifier()` instead, specifically so the printed
+  name can never drift out of sync with the printed signature if the
+  org-wide toggle changes after a ticket's last write to that column.
 - Don't move "ใช้งานบัญชี"/"ใช้ลายเซ็น" back into the per-user edit modal's
   สถานะการใช้งาน list, and don't move them into the modal a second time
   thinking the table placement was a mistake — see "Staff table สถานะ

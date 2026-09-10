@@ -253,7 +253,8 @@ def _fmt_time(dt) -> str:
     return dt.strftime("%H:%M") if dt else ""
 
 
-def resolve_text_value(db: Session, field: PrintTemplateField, ticket: Ticket) -> str:
+def resolve_text_value(db: Session, field: PrintTemplateField, ticket: Ticket,
+                        verifier: "User | None" = None) -> str:
     """Resolves every non-image, non-mark field_key to its printable string.
     Image fields (signature.*, custom logo) and mark fields (*_mark) are
     handled separately by the caller -- this only covers plain text."""
@@ -315,7 +316,12 @@ def resolve_text_value(db: Session, field: PrintTemplateField, ticket: Ticket) -
         option = db.query(TicketResultOption).filter(TicketResultOption.value == ticket.result).first()
         return option.name if option else TicketResult.LEGACY_LABELS.get(ticket.result, ticket.result)
     if key == "result.verified_by":
-        return ticket.verified_by or ""
+        # Always the live-resolved verifier's name (same account the
+        # signature.verifier image field reads from) -- never the stale
+        # Ticket.verified_by text column, so the printed name and the
+        # printed signature can never disagree (see CLAUDE.md
+        # "'ผู้ตรวจสอบ' — org-wide default + per-ticket override").
+        return (verifier.full_name or verifier.username) if verifier else ""
     if key == "static.org_name":
         return runtime_config.app_name(db)
     if key == "static.print_date":
@@ -384,7 +390,7 @@ def resolve_fields(db: Session, fields: list[PrintTemplateField], ticket: Ticket
             "erase_background": f.erase_background,
         }
         if kind == "text":
-            item["text"] = resolve_text_value(db, f, ticket)
+            item["text"] = resolve_text_value(db, f, ticket, verifier)
         elif kind == "mark":
             item["checked"] = resolve_mark_checked(f, ticket)
         elif kind == "image":
@@ -409,7 +415,7 @@ def fill_excel_template(db: Session, source_bytes: bytes, fields: list[PrintTemp
             ws = wb[f.sheet_name] if f.sheet_name in wb.sheetnames else wb.active
             kind = field_kind(f.field_key)
             if kind == "text":
-                ws[f.cell_ref] = resolve_text_value(db, f, ticket)
+                ws[f.cell_ref] = resolve_text_value(db, f, ticket, verifier)
             elif kind == "mark":
                 ws[f.cell_ref] = "X" if resolve_mark_checked(f, ticket) else ""
             # Image fields inside an Excel cell (logo/signature) are

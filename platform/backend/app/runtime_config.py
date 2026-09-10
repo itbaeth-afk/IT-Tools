@@ -84,10 +84,11 @@ KEY_BRAND_FONT_VER = "brand_font_ver"
 DEFAULT_BRAND_FONT = "'Sarabun', sans-serif"
 BRAND_EFFECTS = ("none", "gradient", "glow", "shadow", "outline")
 
-# Which supervisor's uploaded signature prints as "ผู้ตรวจสอบ" on the F-IT-01
-# -- a single org-wide default rather than a per-ticket picker, since
-# `Ticket.verified_by` stays a free-typed name (unchanged) and this is only
-# about which image appears alongside it.
+# Which supervisor's name/signature prints as "ผู้ตรวจสอบ" on the F-IT-01 --
+# the org-wide default for every ticket, unless a Manager has explicitly
+# overridden it for one specific ticket (Ticket.verified_by_user_id, set
+# via the "ตั้งผู้ตรวจสอบเป็นตัวเอง" button on ticket_detail.html). See
+# web.py's `_resolve_ticket_verifier()`.
 KEY_VERIFIER_SIGNATURE_USER_ID = "verifier_signature_user_id"
 
 # AI Mode (similar-case search) — provider restricted to Gemini/OpenAI only,

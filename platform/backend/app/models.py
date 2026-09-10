@@ -203,6 +203,7 @@ class EventType:
     REASSIGNED = "reassigned"
     STATUS_CHANGED = "status_changed"
     COMMENT = "comment"
+    VERIFIER_CHANGED = "verifier_changed"
 
 
 # --- lookup tables ----------------------------------------------------------
@@ -463,7 +464,16 @@ class Ticket(Base):
     spare_parts = Column(String(500))                    # อะไหล่/วัสดุที่ใช้
     downtime_minutes = Column(Integer)                   # เวลาหยุดทำงาน (IATF 8.5.1.5)
     result = Column(String(20))                          # resolved / breakdown
-    verified_by = Column(String(200))                    # ผู้ตรวจสอบ
+    verified_by = Column(String(200))                    # ผู้ตรวจสอบ (display name snapshot)
+    # A per-ticket verifier OVERRIDE -- NULL means "use the org-wide
+    # KEY_VERIFIER_SIGNATURE_USER_ID default", set only via the manager-
+    # only "ตั้งผู้ตรวจสอบเป็นตัวเอง" button on ticket_detail.html (never by
+    # ticket_resolve() itself). See CLAUDE.md "'ผู้ตรวจสอบ' -- org-wide
+    # default + per-ticket override" -- both the printed name and the
+    # printed signature are always resolved from the SAME account
+    # (whichever `_resolve_ticket_verifier()` returns), so they can never
+    # disagree.
+    verified_by_user_id = Column(Integer, ForeignKey("users.id"), index=True)
 
     # created_at / resolved_at drive the dashboard trend chart; indexing
     # them keeps the per-day rollup queries fast even with 50k+ tickets.
@@ -474,7 +484,8 @@ class Ticket(Base):
     closed_at = Column(DateTime)
 
     asset = relationship("Asset", back_populates="tickets")
-    assignee = relationship("User", back_populates="tickets")
+    assignee = relationship("User", back_populates="tickets", foreign_keys=[assigned_user_id])
+    verified_by_user = relationship("User", foreign_keys=[verified_by_user_id])
     employee = relationship("Employee")
     topic = relationship("TicketTopic")
     events = relationship(
@@ -752,9 +763,9 @@ class TicketKnowledgeFeedback(Base):
 
     Purely for a supervisor to review later (e.g. "% marked helpful" by
     similarity-score band on Settings → AI Mode) and adjust
-    `knowledge._MIN_SIMILARITY` by hand if real usage shows it's off --
-    see CLAUDE.md's AI Mode feedback-loop plan. Deliberately NOT wired into
-    any automatic threshold tuning.
+    `knowledge._MIN_SIMILARITY_BY_TIER` by hand if real usage shows a
+    tier's floor is off -- see CLAUDE.md's AI Mode feedback-loop plan.
+    Deliberately NOT wired into any automatic threshold tuning.
 
     `similarity_score` is a snapshot of what was shown at the time (the
     same 0-100 percentage the panel displays, e.g. 62.3 -- not the raw
@@ -1038,7 +1049,8 @@ class User(Base):
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
-    tickets = relationship("Ticket", back_populates="assignee")
+    tickets = relationship("Ticket", back_populates="assignee",
+                            foreign_keys="Ticket.assigned_user_id")
 
 
 class AuthAttempt(Base):

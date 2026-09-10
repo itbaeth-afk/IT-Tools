@@ -242,6 +242,24 @@ def _can_view_timeline(me: User | None) -> bool:
     return bool(me) and (me.role == UserRole.SUPERVISOR or me.can_view_timeline)
 
 
+def _resolve_ticket_verifier(db: Session, ticket: Ticket) -> User | None:
+    """Which User's name/signature prints as "ผู้ตรวจสอบ" -- the org-wide
+    KEY_VERIFIER_SIGNATURE_USER_ID default (the "ใช้ลายเซ็น ผู้ตรวจสอบ"
+    toggle on /settings?tab=staff) UNLESS this specific ticket has an
+    explicit per-ticket override (Ticket.verified_by_user_id, set only by
+    a Manager clicking "ตั้งผู้ตรวจสอบเป็นตัวเอง" on ticket_detail.html --
+    ticket_resolve() itself never touches this). Both the printed name
+    and the printed signature are always resolved through this one
+    function, so they can never disagree -- see CLAUDE.md "'ผู้ตรวจสอบ' --
+    org-wide default + per-ticket override"."""
+    if ticket.verified_by_user_id:
+        user = db.get(User, ticket.verified_by_user_id)
+        if user:
+            return user
+    verifier_id = runtime_config.verifier_signature_user_id(db)
+    return db.get(User, verifier_id) if verifier_id else None
+
+
 def flash(url: str, msg: str, kind: str = "success", open_modal: str | None = None) -> RedirectResponse:
     """`open_modal` re-opens a specific modal on the page this redirects to
     (matched against that modal's `id` -- see `form_error()` below for the
@@ -1619,9 +1637,12 @@ def users_signature_image(user_id: int, db: Session = Depends(get_db)):
 @router.post("/settings/verifier-signature")
 def settings_verifier_signature(request: Request, db: Session = Depends(get_db),
                                 user_id: str = Form("")):
-    """Which supervisor's signature prints as 'ผู้ตรวจสอบ' on every F-IT-01
-    -- an org-wide default (see runtime_config.KEY_VERIFIER_SIGNATURE_USER_ID),
-    not a per-ticket picker, since Ticket.verified_by stays a free-typed name."""
+    """Fallback-only default for which supervisor's signature prints as
+    'ผู้ตรวจสอบ' (see runtime_config.KEY_VERIFIER_SIGNATURE_USER_ID) --
+    since 2026-09-10 most tickets are covered instead by
+    Ticket.verified_by_user_id (whoever actually resolved the ticket, see
+    _resolve_ticket_verifier()); this only matters for a ticket that
+    predates that column or whose resolving account was deleted."""
     require_supervisor(request, db)
     uid = user_id.strip()
     if uid:
@@ -2657,7 +2678,6 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
         .all()
     )
     me = db.get(User, request.session.get("user_id"))
-    current_user_name = (me.full_name or me.username) if me else ""
     # Root cause / preventive action / spare parts suggestions are now a
     # live search against the full history via /api/tickets/field-suggest
     # (see that route's docstring) -- no preload needed here anymore.
@@ -2677,13 +2697,19 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
     # reach /tickets/{id} at all), so this only re-checks the same
     # AI-configured gate ticket_new.html used to.
     ai_mode_available = runtime_config.ai_config(db)["enabled"]
+    # "ผู้ตรวจสอบ" -- org-wide default, or this ticket's own override if a
+    # Manager has set one (see CLAUDE.md "'ผู้ตรวจสอบ' -- org-wide default
+    # + per-ticket override"). Same resolver the print routes use, so the
+    # name shown here always matches what actually prints.
+    verifier = _resolve_ticket_verifier(db, ticket)
     return templates.TemplateResponse(
         "ticket_detail.html",
         ctx(request, db, ticket=ticket, staff=staff,
             ticket_result_options=ticket_result_options,
             TICKET_RESULT_LABELS=_ticket_result_labels(db),
-            TICKET_MANUAL_STATUSES=TicketStatus.OPEN_STATES,
-            current_user_name=current_user_name,
+            verifier_name=(verifier.full_name or verifier.username) if verifier else "",
+            verifier_id=verifier.id if verifier else None,
+            verifier_has_signature=bool(verifier and verifier.signature),
             supervisor_usernames=supervisor_usernames,
             can_transfer_tickets=_can_transfer_tickets(me),
             can_view_timeline=_can_view_timeline(me),
@@ -2707,8 +2733,7 @@ def ticket_print(ticket_id: int, request: Request, db: Session = Depends(get_db)
     active_tpl = db.query(PrintTemplate).filter(PrintTemplate.is_active == True).first()
     if active_tpl:
         return _render_print_template(request, db, active_tpl, ticket)
-    verifier_id = runtime_config.verifier_signature_user_id(db)
-    verifier = db.get(User, verifier_id) if verifier_id else None
+    verifier = _resolve_ticket_verifier(db, ticket)
     return templates.TemplateResponse(
         "ticket_print.html",
         ctx(request, db, ticket=ticket, form_effective_date="6 มกราคม 2564",
@@ -2767,9 +2792,14 @@ def ticket_status(
     never DONE. DONE is only ever reachable through ticket_resolve()'s
     "บันทึกและปิดงาน" action now, so every closed ticket always has a
     recorded result (and, if the option requires it, Root Cause/Preventive
-    Action) -- see CLAUDE.md's ticket-result redesign write-up. This also
-    doubles as the only way to reopen a DONE ticket (pick WORKING/STALLED
-    from here), since nothing else provides an "undo close" path."""
+    Action) -- see CLAUDE.md's ticket-result redesign write-up. Since the
+    2026-09-10 status-merge (see CLAUDE.md "'เปลี่ยนสถานะ' merged into the
+    resolve form"), the only UI that still posts here is the "เปิดงาน
+    อีกครั้ง" (reopen) button shown on ticket_detail.html when the ticket is
+    already DONE -- routed at `status=working`. The route itself still
+    accepts either OPEN_STATES value (kept broad on purpose in case a
+    future caller needs it), it's only the *template* that stopped
+    offering a manual STALLED/WORKING picker."""
     ticket = db.get(Ticket, ticket_id)
     if not ticket or status not in TicketStatus.OPEN_STATES:
         return flash(f"/tickets/{ticket_id}", "สถานะไม่ถูกต้อง", "danger")
@@ -2800,7 +2830,6 @@ def ticket_resolve(
     ticket_id: int, request: Request, db: Session = Depends(get_db),
     action: str = Form("save_and_close"),
     resolution: str = Form(""), result: str = Form(""),
-    verified_by: str = Form(""),
     root_cause: str = Form(""), preventive_action: str = Form(""),
     spare_parts: str = Form(""),
 ):
@@ -2811,6 +2840,12 @@ def ticket_resolve(
     Action regardless of the chosen option; `save_and_close` is the
     original resolve behavior, gated by the chosen TicketResultOption's
     own `requires_root_cause` flag instead of a hardcoded DUPLICATE check.
+
+    `verified_by`/`verified_by_user_id` are never touched here at all --
+    "ผู้ตรวจสอบ" is resolved separately (org-wide default, or a Manager's
+    explicit per-ticket override via `POST /tickets/{id}/verifier`), not
+    tied to whoever happens to submit this form. See CLAUDE.md
+    "'ผู้ตรวจสอบ' -- org-wide default + per-ticket override".
     """
     ticket = db.get(Ticket, ticket_id)
     if not ticket:
@@ -2818,6 +2853,7 @@ def ticket_resolve(
     if action not in ("save", "save_and_close"):
         return flash(f"/tickets/{ticket_id}", "คำสั่งไม่ถูกต้อง", "danger")
     is_closing = action == "save_and_close"
+    me = db.get(User, request.session.get("user_id"))
 
     option = db.query(TicketResultOption).filter(
         TicketResultOption.value == result, TicketResultOption.enabled.is_(True),
@@ -2842,7 +2878,6 @@ def ticket_resolve(
             return flash(f"/tickets/{ticket_id}?highlight=preventive_action", "กรุณาระบุการป้องกันไม่ให้เกิดซ้ำ", "danger")
 
     ticket.result = result
-    ticket.verified_by = verified_by.strip() or None
 
     if option.value == TicketResult.DUPLICATE:
         # งานซ้ำ: ไม่บันทึก IATF และไม่คำนวณเวลา -- unchanged special case,
@@ -2884,11 +2919,17 @@ def ticket_resolve(
     # as unclaimed in the Manual Queue pool, which is exactly what would
     # happen if a technician opened an unclaimed ticket straight from its
     # detail page and resolved it without ever pressing "รับงาน" first.
-    me = db.get(User, request.session.get("user_id"))
     if not ticket.assigned_user_id and me:
         assignment.claim_ticket(db, ticket, me)
 
-    new_status = TicketStatus.DONE if is_closing else TicketStatus.STALLED
+    # "บันทึก" (non-closing) now sets WORKING, not STALLED (reversed
+    # 2026-09-10 -- see CLAUDE.md "'เปลี่ยนสถานะ' merged into the resolve
+    # form"): recording progress on a ticket you're actively handling is
+    # "in progress", not "back in the unclaimed pool" -- the same
+    # In Progress/Open distinction common ITSM tools (ServiceNow, Jira
+    # Service Management, Zendesk) already draw. STALLED is now only ever
+    # reached automatically, for a brand-new ticket nobody has claimed yet.
+    new_status = TicketStatus.DONE if is_closing else TicketStatus.WORKING
     assignment.change_status(db, ticket, new_status,
                              by=request.session.get("user", "web"),
                              note=ticket.resolution)
@@ -2909,6 +2950,30 @@ def ticket_resolve(
         return flash("/tickets", "บันทึกผลการแก้ไขแล้ว")
 
     return flash(f"/tickets/{ticket_id}", "บันทึกข้อมูลแล้ว (ยังไม่ปิดงาน)")
+
+
+@router.post("/tickets/{ticket_id}/verifier")
+def ticket_set_verifier_self(ticket_id: int, request: Request, db: Session = Depends(get_db)):
+    """Manager-only per-ticket override: "ตั้งผู้ตรวจสอบเป็นตัวเอง" -- sets
+    THIS ticket's "ผู้ตรวจสอบ" to whichever Manager clicks the button,
+    immediately (independent of the resolve form), overriding the org-wide
+    KEY_VERIFIER_SIGNATURE_USER_ID default for this one ticket. Logged as
+    a TicketEvent so there's an audit trail of who changed it and when --
+    see CLAUDE.md "'ผู้ตรวจสอบ' -- org-wide default + per-ticket override"."""
+    me = db.get(User, request.session.get("user_id"))
+    if not me or me.role != UserRole.SUPERVISOR:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403, detail="หน้านี้สำหรับหัวหน้าเท่านั้น")
+    ticket = db.get(Ticket, ticket_id)
+    if not ticket:
+        return flash(f"/tickets/{ticket_id}", "ไม่พบใบงาน", "danger")
+    name = me.full_name or me.username
+    ticket.verified_by_user_id = me.id
+    ticket.verified_by = name
+    assignment.add_event(db, ticket, EventType.VERIFIER_CHANGED, actor=name,
+                         note=f"เปลี่ยนผู้ตรวจสอบเป็น {name}")
+    db.commit()
+    return flash(f"/tickets/{ticket_id}", "ตั้งผู้ตรวจสอบเรียบร้อยแล้ว")
 
 
 @router.post("/tickets/{ticket_id}/resolution-log/{log_id}/edit")
@@ -3261,6 +3326,14 @@ def report_tickets_export(
     for i, t in enumerate(qr["tickets"], start=1):
         asset_label = (t.asset.device_code or t.asset.pc_name or "") if t.asset else ""
         assignee_label = (t.assignee.full_name or t.assignee.username) if t.assignee else ""
+        # Live-resolved (org-wide default, or this ticket's own override)
+        # -- Ticket.verified_by itself is never auto-stamped anymore, only
+        # written when a Manager explicitly overrides, so reading it raw
+        # here would show blank for the common case. `db.get()` hits the
+        # session's identity map on repeat calls for the same default
+        # user id, so this doesn't add a real per-row query cost.
+        _verifier = _resolve_ticket_verifier(db, t)
+        verified_by_label = (_verifier.full_name or _verifier.username) if _verifier else ""
         ws.append([_xlsx_safe(v) for v in [
             i, t.code,
             t.created_at.strftime("%Y-%m-%d %H:%M") if t.created_at else "",
@@ -3276,7 +3349,7 @@ def report_tickets_export(
             result_labels.get(t.result, t.result or ""),
             t.root_cause or "", t.preventive_action or "", t.spare_parts or "",
             t.downtime_minutes if t.downtime_minutes is not None else "",
-            t.verified_by or "",
+            verified_by_label,
         ]])
     widths = [6, 16, 16, 16, 20, 14, 12, 16, 18, 10, 12, 40,
               14, 18, 16, 30, 30, 20, 14, 20]
@@ -3623,8 +3696,7 @@ def print_template_edit(template_id: int, request: Request, db: Session = Depend
         # colored box + field-name label.
         preview_ticket = _pt_pick_preview_ticket(db, None)
         if preview_ticket:
-            verifier_id = runtime_config.verifier_signature_user_id(db)
-            verifier = db.get(User, verifier_id) if verifier_id else None
+            verifier = _resolve_ticket_verifier(db, preview_ticket)
             resolved = print_templates.resolve_fields(db, tpl.fields, preview_ticket, verifier)
             resolved_by_id = {r["id"]: r for r in resolved}
     return templates.TemplateResponse(
@@ -3742,8 +3814,7 @@ def print_template_preview(template_id: int, request: Request, db: Session = Dep
 def _render_print_template(request: Request, db: Session, tpl: PrintTemplate, ticket: Ticket,
                             is_preview: bool = False):
     if tpl.source_type == PrintTemplateSourceType.EXCEL:
-        verifier_id = runtime_config.verifier_signature_user_id(db)
-        verifier = db.get(User, verifier_id) if verifier_id else None
+        verifier = _resolve_ticket_verifier(db, ticket)
         filled = print_templates.fill_excel_template(db, tpl.source_file, tpl.fields, ticket, verifier)
         fname = f"{ticket.code}.xlsx"
         return Response(
@@ -3751,8 +3822,7 @@ def _render_print_template(request: Request, db: Session, tpl: PrintTemplate, ti
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f'attachment; filename="{fname}"'},
         )
-    verifier_id = runtime_config.verifier_signature_user_id(db)
-    verifier = db.get(User, verifier_id) if verifier_id else None
+    verifier = _resolve_ticket_verifier(db, ticket)
     resolved = print_templates.resolve_fields(db, tpl.fields, ticket, verifier)
     pages = list(range(1, (tpl.page_count if tpl.source_type == PrintTemplateSourceType.PDF else 1) + 1))
     return templates.TemplateResponse(
@@ -3773,8 +3843,10 @@ _AI_FLASH = "/settings?tab=ai"
 # AI Mode -- deliberately the same bands named in CLAUDE.md's feedback-loop
 # plan (55-70 / 70-85 / 85+). `TicketKnowledgeFeedback.similarity_score` is
 # stored on the same 0-100 scale the panel actually displays ("ใกล้เคียง
-# 62.3%"), not the raw 0-1 cosine value -- so 55 here lines up with
-# `knowledge._MIN_SIMILARITY` (0.55) times 100, not the bare constant.
+# 62.3%"), not the raw 0-1 cosine value -- so 55 here lines up with the
+# most lenient of `knowledge._MIN_SIMILARITY_BY_TIER`'s floors (tier
+# "device", 0.55) times 100 -- the "category"/"all" tiers now demand a
+# stricter 0.70/0.75 (see that dict's own docstring for why).
 _AI_FEEDBACK_BANDS = (("55–70%", 55.0, 70.0), ("70–85%", 70.0, 85.0), ("85–100%", 85.0, 100.0001))
 
 

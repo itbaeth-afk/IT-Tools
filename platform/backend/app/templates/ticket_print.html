@@ -111,6 +111,23 @@
   }
   .sig .line { border-bottom: 1px dotted #555; min-height: 14mm; }
   .sig .role { margin-top: 4px; font-weight: 500; }
+  /* Fixed-size box both signature blocks (ผู้ซ่อม/ผู้ตรวจสอบ) share, so an
+     uploaded-image signature and a hand-drawn digital one render at the
+     exact same size/position regardless of source -- shifted toward the
+     bottom-right corner (align-items/justify-content: flex-end) so the
+     mark sits close to the dotted line + "……" placeholder in .role right
+     below it, instead of floating centered with a big gap above the line.
+     Doesn't compensate for an uploaded image's own internal whitespace
+     (a hand-drawn canvas signature is cropped tighter than most uploaded
+     photos of a signature on paper) -- see CLAUDE.md for that caveat. */
+  .sig-img-box {
+    height: 16mm;
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    padding: 0 4mm 1mm 0;
+  }
+  .sig-img-box img { max-height: 100%; max-width: 100%; }
 
   .small { font-size: 11px; color: #444; }
   .meta-strip {
@@ -254,10 +271,12 @@
 
     <div class="sigs" style="margin-top:14mm; grid-template-columns: 1fr 1fr">
       <div class="sig">
-        {% if ticket.assignee and ticket.assignee.signature %}
-          <img src="/users/{{ ticket.assignee.id }}/signature-image" alt="ลายเซ็นผู้ซ่อม"
-               style="max-height:16mm; max-width:100%; display:block; margin:0 auto;">
-        {% else %}
+        <div class="sig-img-box">
+          {% if ticket.assignee and ticket.assignee.signature %}
+            <img src="/users/{{ ticket.assignee.id }}/signature-image" alt="ลายเซ็นผู้ซ่อม">
+          {% endif %}
+        </div>
+        {% if not (ticket.assignee and ticket.assignee.signature) %}
           <div class="line"></div>
         {% endif %}
         <div class="role">ผู้ซ่อม ……………………………………</div>
@@ -267,15 +286,17 @@
         </div>
       </div>
       <div class="sig">
-        {% if verifier and verifier.signature %}
-          <img src="/users/{{ verifier.id }}/signature-image" alt="ลายเซ็นผู้ตรวจสอบ"
-               style="max-height:16mm; max-width:100%; display:block; margin:0 auto;">
-        {% else %}
+        <div class="sig-img-box">
+          {% if verifier and verifier.signature %}
+            <img src="/users/{{ verifier.id }}/signature-image" alt="ลายเซ็นผู้ตรวจสอบ">
+          {% endif %}
+        </div>
+        {% if not (verifier and verifier.signature) %}
           <div class="line"></div>
         {% endif %}
         <div class="role">ผู้ตรวจสอบ …………………………….</div>
         <div class="small">
-          ({{ ticket.verified_by or '' }})<br>
+          ({{ (verifier.full_name or verifier.username) if verifier else '' }})<br>
           ผู้จัดการฝ่าย IT
         </div>
       </div>

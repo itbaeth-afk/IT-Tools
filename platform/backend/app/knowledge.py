@@ -116,7 +116,29 @@ def _write_embedding(db: Session, knowledge_id: int, vector: list[float],
 # provider's embedding model runs well above this in practice; unrelated
 # pairs commonly land in the 0.3-0.6 band. A starting heuristic, not a
 # provider-calibrated constant -- revisit if real usage shows it's off.
+#
+# Per-tier, not one global floor (real production report, 2026-09-10): a
+# ticket with no linked Asset (its `asset_type` is unknown -- common for a
+# bot-created ticket whose device is only a free-typed string in the
+# description, never parsed into a structured field, see TicketKnowledge
+# .asset_type's own docstring) skips tier "device" entirely and lands
+# straight in tier "category" -- and "category" is coarse enough (only
+# hardware/software/network/other) that a notebook-won't-power-on ticket
+# and a printer-low-ink ticket both count as "hardware" and get ranked
+# against each other by raw text similarity alone, with nothing else
+# distinguishing "different equipment entirely" from "the same case". A
+# real instance scored 64% -- comfortably above the flat 0.55 floor below
+# -- despite the two tickets having nothing to do with each other. Tier
+# "device" is a genuinely trustworthy scope (an equality match on a real
+# `Asset.asset_type` never lies), so it keeps the original, more lenient
+# floor; the wider, structurally-unscoped tiers demand a noticeably
+# closer semantic match before a result is allowed through at all.
 _MIN_SIMILARITY = 0.55
+_MIN_SIMILARITY_BY_TIER = {
+    "device": _MIN_SIMILARITY,
+    "category": 0.70,
+    "all": 0.75,
+}
 # If the tightest tier (same asset_type) doesn't turn up at least this many
 # candidate rows, widen to the next tier -- see the 3-tier design note on
 # search_similar() below.
@@ -163,9 +185,9 @@ def search_similar(db: Session, query_text: str, limit: int = 30,
                     asset_type: str | None = None, category: str | None = None,
                     exclude_ticket_id: int | None = None) -> dict:
     """Returns `{"results": [], "tier": None}` (never raises) whenever AI
-    Mode isn't usable or nothing clears `_MIN_SIMILARITY` -- the caller
-    should treat an empty `results` list as "nothing to show", not an
-    error state.
+    Mode isn't usable or nothing clears that tier's floor in
+    `_MIN_SIMILARITY_BY_TIER` -- the caller should treat an empty `results`
+    list as "nothing to show", not an error state.
 
     Ranks by cosine similarity to the query vector via pgvector's `<=>`
     operator, computed in SQL (not Python) -- but only across a
@@ -176,14 +198,25 @@ def search_similar(db: Session, query_text: str, limit: int = 30,
       1. same `asset_type` (e.g. "Printer") -- the tightest, most
          relevant tier, since two tickets about different equipment are
          essentially never "the same case" no matter how similar their
-         wording reads.
-      2. same `category` (e.g. "hardware") -- falls back here only if
-         tier 1 didn't reach `_MIN_TIER_CANDIDATES` rows.
-      3. the whole corpus (for this embedding provider) -- last resort.
-    This both fixes relevance (never compares a printer ticket against a
-    notebook ticket when enough printer cases exist) and keeps this fast
-    at real scale (the DB only ever ranks+returns one tier's top rows via
-    `ORDER BY ... LIMIT`, not every row ever indexed).
+         wording reads. Only reachable when the caller actually has an
+         `asset_type` to scope by -- a ticket with no linked `Asset` (a
+         bot-created ticket whose device is only free-typed text) has
+         none, and skips straight to tier 2.
+      2. same `category` (e.g. "hardware") -- falls back here whenever
+         tier 1 didn't reach `_MIN_TIER_CANDIDATES` rows, *or* wasn't
+         attempted at all (no `asset_type` given). Coarse: "hardware"
+         covers every kind of equipment, so this tier alone cannot tell a
+         notebook ticket apart from a printer ticket -- only the stricter
+         floor in `_MIN_SIMILARITY_BY_TIER` keeps an unrelated case out.
+      3. the whole corpus (for this embedding provider) -- last resort,
+         no scoping signal at all, strictest floor of the three.
+    This keeps the DB fast at real scale (only ever ranks+returns one
+    tier's top rows via `ORDER BY ... LIMIT`, not every row ever indexed)
+    and, via the per-tier floor, keeps a tier's inherent looseness from
+    turning into a shown-as-if-relevant false positive (real production
+    report, 2026-09-10: a printer "หมึกใกล้จะหมด" case scored 64% against
+    a notebook "เปิดไม่ติด" ticket that had no linked asset -- both landed
+    in tier "category" together with nothing else to tell them apart).
 
     `exclude_ticket_id`, when given, drops that ticket's own indexed
     knowledge row from every tier -- without this, a technician viewing
@@ -233,10 +266,17 @@ def search_similar(db: Session, query_text: str, limit: int = 30,
         rows = _fetch_candidates(db, provider, qvec_literal, fetch_n, "", {}, exclude_ticket_id)
         tier = "all"
 
+    # The floor depends on which tier actually supplied these rows -- a
+    # "device" match is already scoped by a real Asset.asset_type equality
+    # check, so it keeps the original, more lenient floor; "category"/"all"
+    # have no such structural guarantee (unrelated equipment can share a
+    # category, or share nothing at all), so they demand a closer match
+    # before a result is shown at all. See _MIN_SIMILARITY_BY_TIER above.
+    min_similarity = _MIN_SIMILARITY_BY_TIER.get(tier, _MIN_SIMILARITY_BY_TIER["all"])
     out = []
     for r in rows:
         similarity = float(r["similarity"])
-        if similarity < _MIN_SIMILARITY:
+        if similarity < min_similarity:
             break  # rows are already ordered by distance ascending (= similarity descending)
         if len(out) >= limit:
             break

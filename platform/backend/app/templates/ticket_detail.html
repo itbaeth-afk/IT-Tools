@@ -89,7 +89,7 @@
         <p class="mb-1"><strong>ผลล่าสุด:</strong>
           {{ TICKET_RESULT_LABELS.get(ticket.result, ticket.result) }}
         </p>
-        {% if ticket.verified_by %}<p class="mb-1"><strong>ผู้ตรวจสอบ:</strong> {{ ticket.verified_by }}</p>{% endif %}
+        {% if verifier_name %}<p class="mb-1"><strong>ผู้ตรวจสอบ:</strong> {{ verifier_name }}</p>{% endif %}
         {% if ticket.root_cause %}<p class="mb-1"><strong>สาเหตุที่แท้จริง:</strong> {{ ticket.root_cause }}</p>{% endif %}
         {% if ticket.preventive_action %}<p class="mb-1"><strong>การป้องกัน:</strong> {{ ticket.preventive_action }}</p>{% endif %}
         {% if ticket.spare_parts %}<p class="mb-1"><strong>อะไหล่ที่ใช้:</strong> {{ ticket.spare_parts }}</p>{% endif %}
@@ -256,26 +256,27 @@
       </div>
     </div>
 
+    {% if ticket.status == 'done' %}
+    {# สถานะตอนนี้อิงจากปุ่ม "บันทึก"/"บันทึกและปิดงาน" ในการ์ด "ปิดงาน /
+       บันทึกผลการแก้ไข" ด้านล่างโดยตรง (บันทึก = กำลังดำเนินการ,
+       บันทึกและปิดงาน = ปิดงาน) — ไม่มีการ์ด "เปลี่ยนสถานะ" แยกต่างหากอีกต่อไป,
+       เหลือเพียงทางเดียวที่จะย้อนกลับใบงานที่ปิดแล้ว คือปุ่มนี้ #}
     <div class="card mb-3">
       <div class="card-body">
-        <h3 class="card-title">เปลี่ยนสถานะ</h3>
+        <h3 class="card-title">เปิดงานอีกครั้ง</h3>
         <p class="small text-muted mb-2">
-          ใช้สำหรับพัก/กลับมาทำงานต่อ หรือเปิดใบงานที่ปิดไปแล้วขึ้นมาใหม่ —
-          การปิดงานจริง (เสร็จแล้ว) ทำผ่านการ์ด "ปิดงาน / บันทึกผลการแก้ไข" ด้านล่างเท่านั้น
+          ใบงานนี้ปิดแล้ว หากต้องการดำเนินการต่อหรือแก้ไขข้อมูลเพิ่มเติม
+          ให้เปิดงานกลับมาเป็น "กำลังดำเนินการ" ก่อน แล้วบันทึกผลใหม่จากการ์ด
+          "ปิดงาน / บันทึกผลการแก้ไข" ด้านล่างอีกครั้ง
         </p>
         <form method="post" action="/tickets/{{ ticket.id }}/status" class="row g-2">
-          <div class="col-sm-5">
-            <select class="form-select" name="status" required>
-              {% for s in TICKET_MANUAL_STATUSES %}
-              <option value="{{ s }}" {% if ticket.status==s %}selected{% endif %}>{{ STATUS_LABELS.get(s, s) }}</option>
-              {% endfor %}
-            </select>
-          </div>
-          <div class="col-sm-7"><input class="form-control" name="note" placeholder="หมายเหตุ (ไม่บังคับ)"></div>
-          <div class="col-12 d-grid"><button class="btn btn-outline-primary">อัปเดตสถานะ</button></div>
+          <input type="hidden" name="status" value="working">
+          <div class="col-12"><input class="form-control" name="note" placeholder="เหตุผลที่เปิดงานอีกครั้ง (ไม่บังคับ)"></div>
+          <div class="col-12 d-grid"><button class="btn btn-outline-primary">เปิดงานอีกครั้ง</button></div>
         </form>
       </div>
     </div>
+    {% endif %}
 
     <div class="card mb-3 border-success">
       <div class="card-body">
@@ -298,10 +299,22 @@
             </div>
             <div class="col-sm-6">
               <label class="form-label fw-semibold">ผู้ตรวจสอบ</label>
-              <input class="form-control" name="verified_by" id="verifiedByInput"
-                     list="verifiedByList" autocomplete="off"
-                     value="{{ ticket.verified_by or current_user_name }}">
-              <datalist id="verifiedByList"></datalist>
+              <div class="d-flex gap-1">
+                <input class="form-control" value="{{ verifier_name or 'ยังไม่ได้ตั้งค่า' }}" disabled readonly>
+                {% if is_supervisor %}
+                <form method="post" action="/tickets/{{ ticket.id }}/verifier">
+                  <button type="submit" class="btn btn-outline-secondary text-nowrap"
+                          title="ตั้งผู้ตรวจสอบของใบงานนี้เป็นตัวเอง">
+                    ตั้งเป็นผู้ตรวจสอบ
+                  </button>
+                </form>
+                {% endif %}
+              </div>
+              {% if verifier_id and not verifier_has_signature %}
+              <a href="/settings?tab=staff&open_modal=editModal-{{ verifier_id }}" class="small">
+                ผู้ตรวจสอบยังไม่มีลายเซ็นต์ — อัปโหลดหรือวาดลายเซ็นต์ที่หน้าตั้งค่า
+              </a>
+              {% endif %}
             </div>
           </div>
           <div class="mb-2">
@@ -393,33 +406,14 @@
           updateRequired();
         })();
         (function(){
-          var KEY = 'verified_by_history';
-          var inp = document.getElementById('verifiedByInput');
-          var dl = document.getElementById('verifiedByList');
-          function load() { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch(e) { return []; } }
-          function render() {
-            var h = load();
-            dl.innerHTML = h.map(function(v) {
-              return '<option value="' + v.replace(/&/g,'&amp;').replace(/"/g,'&quot;') + '">';
-            }).join('');
-          }
-          render();
-          document.getElementById('resolveForm').addEventListener('submit', function() {
-            var val = inp.value.trim();
-            if (!val) return;
-            var h = load().filter(function(v) { return v !== val; });
-            h.unshift(val);
-            if (h.length > 20) h.length = 20;
-            localStorage.setItem(KEY, JSON.stringify(h));
-          });
-        })();
-        (function(){
           // Root cause / preventive action / spare parts are shared team
           // suggestions (previously-used values, ranked by how often they
-          // recur across *any* technician's tickets) -- not a per-browser
-          // localStorage history like ผู้ตรวจสอบ above. Native <datalist>
-          // doesn't work on a <textarea>, so this is a small custom
-          // filtered dropdown instead.
+          // recur across *any* technician's tickets) -- shared team-wide,
+          // not a per-browser localStorage history (ผู้ตรวจสอบ used to work
+          // that way; it's a locked, non-editable field now -- see
+          // CLAUDE.md "'ผู้ตรวจสอบ' locked to the resolving admin"). Native
+          // <datalist> doesn't work on a <textarea>, so this is a small
+          // custom filtered dropdown instead.
           //
           // Live search against /api/tickets/field-suggest (debounced),
           // not a client-side filter over a preloaded list -- searching
