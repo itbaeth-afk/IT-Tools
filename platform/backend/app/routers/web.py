@@ -5372,10 +5372,12 @@ def _employees_page_ctx(db: Session, q: str | None = None,
 @router.get("/employees", response_class=HTMLResponse)
 def employees_page(request: Request, db: Session = Depends(get_db),
                    q: str | None = None, department: str | None = None,
-                   branch: str | None = None):
+                   branch: str | None = None, open_modal: str = ""):
+    page_ctx = _employees_page_ctx(db, q=q, department=department, branch=branch)
+    if open_modal:
+        page_ctx["open_modal"] = open_modal
     return templates.TemplateResponse(
-        "employees.html",
-        ctx(request, db, **_employees_page_ctx(db, q=q, department=department, branch=branch)),
+        "employees.html", ctx(request, db, **page_ctx),
     )
 
 
@@ -5846,9 +5848,18 @@ def employees_new(
         errors["branch"] = "ต้องเลือกสาขา"
     # Telegram ID stays a hard block (no confirm-anyway) -- it's the
     # identity key the bot/collector match employees by, so a duplicate
-    # would make ticket routing ambiguous, unlike name/email.
-    if tg and db.query(Employee).filter(Employee.telegram_chat_id == tg).first():
-        errors["telegram_chat_id"] = "Telegram ID นี้มีผู้ใช้งานแล้ว"
+    # would make ticket routing ambiguous, unlike name/email. Surface
+    # *which* employee already holds it (name + a link to their own edit
+    # modal) -- a bare "already in use" with no way to find who is holding
+    # it is a dead end for an admin who's sure no one else should have it
+    # (often a stale/soft-closed row left over from an old machine).
+    if tg:
+        tg_clash = db.query(Employee).filter(Employee.telegram_chat_id == tg).first()
+        if tg_clash:
+            errors["telegram_chat_id"] = "Telegram ID นี้มีผู้ใช้งานแล้ว"
+            values["tg_clash_id"] = tg_clash.id
+            values["tg_clash_name"] = tg_clash.name
+            values["tg_clash_active"] = tg_clash.is_active
     # Full name (first + last together) is a hard block, no confirm-anyway --
     # first name alone or last name alone can legitimately repeat (siblings/
     # relatives sharing a surname, unrelated people sharing a given name),
@@ -5958,13 +5969,17 @@ def employees_edit(
         errors["last_name"] = "ต้องใส่นามสกุล"
     if not branch.strip():
         errors["branch"] = "ต้องเลือกสาขา"
-    # Telegram ID stays a hard block (no confirm-anyway) -- see employees_new.
+    # Telegram ID stays a hard block (no confirm-anyway) -- see employees_new,
+    # including the same "who's holding it, with a link" surfacing.
     if new_tg:
         tg_clash = (db.query(Employee)
                     .filter(Employee.telegram_chat_id == new_tg, Employee.id != emp.id)
                     .first())
         if tg_clash:
             errors["telegram_chat_id"] = "Telegram ID นี้มีผู้ใช้งานแล้ว"
+            values["tg_clash_id"] = tg_clash.id
+            values["tg_clash_name"] = tg_clash.name
+            values["tg_clash_active"] = tg_clash.is_active
     # Full name is a hard block, no confirm-anyway -- see employees_new()
     # for why (first/last name alone can repeat, e.g. relatives sharing a
     # surname, but the exact full name is treated as the same person).

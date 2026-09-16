@@ -509,7 +509,14 @@
                    name="telegram_chat_id" id="edit-emp-tg"
                    placeholder="ตัวเลข Telegram ID"
                    value="{{ form_values.telegram_chat_id if (edit_open and form_values) else (asset.employee.telegram_chat_id or '') }}">
-            {% if edit_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback">{{ form_errors.telegram_chat_id }}</div>{% endif %}
+            {% if edit_open and 'telegram_chat_id' in form_errors %}
+            <div class="invalid-feedback">
+              {{ form_errors.telegram_chat_id }}
+              {% if form_values.tg_clash_id %}
+              — <a href="/employees?open_modal=editEmp-{{ form_values.tg_clash_id }}" target="_blank">{{ form_values.tg_clash_name }}</a>{% if not form_values.tg_clash_active %} (ปิดใช้งาน){% endif %}
+              {% endif %}
+            </div>
+            {% endif %}
           </div>
         </div>
       </div>

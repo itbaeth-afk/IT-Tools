@@ -225,7 +225,14 @@
                            name="telegram_chat_id"
                            value="{{ form_values.telegram_chat_id if (this_open and form_values) else (emp.telegram_chat_id or '') }}"
                            placeholder="(ไม่บังคับ)">
-                    {% if this_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback">{{ form_errors.telegram_chat_id }}</div>{% endif %}
+                    {% if this_open and 'telegram_chat_id' in form_errors %}
+                    <div class="invalid-feedback">
+                      {{ form_errors.telegram_chat_id }}
+                      {% if form_values.tg_clash_id %}
+                      — <a href="/employees?open_modal=editEmp-{{ form_values.tg_clash_id }}" target="_blank">{{ form_values.tg_clash_name }}</a>{% if not form_values.tg_clash_active %} (ปิดใช้งาน){% endif %}
+                      {% endif %}
+                    </div>
+                    {% endif %}
                   </div>
                   <div class="col-md-6"><label class="form-label">แผนก</label>
                     <select class="form-select" name="department">
@@ -326,7 +333,14 @@
             <input class="form-control {% if new_open and 'telegram_chat_id' in form_errors %}is-invalid{% endif %}"
                    name="telegram_chat_id" placeholder="(ไม่บังคับ)"
                    value="{{ form_values.telegram_chat_id if (new_open and form_values) else '' }}">
-            {% if new_open and 'telegram_chat_id' in form_errors %}<div class="invalid-feedback">{{ form_errors.telegram_chat_id }}</div>{% endif %}
+            {% if new_open and 'telegram_chat_id' in form_errors %}
+            <div class="invalid-feedback">
+              {{ form_errors.telegram_chat_id }}
+              {% if form_values.tg_clash_id %}
+              — <a href="/employees?open_modal=editEmp-{{ form_values.tg_clash_id }}" target="_blank">{{ form_values.tg_clash_name }}</a>{% if not form_values.tg_clash_active %} (ปิดใช้งาน){% endif %}
+              {% endif %}
+            </div>
+            {% endif %}
           </div>
           <div class="col-md-6"><label class="form-label">แผนก</label>
             <select class="form-select" name="department">

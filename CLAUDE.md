@@ -602,6 +602,57 @@ CREATE INDEX IF NOT EXISTS ix_employees_email ON employees (email);
 "
 ```
 
+### Telegram ID clash — show who's holding it, with a link (2026-09-16)
+
+**Real user report**: adding/editing an employee with a Telegram ID
+rejected with "Telegram ID นี้มีผู้ใช้งานแล้ว" even though the admin was
+confident no one else was using that ID — a dead-end error with no way
+to find out who was actually holding it. **Not a bug** — `Employee
+.telegram_chat_id` really is DB-unique and the hard-block check really
+did find a row — but the message gave no way to identify or fix the
+clash, which is exactly the kind of stale/soft-closed row this file's
+own "Employee linkage" incident write-up above already describes (e.g.
+a departed employee who still holds an asset, soft-closed via
+`is_active = False` — see "Employee deletion (PDPA erasure vs.
+soft-close)" — keeps their `telegram_chat_id` indefinitely and silently
+blocks reuse).
+
+**Fixed**: `employees_new()` and `employees_edit()` (`web.py`) both now
+put the clashing `Employee`'s `id`/`name`/`is_active` into `values`
+alongside the existing `errors["telegram_chat_id"]` message —
+`employees.html` (both the add-new modal and each row's edit modal),
+`assets_inbox.html`'s row-edit modal, and `asset_detail.html`'s owner
+edit modal (all three post through `employees_new()`/`employees_edit()`)
+render this as "— \<name\>" linking to
+`/employees?open_modal=editEmp-<id>` (`target="_blank"`, so the admin
+doesn't lose whatever they were mid-typing in the form they're currently
+in), plus "(ปิดใช้งาน)" when the holder is a soft-closed row. `GET
+/employees` gained an `open_modal` query param (same pattern as
+`settings_page`'s existing `open_modal` passthrough) so that link
+actually reopens the clashing row's own edit modal directly, instead of
+just landing on the unfiltered list. This is diagnosis, not a new rule —
+the DB-unique/hard-block behavior itself is unchanged; an admin who
+confirms the row is genuinely stale can now find and fix it (clear the
+old ID, or delete the employee once they hold no assets — see PDPA
+erasure below) in one click instead of hunting the whole list by eye.
+
+**Tested**: `TestClient` against a temp SQLite DB — a soft-closed
+(`is_active=False`) employee holding a Telegram ID blocks both a new
+employee and an edit from reusing it, both responses include the
+holder's name, the `/employees?open_modal=editEmp-<id>` link, and the
+"(ปิดใช้งาน)" flag; following that link renders the employee list with
+that exact row's modal `data-reopen="true"`.
+
+**Resolving a real clash, once identified via the link**: there is no
+dedicated "release this ID" action — an admin just does one of the two
+things `employees_edit()`/`employees_delete()` already support: (1) open
+the holding row's edit modal and blank the Telegram ID field, save (the
+column is nullable, so this alone frees the ID for reuse immediately),
+or (2) if that row holds no assets and is genuinely stale, delete it
+outright (hard-deletes per PDPA erasure, freeing the ID as a side
+effect). Only after one of these does the new/edited employee's save
+with that same ID succeed.
+
 ### Employee deletion (PDPA erasure vs. soft-close)
 
 `employees_delete()` in `web.py` branches on `emp.assets`, not on ticket
