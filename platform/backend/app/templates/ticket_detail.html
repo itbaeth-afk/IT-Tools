@@ -118,7 +118,7 @@
                   {{ log.actor or 'system' }} · {{ log.created_at.strftime('%Y-%m-%d %H:%M') if log.created_at else '' }}
                 </small>
               </div>
-              {% if is_supervisor %}
+              {% if is_supervisor and not view_only %}
               <button type="button" class="btn btn-sm btn-outline-secondary resolution-log-edit-btn" data-log-id="{{ log.id }}">
                 <i class="bi bi-pencil"></i> แก้ไข
               </button>
@@ -126,7 +126,7 @@
             </div>
             <p class="mb-1 mt-2 resolution-log-text" id="resolutionLogText-{{ log.id }}" style="white-space:pre-wrap">{{ log.resolution or '-' }}</p>
 
-            {% if is_supervisor %}
+            {% if is_supervisor and not view_only %}
             <form method="post" action="/tickets/{{ ticket.id }}/resolution-log/{{ log.id }}/edit"
                   class="resolution-log-edit-form d-none mt-2" id="resolutionLogForm-{{ log.id }}">
               <textarea class="form-control form-control-sm mb-1" name="resolution" rows="2">{{ log.resolution or '' }}</textarea>
@@ -235,20 +235,39 @@
     <div class="card mb-3">
       <div class="card-body">
         <h3 class="card-title">มอบหมาย / เปลี่ยนผู้รับผิดชอบ</h3>
-        <p class="mb-2">
-          ปัจจุบัน: <strong>{{ (ticket.assignee.full_name or ticket.assignee.username) if ticket.assignee else 'ยังไม่มอบหมาย' }}</strong>
+        <p class="mb-2 d-flex align-items-center gap-2 flex-wrap">
+          <span>ปัจจุบัน: <strong>{{ (ticket.assignee.full_name or ticket.assignee.username) if ticket.assignee else 'ยังไม่มอบหมาย' }}</strong></span>
+          {% if not ticket.assigned_user_id %}
+          {# Self-pull "รับงาน" -- any logged-in admin claims this still-
+             unassigned ticket for themselves immediately (Manual Queue /
+             self-pull), same assignment.claim_ticket() the bell's own
+             quick-claim button already uses -- see CLAUDE.md "Notification
+             model" -> "Quick-claim (รับงาน) button on a bell row". This is
+             the same action, just also reachable from the ticket's own
+             page, not only from a notification. #}
+          <form method="post" action="/tickets/{{ ticket.id }}/claim" class="d-inline-block">
+            <fieldset {% if view_only %}disabled{% endif %} class="d-inline-block">
+              <button type="submit" class="btn btn-sm btn-outline-success" title="รับงาน">
+                <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+                <span class="visually-hidden">รับงาน</span>
+              </button>
+            </fieldset>
+          </form>
+          {% endif %}
         </p>
         {% if can_transfer_tickets %}
         <form method="post" action="/tickets/{{ ticket.id }}/assign" class="d-flex gap-2">
-          <select class="form-select" name="staff_id" required>
-            <option value="">-- เลือกแอดมิน --</option>
-            {% for s in staff %}
-            <option value="{{ s.id }}" {% if ticket.assigned_user_id == s.id %}selected{% endif %}>
-              {{ s.full_name or s.username }} ({{ ROLE_LABELS.get(s.role, s.role) }}){% if not s.is_available %} · ไม่ว่าง{% endif %}
-            </option>
-            {% endfor %}
-          </select>
-          <button class="btn btn-primary text-nowrap" type="submit">ยืนยัน</button>
+          <fieldset {% if view_only %}disabled{% endif %} class="d-flex gap-2 w-100">
+            <select class="form-select" name="staff_id" required>
+              <option value="">-- เลือกแอดมิน --</option>
+              {% for s in staff %}
+              <option value="{{ s.id }}" {% if ticket.assigned_user_id == s.id %}selected{% endif %}>
+                {{ s.full_name or s.username }} ({{ ROLE_LABELS.get(s.role, s.role) }}){% if not s.is_available %} · ไม่ว่าง{% endif %}
+              </option>
+              {% endfor %}
+            </select>
+            <button class="btn btn-primary text-nowrap" type="submit">ยืนยัน</button>
+          </fieldset>
         </form>
         {% else %}
         <small class="text-muted">การมอบหมายงานทำได้เฉพาะหัวหน้าหรือผู้ที่ได้รับสิทธิ์เท่านั้น</small>
@@ -270,9 +289,11 @@
           "ปิดงาน / บันทึกผลการแก้ไข" ด้านล่างอีกครั้ง
         </p>
         <form method="post" action="/tickets/{{ ticket.id }}/status" class="row g-2">
-          <input type="hidden" name="status" value="working">
-          <div class="col-12"><input class="form-control" name="note" placeholder="เหตุผลที่เปิดงานอีกครั้ง (ไม่บังคับ)"></div>
-          <div class="col-12 d-grid"><button class="btn btn-outline-primary">เปิดงานอีกครั้ง</button></div>
+          <fieldset {% if view_only %}disabled{% endif %} class="row g-2">
+            <input type="hidden" name="status" value="working">
+            <div class="col-12"><input class="form-control" name="note" placeholder="เหตุผลที่เปิดงานอีกครั้ง (ไม่บังคับ)"></div>
+            <div class="col-12 d-grid"><button class="btn btn-outline-primary">เปิดงานอีกครั้ง</button></div>
+          </fieldset>
         </form>
       </div>
     </div>
@@ -282,6 +303,7 @@
       <div class="card-body">
         <h3 class="card-title text-success">ปิดงาน / บันทึกผลการแก้ไข</h3>
         <form method="post" action="/tickets/{{ ticket.id }}/resolve" id="resolveForm" novalidate>
+          <fieldset {% if view_only %}disabled{% endif %}>
           <input type="hidden" name="action" id="resolveActionInput" value="save_and_close">
           <div class="row g-2 mb-3">
             <div class="col-sm-6">
@@ -300,14 +322,30 @@
             <div class="col-sm-6">
               <label class="form-label fw-semibold">ผู้ตรวจสอบ</label>
               <div class="d-flex gap-1">
-                <input class="form-control" value="{{ verifier_name or 'ยังไม่ได้ตั้งค่า' }}" disabled readonly>
+                {# text-truncate + a title attribute so a long name shows an
+                   ellipsis instead of silently clipping to its first word
+                   (e.g. "คุณ..." with no way to see the rest) -- hovering
+                   reveals the full name via the native tooltip. #}
+                <input class="form-control text-truncate flex-grow-1" style="min-width:0"
+                       value="{{ verifier_name or 'ยังไม่ได้ตั้งค่า' }}"
+                       title="{{ verifier_name or 'ยังไม่ได้ตั้งค่า' }}"
+                       disabled readonly>
                 {% if is_supervisor %}
-                <form method="post" action="/tickets/{{ ticket.id }}/verifier">
-                  <button type="submit" class="btn btn-outline-secondary text-nowrap"
-                          title="ตั้งผู้ตรวจสอบของใบงานนี้เป็นตัวเอง">
-                    ตั้งเป็นผู้ตรวจสอบ
-                  </button>
-                </form>
+                {# A nested <form> here is invalid HTML5 -- the browser silently
+                   drops this inner open tag and closes the OUTER #resolveForm at
+                   this </form>'s position instead, orphaning every field/button
+                   after it from the real form (see CLAUDE.md's nested-form
+                   write-up for the "บันทึกและปิดงาน" silent-no-op bug this
+                   caused). formaction/formmethod let this one button post
+                   elsewhere without a second <form>; data-skip-validation lets
+                   the submit listener below skip the required-field check for
+                   this specific submitter. #}
+                <button type="submit" class="btn btn-outline-secondary text-nowrap"
+                        formaction="/tickets/{{ ticket.id }}/verifier" formmethod="post"
+                        data-skip-validation
+                        title="เปลี่ยนผู้ตรวจสอบของใบงานนี้เป็นตัวคุณเอง">
+                  เปลี่ยน
+                </button>
                 {% endif %}
               </div>
               {% if verifier_id and not verifier_has_signature %}
@@ -357,6 +395,7 @@
               <i class="bi bi-check2-circle"></i> บันทึกและปิดงาน
             </button>
           </div>
+          </fieldset>
         </form>
         <script>
         (function(){
@@ -482,6 +521,11 @@
 
           // Client-side: mark empty required visible fields red on submit
           form.addEventListener('submit', function(e) {
+            // The "เปลี่ยน" (change verifier) button is a real submitter of
+            // this same form (via formaction, see the nested-form writeup
+            // above) but it posts to a completely different route -- the
+            // resolve form's own required-field check must not block it.
+            if (e.submitter && e.submitter.hasAttribute('data-skip-validation')) return;
             var invalid = Array.from(form.querySelectorAll('[required]')).filter(function(el) {
               return el.offsetParent !== null && !el.value.trim();
             });
@@ -521,9 +565,11 @@
       <div class="card-body">
         <h3 class="card-title">เพิ่มบันทึกของเจ้าหน้าที่</h3>
         <form method="post" action="/tickets/{{ ticket.id }}/note">
+          <fieldset {% if view_only %}disabled{% endif %}>
           <textarea class="form-control mb-2" name="note" rows="3" required
                     placeholder="บันทึกสถานะงานหรือรายละเอียดที่ต้องการส่งต่อให้เจ้าหน้าที่คนถัดไป"></textarea>
           <button class="btn btn-outline-primary w-100"><i class="bi bi-chat-left-text"></i> บันทึก</button>
+          </fieldset>
         </form>
       </div>
     </div>

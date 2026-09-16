@@ -2663,7 +2663,15 @@ def api_ticket_field_suggest(field: str = "", q: str = "", db: Session = Depends
 
 
 @router.get("/tickets/{ticket_id}", response_class=HTMLResponse)
-def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db)):
+def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db),
+                  view: str = ""):
+    """`?view=1` (the "ดู" eye-icon link on /tickets and the recent-tickets
+    widget) renders this same page in a read-only mode -- every form on it
+    is wrapped in a `<fieldset disabled>` in the template, so a quick
+    "peek" at a ticket can never accidentally mutate it. The "รหัส" code
+    link and every other entry point omit `?view=1` and stay fully
+    interactive, unchanged."""
+    view_only = bool(view)
     ticket = db.get(Ticket, ticket_id)
     if not ticket:
         return RedirectResponse("/tickets?msg=ไม่พบใบงาน&kind=danger", status_code=303)
@@ -2713,7 +2721,8 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
             supervisor_usernames=supervisor_usernames,
             can_transfer_tickets=_can_transfer_tickets(me),
             can_view_timeline=_can_view_timeline(me),
-            ai_mode_available=ai_mode_available),
+            ai_mode_available=ai_mode_available,
+            view_only=view_only),
     )
 
 

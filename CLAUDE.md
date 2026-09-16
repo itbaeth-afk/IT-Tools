@@ -2753,6 +2753,109 @@ renders only once a ticket is `DONE` and correctly posts it back to
 `working`. **Not tested**: the actual button/card rendering in a live
 browser (no GUI display this session).
 
+### Manual-claim checkmark, "บันทึกและปิดงาน" silent-no-op, and view-only mode (2026-09-16)
+
+**Real user report, 3 screenshots of a live ticket_detail page**: three
+asks bundled together — (1) add a green checkmark button next to
+"มอบหมาย" that lets whoever's currently logged in claim an unassigned
+ticket immediately ("โหมดรับงานแบบ Manual"), (2) clicking "บันทึกและ
+ปิดงาน" did nothing at all, no error, no navigation, and (3) the "ดู"
+(eye) icon on `/tickets` should open a ticket for viewing only — every
+field disabled, nothing editable.
+
+**Item 1 — self-claim checkmark**: added to the "มอบหมาย / เปลี่ยนผู้รับ
+ผิดชอบ" card, shown only when `not ticket.assigned_user_id`. Icon is
+`bi-check-circle-fill` (a checkmark, not an arrow — the user's own
+mid-request correction: "ไม่ใช่ลูกศร เมื่อสักคู่พิมพ์ผิด"), posting to the
+already-existing `POST /tickets/{id}/claim` — this route already did
+exactly what was asked (any admin claims an unassigned ticket for
+themselves; see "Notification model" → "Quick-claim (รับงาน) button on a
+bell row"), it just had no entry point on the ticket's own page before
+this, only on the bell's quick-claim button. No route change needed,
+only a new caller.
+
+**Item 2 — the real bug, an invalid nested `<form>`**: `ticket_detail.html`'s
+"ผู้ตรวจสอบ" block used to nest a second `<form method="post"
+action="/tickets/{id}/verifier">` (the "ตั้งเป็นผู้ตรวจสอบ" button's own
+form) directly inside the outer `<form id="resolveForm">`. Per the HTML5
+parsing spec, a `<form>` start tag encountered while another `<form>` is
+already open is a parse error and is silently ignored — no new form
+element is created. The next `</form>` closing tag then closes whichever
+form IS actually open in the real DOM, which is the OUTER
+`#resolveForm`, not the inner one that was never really created. Every
+field physically after that point in the source (resolution/root_cause/
+preventive_action/spare_parts, and both submit buttons) ends up **outside**
+`#resolveForm` in the real DOM, even though the Jinja/HTML source reads
+as correctly nested. A `type="submit"` button with no form ancestor does
+nothing when clicked — no error, no navigation — which exactly matches
+the reported symptom. **This was a real bug, not a misunderstanding of
+existing correct behavior** — confirmed by reading the HTML5 form-nesting
+parsing rules directly, not by guessing.
+
+**Fixed** by removing the nested `<form>` entirely — the verifier button
+is now a plain `<button type="submit" formaction="/tickets/{id}/verifier"
+formmethod="post" data-skip-validation>` living directly inside
+`#resolveForm` itself. `formaction`/`formmethod` let one submit button in
+a form post to a different URL without a second, invalid `<form>` tag.
+Because this button is now a real submitter of `#resolveForm`, the
+form's own custom JS validation listener (which blocks submission when a
+visible `[required]` field is empty) had to be taught to skip that check
+for this specific submitter — `e.submitter.hasAttribute('data-skip-validation')`
+returns early before the required-field scan runs. `SubmitEvent.submitter`
+is a standard, widely-supported browser API for exactly this. This is
+the actual fix for "บันทึกและปิดงาน" too, since the same orphaning bug
+was silently breaking both submit buttons in that form, not just the
+verifier button.
+
+**Item 3 — `?view=1` read-only mode**: `ticket_detail()` (`web.py`)
+gained a `view: str = ""` query param; `view_only = bool(view)` is passed
+into the template context. Every form on the page — claim, assign,
+reopen, the resolve form's whole body, the note form, and (via a
+`not view_only` check alongside the existing `is_supervisor` gate) the
+resolution-log inline edit button/form — is wrapped in
+`<fieldset {% if view_only %}disabled{% endif %}>`, which natively
+disables every descendant control at once. Bootstrap's reboot.css resets
+`fieldset` to `border:0; padding:0; margin:0;` (confirmed this app
+already loads `bootstrap@5.3.3` from CDN in `base.html`), so wrapping
+existing content in a fieldset introduces no visual change when
+`view_only` is false. `tickets_list.html`'s eye icon now links to
+`/tickets/{id}?view=1` (was the identical URL the "รหัส" code link
+already used) with an updated title explaining it's read-only — the
+"รหัส" link and every other entry point (bell notifications, dashboard
+widgets, etc.) omit `?view=1` and stay fully interactive, unchanged.
+
+**Also fixed the same session, follow-up user feedback on the verifier
+button's own UI**: the "ตั้งเป็นผู้ตรวจสอบ" label was too long for its
+space, squeezing the adjacent verifier-name `<input>` down to showing
+only the first word or two of a longer name (e.g. "คุณ...") with no way
+to see the rest. Shortened the button to **"เปลี่ยน"** with a `title`
+tooltip explaining what it does ("เปลี่ยนผู้ตรวจสอบของใบงานนี้เป็นตัวคุณ
+เอง"). The name field itself gained `text-truncate flex-grow-1` (ellipsis
+instead of a silent mid-word cut) plus its own `title="{{ verifier_name }}"`
+so hovering always reveals the full name regardless of how long it is —
+this is the actual future-proofing for a longer name, not just a one-off
+width tweak.
+
+**Tested**: `TestClient` run against a temp SQLite DB — the checkmark
+claim button renders only while unassigned and successfully claims the
+ticket; it's absent once assigned; `POST /tickets/{id}/resolve` with
+`action=save_and_close` now genuinely transitions the ticket to `DONE`
+(proving the nested-form fix, since the old bug made this a client-side
+no-op the server-side test can't otherwise detect — the route itself was
+always correct, only the browser-rendered form was broken); no `<form>`
+tag exists between `#resolveForm`'s own opening tag and the following
+note-card, confirming the nesting is gone; `?view=1` renders
+`<fieldset disabled>`, the plain URL does not; the tickets list's eye
+icon links to `?view=1`; the verifier button (Manager view) carries
+`formaction`/`data-skip-validation`, reads "เปลี่ยน" (not the old longer
+label), and the name field carries `text-truncate flex-grow-1` plus a
+tooltip; the Manager override route still works and still logs a
+`verifier_changed` event. **Not tested**: actual rendering/clicking in a
+live browser (no GUI display this session) — confirm on a real machine
+that the fieldset-disabled styling looks right, the checkmark button is
+visually a checkmark not an arrow, and the truncated name's tooltip
+shows on hover.
+
 ### Where the old hardcoded checks got generalized
 
 Every spot that used to compare `Ticket.result` against
@@ -8983,6 +9086,29 @@ installer, just repointed at `{app}\Dashboard\...`).
   it's intentional; validation is handled by the custom JS block (Bootstrap
   `is-invalid`) rather than the browser's native popup, which also supports
   the server-side `?highlight=` redirect pattern.
+- Don't nest a `<form>` inside another `<form>` anywhere in this app,
+  including inside `ticket_detail.html`'s `#resolveForm` — see "Manual-claim
+  checkmark, 'บันทึกและปิดงาน' silent-no-op, and view-only mode (2026-09-16)".
+  HTML5 silently drops the inner form's opening tag and closes the OUTER
+  form at the inner `</form>`, orphaning everything physically after it
+  from the real form in the DOM — this was a real, confirmed production
+  bug (the resolve form's submit buttons silently did nothing). Use
+  `formaction`/`formmethod` on a `<button>` to post one button to a
+  different URL within the same form instead, and pair it with
+  `data-skip-validation` + an `e.submitter` check in the form's own submit
+  listener if that button must skip the form's required-field validation.
+- Don't remove the `<fieldset {% if view_only %}disabled{% endif %}>`
+  wraps from any form on `ticket_detail.html` — see the same section.
+  `?view=1` (the tickets list's "ดู" eye icon) is a read-only peek mode;
+  every form/control on the page must stay disabled in that mode. Any new
+  form added to this page needs the same wrap, or it becomes editable
+  even when viewed read-only.
+- Don't lengthen the "เปลี่ยน" (verifier-change) button's label back to
+  "ตั้งเป็นผู้ตรวจสอบ", and don't drop the verifier-name field's
+  `text-truncate`/`title` tooltip — see the same section. The longer
+  label squeezed the adjacent name field down to showing only the first
+  word of a longer name with no way to see the rest; a real, reported
+  readability bug, not a style preference.
 - Don't remove the `while ($true)` loop around `Show-MainWindow` in the
   collector entry point — it's what makes logout + re-login work without
   restarting the `.exe`.
