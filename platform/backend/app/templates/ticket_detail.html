@@ -235,25 +235,8 @@
     <div class="card mb-3">
       <div class="card-body">
         <h3 class="card-title">มอบหมาย / เปลี่ยนผู้รับผิดชอบ</h3>
-        <p class="mb-2 d-flex align-items-center gap-2 flex-wrap">
+        <p class="mb-2">
           <span>ปัจจุบัน: <strong>{{ (ticket.assignee.full_name or ticket.assignee.username) if ticket.assignee else 'ยังไม่มอบหมาย' }}</strong></span>
-          {% if not ticket.assigned_user_id %}
-          {# Self-pull "รับงาน" -- any logged-in admin claims this still-
-             unassigned ticket for themselves immediately (Manual Queue /
-             self-pull), same assignment.claim_ticket() the bell's own
-             quick-claim button already uses -- see CLAUDE.md "Notification
-             model" -> "Quick-claim (รับงาน) button on a bell row". This is
-             the same action, just also reachable from the ticket's own
-             page, not only from a notification. #}
-          <form method="post" action="/tickets/{{ ticket.id }}/claim" class="d-inline-block">
-            <fieldset {% if view_only %}disabled{% endif %} class="d-inline-block">
-              <button type="submit" class="btn btn-sm btn-outline-success" title="รับงาน">
-                <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
-                <span class="visually-hidden">รับงาน</span>
-              </button>
-            </fieldset>
-          </form>
-          {% endif %}
         </p>
         {% if can_transfer_tickets %}
         <form method="post" action="/tickets/{{ ticket.id }}/assign" class="d-flex gap-2">

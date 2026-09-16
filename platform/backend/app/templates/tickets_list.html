@@ -135,18 +135,33 @@
             {% endif %}
           </td>
           <td class="text-end">
-            <div class="btn-group btn-group-sm" role="group" aria-label="ดู / พิมพ์">
-              <a class="btn btn-outline-secondary" href="/tickets/{{ t.id }}?view=1"
-                 title="เปิดดูรายละเอียด (ดูอย่างเดียว แก้ไขไม่ได้)">
-                <i class="bi bi-eye" aria-hidden="true"></i>
-                <span class="visually-hidden">ดูรายละเอียด</span>
-              </a>
-              <a class="btn btn-outline-secondary" href="/tickets/{{ t.id }}/print?auto=1"
-                 target="_blank" rel="noopener"
-                 title="พิมพ์ใบแจ้งซ่อมในแท็บใหม่">
-                <i class="bi bi-printer" aria-hidden="true"></i>
-                <span class="visually-hidden">พิมพ์ใบงาน</span>
-              </a>
+            <div class="d-flex gap-1 justify-content-end">
+              {% if not t.assigned_user_id %}
+              {# Self-pull "รับงาน" -- right on the list row, next to the eye
+                 icon, so claiming a still-unassigned ticket doesn't require
+                 opening it first (see CLAUDE.md "Notification model" ->
+                 "Quick-claim (รับงาน) button on a bell row" -- same
+                 assignment.claim_ticket() action, one more entry point). #}
+              <form method="post" action="/tickets/{{ t.id }}/claim" class="d-inline-block">
+                <button type="submit" class="btn btn-sm btn-outline-success" title="รับงาน (รับเป็นของคุณทันที)">
+                  <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+                  <span class="visually-hidden">รับงาน</span>
+                </button>
+              </form>
+              {% endif %}
+              <div class="btn-group btn-group-sm" role="group" aria-label="ดู / พิมพ์">
+                <a class="btn btn-outline-secondary" href="/tickets/{{ t.id }}?view=1"
+                   title="เปิดดูรายละเอียด (ดูอย่างเดียว แก้ไขไม่ได้)">
+                  <i class="bi bi-eye" aria-hidden="true"></i>
+                  <span class="visually-hidden">ดูรายละเอียด</span>
+                </a>
+                <a class="btn btn-outline-secondary" href="/tickets/{{ t.id }}/print?auto=1"
+                   target="_blank" rel="noopener"
+                   title="พิมพ์ใบแจ้งซ่อมในแท็บใหม่">
+                  <i class="bi bi-printer" aria-hidden="true"></i>
+                  <span class="visually-hidden">พิมพ์ใบงาน</span>
+                </a>
+              </div>
             </div>
           </td>
         </tr>

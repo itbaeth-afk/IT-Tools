@@ -2763,16 +2763,30 @@ ticket immediately ("โหมดรับงานแบบ Manual"), (2) click
 (eye) icon on `/tickets` should open a ticket for viewing only — every
 field disabled, nothing editable.
 
-**Item 1 — self-claim checkmark**: added to the "มอบหมาย / เปลี่ยนผู้รับ
-ผิดชอบ" card, shown only when `not ticket.assigned_user_id`. Icon is
-`bi-check-circle-fill` (a checkmark, not an arrow — the user's own
-mid-request correction: "ไม่ใช่ลูกศร เมื่อสักคู่พิมพ์ผิด"), posting to the
-already-existing `POST /tickets/{id}/claim` — this route already did
+**Item 1 — self-claim checkmark**: first built inside `ticket_detail.html`'s
+"มอบหมาย / เปลี่ยนผู้รับผิดชอบ" card, then **moved (same session, real
+user follow-up) to `tickets_list.html`'s row action column instead** —
+the user's own clarification: "ให้เอาปุ่มเช็คถูกนี้ไปไว้ข้างๆ ปุ่มลูกตา ...
+ไม่ใช่เอามาไว้ข้างในใบแจ้งซ่อมนี้ ... จะได้ไม่ต้องกดมาดู แล้วกดรับงานอีกที
+เพื่อลดขั้นตอน" — the point is claiming an unassigned ticket in one click
+straight from the list, without opening it first (which, via the eye
+icon, lands in the new read-only `?view=1` mode from item 3 below and
+can't claim anything from there — the exact friction that prompted this
+clarification). Final placement: a small standalone `<form
+action="/tickets/{id}/claim">` sitting next to (not inside) the existing
+"ดู / พิมพ์" `.btn-group`, shown only when `not t.assigned_user_id`. The
+ticket_detail.html assign card is back to its original shape (current
+assignee text + supervisor-only reassign picker), no checkmark there.
+Icon is `bi-check-circle-fill` (a checkmark, not an arrow — the user's
+own mid-request correction: "ไม่ใช่ลูกศร เมื่อสักคู่พิมพ์ผิด"), posting to
+the already-existing `POST /tickets/{id}/claim` — this route already did
 exactly what was asked (any admin claims an unassigned ticket for
 themselves; see "Notification model" → "Quick-claim (รับงาน) button on a
-bell row"), it just had no entry point on the ticket's own page before
-this, only on the bell's quick-claim button. No route change needed,
-only a new caller.
+bell row"), it just had no entry point outside the bell notification
+before this. No route change needed, only a new caller — the route's
+existing redirect to `/tickets/{id}` on success is unchanged and correct
+here too (lands the admin straight on the now-fully-interactive ticket
+they just claimed).
 
 **Item 2 — the real bug, an invalid nested `<form>`**: `ticket_detail.html`'s
 "ผู้ตรวจสอบ" block used to nest a second `<form method="post"
@@ -2837,8 +2851,10 @@ this is the actual future-proofing for a longer name, not just a one-off
 width tweak.
 
 **Tested**: `TestClient` run against a temp SQLite DB — the checkmark
-claim button renders only while unassigned and successfully claims the
-ticket; it's absent once assigned; `POST /tickets/{id}/resolve` with
+claim button renders on `/tickets`'s row action column only while
+unassigned and successfully claims the ticket via a direct POST; it's
+absent once assigned; the ticket_detail assign card no longer renders
+any claim form at all; `POST /tickets/{id}/resolve` with
 `action=save_and_close` now genuinely transitions the ticket to `DONE`
 (proving the nested-form fix, since the old bug made this a client-side
 no-op the server-side test can't otherwise detect — the route itself was
@@ -9109,6 +9125,18 @@ installer, just repointed at `{app}\Dashboard\...`).
   label squeezed the adjacent name field down to showing only the first
   word of a longer name with no way to see the rest; a real, reported
   readability bug, not a style preference.
+- Don't move the "รับงาน" self-claim checkmark button back into
+  `ticket_detail.html`'s "มอบหมาย" card — see the same section. It was
+  built there first, then explicitly moved to `tickets_list.html`'s row
+  action column (next to the eye/print buttons) at the user's own
+  follow-up request: clicking the eye icon lands in the read-only
+  `?view=1` mode (item 3), which can't claim anything, so a claim button
+  living only inside the detail page meant "open it, discover you can't
+  act, go back, open it again the interactive way" — moving the button
+  onto the list row itself is what actually removes that extra
+  round-trip. Don't add it back to the detail page on the theory that
+  it "belongs near the assignee text" — that reasoning was already
+  considered and rejected once.
 - Don't remove the `while ($true)` loop around `Show-MainWindow` in the
   collector entry point — it's what makes logout + re-login work without
   restarting the `.exe`.
