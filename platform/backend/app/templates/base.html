@@ -217,11 +217,22 @@ document.addEventListener('click', (e) => {
 })();
 
 // Bootstrap tooltips need an explicit init -- not automatic like modals
-// or collapses. Any element with data-bs-toggle="tooltip" anywhere in the
-// app gets one; reuse this attribute for future tooltips rather than
-// adding a new per-page initializer.
+// or collapses. Kept for any short hover-only label; a longer explanation
+// should use the click-triggered popover pattern below instead (see
+// CLAUDE.md "Explanation popovers (click, not hover)" -- a hover tooltip's
+// own mouse cursor sits on top of the text it's explaining, which is fine
+// for a one-word label but makes a real sentence hard to read).
 document.querySelectorAll('[data-bs-toggle="tooltip"]').forEach((el) => {
   new bootstrap.Tooltip(el);
+});
+
+// Click-triggered explanatory popovers. data-bs-trigger="focus" is
+// Bootstrap's own documented recipe for a "dismissible on click elsewhere"
+// popover: clicking a focusable element shows it, clicking anywhere else
+// (or tabbing away) blurs that element and hides it again -- no separate
+// close button needed. Content comes from data-bs-content, not title.
+document.querySelectorAll('[data-bs-toggle="popover"]').forEach((el) => {
+  new bootstrap.Popover(el);
 });
 
 // Scroll-to-top button: shown once the page has scrolled past one

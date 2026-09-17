@@ -1,5 +1,25 @@
 {% extends "base.html" %}
 {% block content %}
+{# Click-to-view explanation button for a "ผลการดำเนินการ" flag/column --
+   formal, concise Thai copy per each flag's real effect. Click-triggered
+   (data-bs-trigger="focus", see base.html), not hover -- a hover tooltip's
+   own mouse cursor would sit on top of the text on a small modal, making
+   a real sentence hard to read. Reused on the options table's headers and
+   on each add/edit modal's checkbox rows so the explanation is available
+   wherever the flag is actually being read or toggled. #}
+{% macro result_flag_help(key) %}
+{% set texts = {
+  'requires_root_cause': 'เมื่อเปิดใช้งาน ระบบจะบังคับให้กรอกสาเหตุที่แท้จริงและแนวทางป้องกันก่อนจึงจะปิดงานด้วยผลการดำเนินการนี้ได้ ใช้สำหรับผลที่ต้องมีการวิเคราะห์สาเหตุตามข้อกำหนด IATF 16949',
+  'count_in_mttr': 'เมื่อเปิดใช้งาน ใบงานที่ปิดด้วยผลการดำเนินการนี้จะถูกนำไปคำนวณในค่าเฉลี่ยเวลาซ่อม (MTTR) และเวลาหยุดทำงานที่แสดงบนแดชบอร์ดและรายงาน ควรปิดเฉพาะกรณีที่ไม่ถือเป็นการซ่อมจริง เช่น งานซ้ำ',
+  'include_in_ai': 'เมื่อเปิดใช้งาน อาการ สาเหตุ และวิธีแก้ไขของใบงานที่ปิดด้วยผลการดำเนินการนี้จะถูกบันทึกเป็นฐานความรู้ เพื่อใช้แนะนำเคสที่คล้ายกันแก่เจ้าหน้าที่ในครั้งต่อไป',
+  'allow_save': 'เปิดใช้งานเมื่อผลการดำเนินการนี้อนุญาตให้กดปุ่ม "บันทึก" เพื่อบันทึกความคืบหน้าโดยยังไม่ปิดงาน (เช่น ระหว่างรออะไหล่) การกดปุ่มนี้จะไม่บังคับกรอกสาเหตุ ไม่นับเวลาซ่อม และไม่ปิดงาน',
+  'save_and_close': 'เปิดใช้งานเมื่อผลการดำเนินการนี้อนุญาตให้กดปุ่ม "บันทึกและปิดงาน" เพื่อปิดงานจริง ปิดการใช้งานได้สำหรับผลที่ยังไม่ควรปิดงาน (เช่น รออะไหล่) เพื่อป้องกันการกดปิดงานโดยไม่ตั้งใจ — ยกเว้นตัวเลือก "เสร็จสิ้น ปิดงาน" ของระบบ ซึ่งบังคับเปิดใช้งานเสมอ เพื่อให้ทุกใบงานมีทางปิดงานได้แน่นอนอย่างน้อยหนึ่งทาง',
+} %}
+<button type="button" class="btn btn-sm btn-link text-muted p-0 align-baseline" data-bs-toggle="popover"
+        data-bs-trigger="focus" data-bs-placement="top" data-bs-content="{{ texts[key] }}">
+  <i class="bi bi-info-circle" aria-hidden="true"></i>
+</button>
+{% endmacro %}
 <div class="page-header">
   <h1><i class="bi bi-gear"></i> ตั้งค่า</h1>
 </div>
@@ -161,8 +181,8 @@
                   <input type="hidden" name="user_id" value="{{ '' if is_verifier else u.id }}">
                   {% if not u.signature %}
                   <span class="d-inline-block" tabindex="0"
-                        data-bs-toggle="tooltip" data-bs-placement="top"
-                        title="จำเป็นต้อง upload รูปภาพลายเซ็นก่อน">
+                        data-bs-toggle="popover" data-bs-trigger="focus" data-bs-placement="top"
+                        data-bs-content="จำเป็นต้อง upload รูปภาพลายเซ็นก่อน">
                     <button type="button" class="btn btn-sm rounded-pill status-toggle-btn btn-secondary" disabled>Off</button>
                   </span>
                   {% else %}
@@ -317,8 +337,8 @@
                           <form method="post" action="/users/{{ u.id }}/toggle-notify-telegram" class="m-0">
                             {% if not u.telegram_chat_id %}
                             <span class="d-inline-block" tabindex="0"
-                                  data-bs-toggle="tooltip" data-bs-placement="top"
-                                  title="ผูก Telegram ID ก่อนจึงจะรับแจ้งเตือนได้">
+                                  data-bs-toggle="popover" data-bs-trigger="focus" data-bs-placement="top"
+                                  data-bs-content="ผูก Telegram ID ก่อนจึงจะรับแจ้งเตือนได้">
                               <button class="btn btn-sm btn-outline-secondary" disabled style="pointer-events: none;">
                                 <i class="bi bi-toggle-off"></i>
                               </button>
@@ -336,8 +356,8 @@
                           <form method="post" action="/users/{{ u.id }}/toggle-notify-email" class="m-0">
                             {% if not u.email %}
                             <span class="d-inline-block" tabindex="0"
-                                  data-bs-toggle="tooltip" data-bs-placement="top"
-                                  title="โปรดระบุ Email ก่อนใช้งาน">
+                                  data-bs-toggle="popover" data-bs-trigger="focus" data-bs-placement="top"
+                                  data-bs-content="โปรดระบุ Email ก่อนใช้งาน">
                               <button class="btn btn-sm btn-outline-secondary" disabled style="pointer-events: none;">
                                 <i class="bi bi-toggle-off"></i>
                               </button>
@@ -604,6 +624,11 @@
       </div>
     </div>
 
+    {# Manager-only (2026-09-17, see CLAUDE.md "Ticket result option
+       management is now Manager-only") -- these flags (count_in_mttr
+       especially) directly control what counts toward IATF MTTR/downtime
+       reporting, so a plain admin must not be able to quietly edit them. #}
+    {% if is_supervisor %}
     <div class="row g-3 mt-1">
       <div class="col-12">
         <div class="card">
@@ -618,10 +643,26 @@
                 <thead>
                   <tr>
                     <th>ชื่อ</th>
-                    <th class="text-center">บังคับกรอก<br>Root Cause</th>
-                    <th class="text-center">นับใน<br>MTTR</th>
-                    <th class="text-center">เก็บเข้า<br>AI</th>
-                    <th class="text-center">ปุ่ม<br>"บันทึก"</th>
+                    <th class="text-center">
+                      บังคับกรอก<br>Root Cause
+                      {{ result_flag_help('requires_root_cause') }}
+                    </th>
+                    <th class="text-center">
+                      นับใน<br>MTTR
+                      {{ result_flag_help('count_in_mttr') }}
+                    </th>
+                    <th class="text-center">
+                      เก็บเข้า<br>AI
+                      {{ result_flag_help('include_in_ai') }}
+                    </th>
+                    <th class="text-center">
+                      ปุ่ม<br>"บันทึก"
+                      {{ result_flag_help('allow_save') }}
+                    </th>
+                    <th class="text-center">
+                      ปุ่ม<br>"บันทึกและปิดงาน"
+                      {{ result_flag_help('save_and_close') }}
+                    </th>
                     <th class="text-center">สถานะ</th>
                     <th></th>
                   </tr>
@@ -637,6 +678,7 @@
                     <td class="text-center">{% if o.count_in_mttr %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
                     <td class="text-center">{% if o.include_in_ai %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
                     <td class="text-center">{% if o.allow_save %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
+                    <td class="text-center">{% if o.allow_save_and_close %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-dash text-muted"></i>{% endif %}</td>
                     <td class="text-center">
                       <form method="post" action="/options/ticket-result/{{ o.id }}/toggle" class="d-inline">
                         <button class="btn btn-sm {{ 'btn-success' if o.enabled else 'btn-secondary' }}"
@@ -665,6 +707,7 @@
         </div>
       </div>
     </div>
+    {% endif %}
   </div>
 
   {# ===== ผลการดำเนินการ: เพิ่ม/แก้ไข modals ===== #}
@@ -690,21 +733,31 @@
               <input class="form-check-input" type="checkbox" name="requires_root_cause" value="1"
                      id="trnRc" checked>
               <label class="form-check-label" for="trnRc">บังคับกรอกสาเหตุที่แท้จริงและการป้องกัน</label>
+              {{ result_flag_help('requires_root_cause') }}
             </div>
             <div class="form-check mb-2">
               <input class="form-check-input" type="checkbox" name="count_in_mttr" value="1"
                      id="trnMttr" checked>
               <label class="form-check-label" for="trnMttr">นับในรายงานเวลาเฉลี่ยซ่อม (MTTR)</label>
+              {{ result_flag_help('count_in_mttr') }}
             </div>
             <div class="form-check mb-2">
               <input class="form-check-input" type="checkbox" name="include_in_ai" value="1"
                      id="trnAi" checked>
               <label class="form-check-label" for="trnAi">บันทึกเข้าระบบแนะนำเคสคล้ายกัน (AI)</label>
+              {{ result_flag_help('include_in_ai') }}
             </div>
             <div class="form-check mb-2">
               <input class="form-check-input" type="checkbox" name="allow_save" value="1"
                      id="trnSave" checked>
               <label class="form-check-label" for="trnSave">เปิดใช้งานปุ่ม "บันทึก"</label>
+              {{ result_flag_help('allow_save') }}
+            </div>
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" name="allow_save_and_close" value="1"
+                     id="trnClose" checked>
+              <label class="form-check-label" for="trnClose">เปิดใช้งานปุ่ม "บันทึกและปิดงาน"</label>
+              {{ result_flag_help('save_and_close') }}
             </div>
           </div>
           <div class="modal-footer">
@@ -739,21 +792,34 @@
               <input class="form-check-input" type="checkbox" name="requires_root_cause" value="1"
                      id="toeRc-{{ o.id }}" {% if o.requires_root_cause %}checked{% endif %}>
               <label class="form-check-label" for="toeRc-{{ o.id }}">บังคับกรอกสาเหตุที่แท้จริงและการป้องกัน</label>
+              {{ result_flag_help('requires_root_cause') }}
             </div>
             <div class="form-check mb-2">
               <input class="form-check-input" type="checkbox" name="count_in_mttr" value="1"
                      id="toeMttr-{{ o.id }}" {% if o.count_in_mttr %}checked{% endif %}>
               <label class="form-check-label" for="toeMttr-{{ o.id }}">นับในรายงานเวลาเฉลี่ยซ่อม (MTTR)</label>
+              {{ result_flag_help('count_in_mttr') }}
             </div>
             <div class="form-check mb-2">
               <input class="form-check-input" type="checkbox" name="include_in_ai" value="1"
                      id="toeAi-{{ o.id }}" {% if o.include_in_ai %}checked{% endif %}>
               <label class="form-check-label" for="toeAi-{{ o.id }}">บันทึกเข้าระบบแนะนำเคสคล้ายกัน (AI)</label>
+              {{ result_flag_help('include_in_ai') }}
             </div>
             <div class="form-check mb-2">
               <input class="form-check-input" type="checkbox" name="allow_save" value="1"
                      id="toeSave-{{ o.id }}" {% if o.allow_save %}checked{% endif %}>
               <label class="form-check-label" for="toeSave-{{ o.id }}">เปิดใช้งานปุ่ม "บันทึก"</label>
+              {{ result_flag_help('allow_save') }}
+            </div>
+            <div class="form-check mb-2">
+              {% set is_locked_done = o.is_system and o.value == 'done' %}
+              <input class="form-check-input" type="checkbox" name="allow_save_and_close" value="1"
+                     id="toeClose-{{ o.id }}" {% if o.allow_save_and_close or is_locked_done %}checked{% endif %}
+                     {% if is_locked_done %}disabled
+                     title="ตัวเลือกหลักของระบบ ต้องปิดงานได้เสมอ — เป็นทางเดียวที่การันตีว่าทุกใบงานมีทางปิดได้"{% endif %}>
+              <label class="form-check-label" for="toeClose-{{ o.id }}">เปิดใช้งานปุ่ม "บันทึกและปิดงาน"</label>
+              {{ result_flag_help('save_and_close') }}
             </div>
           </div>
           <div class="modal-footer">
@@ -985,9 +1051,9 @@
                    placeholder="{% if system.telegram_token_set %}••••••••• (เว้นว่าง = ไม่เปลี่ยน){% else %}ใส่ token จาก @BotFather{% endif %}">
             <label class="form-label mt-3" for="tg-username">
               Bot username (ไม่ต้องมี @)
-              <i class="bi bi-info-circle text-muted" style="font-size:.8rem"
-                 data-bs-toggle="tooltip" data-bs-placement="top"
-                 title="ชื่อผู้ใช้ (username) ของบอทที่ตั้งไว้ตอนสร้างกับ BotFather เป็นตัวอักษร ไม่ใช่ตัวเลข ID หรือ Bot Token — หากไม่ทราบชื่อผู้ใช้ ให้เปิดแชทที่เคยคุยกับ BotFather ใน Telegram แล้วพิมพ์คำสั่ง /mybots เพื่อดูชื่อผู้ใช้ของบอท"></i>
+              <i class="bi bi-info-circle text-muted" style="font-size:.8rem;cursor:pointer" tabindex="0"
+                 data-bs-toggle="popover" data-bs-trigger="focus" data-bs-placement="top"
+                 data-bs-content="ชื่อผู้ใช้ (username) ของบอทที่ตั้งไว้ตอนสร้างกับ BotFather เป็นตัวอักษร ไม่ใช่ตัวเลข ID หรือ Bot Token — หากไม่ทราบชื่อผู้ใช้ ให้เปิดแชทที่เคยคุยกับ BotFather ใน Telegram แล้วพิมพ์คำสั่ง /mybots เพื่อดูชื่อผู้ใช้ของบอท"></i>
             </label>
             <input class="form-control" id="tg-username" name="bot_username"
                    value="{{ system.telegram_bot_username or '' }}" placeholder="เช่น ITAssetBot">
@@ -1970,9 +2036,9 @@
                             onclick="document.getElementById('purgeBeforeInput').value='{{ purge_iatf_hint.strftime('%Y-%m-%d') if purge_iatf_hint }}'">
                       ใช้เกณฑ์ IATF (ก่อน {{ purge_iatf_hint.strftime('%d/%m/%Y') if purge_iatf_hint }})
                     </button>
-                    <button type="button" class="btn btn-sm btn-link text-muted p-0" data-bs-toggle="tooltip"
+                    <button type="button" class="btn btn-sm btn-link text-muted p-0" data-bs-toggle="popover" data-bs-trigger="focus"
                             data-bs-placement="top"
-                            title="มาตรฐาน IATF 16949 กำหนดให้เก็บบันทึกข้อมูลย้อนหลังอย่างน้อย 3 ปี — กดปุ่มนี้เพื่อกรอกวันที่ให้อัตโนมัติ ลบเฉพาะข้อมูลที่เก่ากว่า 3 ปีเท่านั้น ข้อมูลใหม่กว่านั้นจะไม่ถูกลบ">
+                            data-bs-content="มาตรฐาน IATF 16949 กำหนดให้เก็บบันทึกข้อมูลย้อนหลังอย่างน้อย 3 ปี — กดปุ่มนี้เพื่อกรอกวันที่ให้อัตโนมัติ ลบเฉพาะข้อมูลที่เก่ากว่า 3 ปีเท่านั้น ข้อมูลใหม่กว่านั้นจะไม่ถูกลบ">
                       <i class="bi bi-info-circle" aria-hidden="true"></i>
                     </button>
                   </div>

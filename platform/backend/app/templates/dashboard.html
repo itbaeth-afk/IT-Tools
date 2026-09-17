@@ -49,8 +49,9 @@
 <div class="alert-fyi mb-2 small text-muted">
   <i class="bi bi-info-circle"></i>
   ไม่อัปเดตข้อมูลเกิน 60 วัน: <a href="/assets?stale=1">{{ stale_sync_count }} เครื่อง</a>
-  <i class="bi bi-question-circle ms-1" style="font-size:.85rem" data-bs-toggle="tooltip" data-bs-placement="top"
-     title="เครื่องเหล่านี้ไม่มีการส่งข้อมูลอัปเดตกลับมาที่ระบบเกิน 60 วันแล้ว อาจทำให้ข้อมูลอุปกรณ์ เช่น สเปคเครื่องหรือผู้ใช้งาน ไม่ตรงกับสภาพจริงในปัจจุบัน — กดตัวเลขเพื่อดูรายชื่อเครื่องทั้งหมด"></i>
+  <i class="bi bi-question-circle ms-1" style="font-size:.85rem;cursor:pointer" tabindex="0"
+     data-bs-toggle="popover" data-bs-trigger="focus" data-bs-placement="top"
+     data-bs-content="เครื่องเหล่านี้ไม่มีการส่งข้อมูลอัปเดตกลับมาที่ระบบเกิน 60 วันแล้ว อาจทำให้ข้อมูลอุปกรณ์ เช่น สเปคเครื่องหรือผู้ใช้งาน ไม่ตรงกับสภาพจริงในปัจจุบัน — กดตัวเลขเพื่อดูรายชื่อเครื่องทั้งหมด"></i>
 </div>
 {% endif %}
 
@@ -107,10 +108,10 @@
     <div class="kpi" style="--kpi-index: 4">
       <i class="bi bi-stopwatch icon" aria-hidden="true"></i>
       <div class="label">MTTR เดือนนี้
-        <i class="bi bi-info-circle text-muted" style="font-size:.8rem"
-           data-bs-toggle="tooltip" data-bs-placement="top"
-           title="MTTR (Mean Time To Repair) — เวลาเฉลี่ยตั้งแต่แจ้งซ่อมจนปิดงานสำเร็จ ต่อใบแจ้งซ่อม 1 ใบ (ไม่รวมใบงานซ้ำ)"
-           onclick="event.preventDefault()"></i>
+        <i class="bi bi-info-circle text-muted" style="font-size:.8rem;cursor:pointer" tabindex="0"
+           data-bs-toggle="popover" data-bs-trigger="focus" data-bs-placement="top"
+           data-bs-content="MTTR (Mean Time To Repair) — เวลาเฉลี่ยตั้งแต่แจ้งซ่อมจนปิดงานสำเร็จ ต่อใบแจ้งซ่อม 1 ใบ (ไม่รวมใบงานซ้ำ)"
+           onclick="event.preventDefault(); event.stopPropagation();"></i>
       </div>
       {% if mttr_this_month is not none %}
         {% if mttr_this_month >= 60 %}
@@ -246,14 +247,14 @@
 </div>
 {% endif %}
 
-{# === Chart carousel — 3 slides, auto-rotates by default each login =====
+{# === Chart carousel — 5 slides, auto-rotates by default each login =====
    Carousel held the actionable expiring list hostage behind a timer. Now
    that list lives above as a dedicated card, the carousel only rotates
-   non-urgent overview data: trend / status donut / type bar. Auto-rotate
-   is ON by default on every fresh login; if the admin pauses it, that
-   choice only lasts for the current login (see PAUSE_KEY below +
-   login.html, which clears it) -- next login always starts rotating
-   again rather than remembering "paused" forever. #}
+   non-urgent overview data: trend / status donut / type bar / branch bar /
+   claim-time bar. Auto-rotate is ON by default on every fresh login; if
+   the admin pauses it, that choice only lasts for the current login (see
+   PAUSE_KEY below + login.html, which clears it) -- next login always
+   starts rotating again rather than remembering "paused" forever. #}
 <div class="dashboard-carousel mb-3">
   <div id="chartCarousel" class="carousel slide" data-bs-ride="false"
        data-bs-interval="15000" data-bs-pause="false">
@@ -317,6 +318,27 @@
           <div id="chart-branch"></div>
         </div>
       </div>
+
+      {# Last slide, deliberately (2026-09-17, real user request following an
+         IATF/claim-delay discussion — see CLAUDE.md "Claim-time KPI"): an
+         internal-only ops metric, kept separate from the IATF downtime/MTTR
+         numbers above it. `downtime_minutes` already always reflects the
+         real, un-gameable elapsed time from creation to actual close, but
+         says nothing about *who* is slow to claim a ticket in the first
+         place — this does, using `Ticket.assigned_at` (already stamped on
+         every claim/assign path, just never surfaced before). A bar chart
+         on purpose, not a donut — the user explicitly asked for no pie/donut
+         chart here, and a per-staff comparison is the whole point, which a
+         donut can't show as legibly as a bar's sorted-descending ranking. #}
+      <div class="carousel-item">
+        <div class="chart-slide">
+          <div class="chart-head">
+            <h2><i class="bi bi-stopwatch text-primary"></i> เวลาเฉลี่ยก่อนมีคนรับงาน</h2>
+            <small class="text-muted d-block">แยกตามเจ้าหน้าที่ผู้รับงาน · เดือนนี้ · หน่วยชั่วโมง</small>
+          </div>
+          <div id="chart-claim-time"></div>
+        </div>
+      </div>
     </div>
 
     <button class="carousel-control-prev" type="button" data-bs-target="#chartCarousel" data-bs-slide="prev">
@@ -334,6 +356,7 @@
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="1"></button>
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="2"></button>
       <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="3"></button>
+      <button type="button" data-bs-target="#chartCarousel" data-bs-slide-to="4"></button>
     </div>
   </div>
 </div>
@@ -742,6 +765,37 @@ if (branchData.length) {
   }).render();
 } else {
   renderEmptyChart('chart-branch', 'ยังไม่มีใบแจ้งซ่อมในเดือนนี้');
+}
+
+// ---- Slide 5: claim-time-by-staff bar (this month, internal ops metric,
+// not IATF -- see CLAUDE.md "Claim-time KPI") ----
+// Already sorted server-side, slowest first, so the ranking reads correctly
+// top-to-bottom without any client-side re-sort. Horizontal, not vertical --
+// staff full names run long and a horizontal bar keeps them legible without
+// rotating/truncating axis labels the way a vertical bar would need to.
+// No zero-value filter here (unlike the branch/asset-type charts) -- a
+// genuine 0.0-hour average (e.g. an auto-assigned, round-robin ticket) is
+// itself a meaningful data point, not a placeholder to hide.
+const claimData = CHART.claim_time_by_staff;
+if (claimData.length) {
+  new ApexCharts(document.getElementById('chart-claim-time'), {
+    chart: { type: 'bar', height: Math.max(280, claimData.length * 50), toolbar: { show: false },
+             fontFamily: 'Sarabun, system-ui, sans-serif', animations: { speed: 500 } },
+    series: [{ name: 'ชั่วโมง', data: claimData.map(d => d.value) }],
+    xaxis: { categories: claimData.map(d => d.name),
+             labels: { style: { colors: TOK.muted }, formatter: (v) => Math.round(v * 10) / 10 },
+             axisBorder: { color: TOK.hairline }, axisTicks: { color: TOK.hairline } },
+    yaxis: { labels: { style: { colors: TOK.muted } } },
+    plotOptions: { bar: { horizontal: true, borderRadius: 8, barHeight: '60%', distributed: true } },
+    colors: claimData.map((_, i) => PALETTE[i % PALETTE.length]),
+    dataLabels: { enabled: true, style: { fontSize: '13px', fontWeight: 600, colors: [TOK.ink] },
+                  formatter: (v) => (Math.round(v * 10) / 10) + ' ชม.' },
+    legend: { show: false },
+    grid: { borderColor: TOK.hairline, strokeDashArray: 4 },
+    tooltip: { y: { formatter: (v) => v + ' ชั่วโมง' } },
+  }).render();
+} else {
+  renderEmptyChart('chart-claim-time', 'ยังไม่มีใบแจ้งซ่อมที่ถูกรับในเดือนนี้');
 }
 
 // ---- Pause / play toggle — auto-rotates by default each login ---------

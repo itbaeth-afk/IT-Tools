@@ -2024,6 +2024,49 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
         dept_name = dept or "ไม่ระบุแผนก"
         bucket[dept_name] = bucket.get(dept_name, 0) + 1
 
+    # --- Claim-delay KPI (2026-09-17) --------------------------------------
+    # A deliberately separate, internal-only ops metric from the IATF
+    # downtime/MTTR numbers above -- see CLAUDE.md "Claim-time KPI" for the
+    # full reasoning. `downtime_minutes` already always reflects the real,
+    # un-gameable elapsed time from creation to actual close (a slow claim
+    # still shows up there in full), but it says nothing about *who* is
+    # slow to claim in the first place -- this does, using the pre-existing
+    # `Ticket.assigned_at` timestamp (already stamped on every claim/assign/
+    # reassign path in assignment.py, just never surfaced anywhere before).
+    # Scoped to this month, same as the branch chart right below, and only
+    # over tickets that have actually been claimed (assigned_at is set) --
+    # an unclaimed ticket has no claim time yet, not a zero one.
+    claim_minutes_by_staff: dict[int, list[float]] = {}
+    for uid, created, assigned in (
+        db.query(Ticket.assigned_user_id, Ticket.created_at, Ticket.assigned_at)
+          .filter(Ticket.created_at >= month_start, Ticket.assigned_at.isnot(None))
+          .all()
+    ):
+        if uid and created and assigned:
+            claim_minutes_by_staff.setdefault(uid, []).append(
+                (assigned - created).total_seconds() / 60
+            )
+    claim_time_by_staff = []
+    if claim_minutes_by_staff:
+        staff_rows = (
+            db.query(User.id, User.full_name, User.username)
+              .filter(User.id.in_(claim_minutes_by_staff.keys())).all()
+        )
+        staff_names = {uid: (full_name or username) for uid, full_name, username in staff_rows}
+        claim_time_by_staff = sorted(
+            (
+                {
+                    "name": staff_names.get(uid, f"#{uid}"),
+                    # Hours, not minutes -- a claim delay worth flagging is
+                    # usually measured in hours (or days), and whole-hour
+                    # values read far more naturally on a bar chart's axis.
+                    "value": round(sum(mins) / len(mins) / 60, 1),
+                }
+                for uid, mins in claim_minutes_by_staff.items()
+            ),
+            key=lambda d: -d["value"],
+        )
+
     chart_data = {
         "trend": {
             "30d": _trend_daily(db, 30),
@@ -2060,6 +2103,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
                           .order_by(func.count(Ticket.id).desc()).all()
         ],
         "branch_by_dept": _dept_breakdown(branch_by_dept),
+        "claim_time_by_staff": claim_time_by_staff,
     }
 
     return templates.TemplateResponse(
@@ -2869,13 +2913,19 @@ def ticket_resolve(
     ).first()
     if not option:
         return flash(f"/tickets/{ticket_id}", "กรุณาเลือกผลการแก้ไข", "danger")
-    # "บันทึกและปิดงาน" is always available for every option -- unlike
-    # "บันทึก", closing must never be something a particular option can be
-    # configured to block, or a ticket could get stuck with no way to
-    # close it at all. Only "บันทึก" stays admin-configurable per option.
+    # Both actions are gated by the selected option's own flag (reintroduced
+    # 2026-09-17 for "บันทึกและปิดงาน" -- see CLAUDE.md "'บันทึกและปิดงาน'
+    # checkbox reintroduced"). The seeded TicketResult.DONE option always
+    # has allow_save_and_close forced True server-side (see
+    # options_ticket_result_edit()), so there's always at least one option
+    # that can genuinely close a ticket -- never trust the client-side
+    # disabled button alone, same as every other dual-gated action here.
     if not is_closing and not option.allow_save:
         return flash(f"/tickets/{ticket_id}",
                      f"ตัวเลือก '{option.name}' ไม่รองรับปุ่มบันทึก", "danger")
+    if is_closing and not option.allow_save_and_close:
+        return flash(f"/tickets/{ticket_id}",
+                     f"ตัวเลือก '{option.name}' ไม่รองรับปุ่มบันทึกและปิดงาน", "danger")
     # Root Cause/Preventive Action are only ever required at the moment a
     # ticket actually closes -- "บันทึก" is explicitly for jotting progress
     # before the real cause is known yet, so it never requires them, no
@@ -6455,18 +6505,29 @@ def options_av_delete(aid: int, db: Session = Depends(get_db)):
 # historical tickets that already reference it. The 3 built-in rows
 # (`is_system`) additionally can't be disabled at all (see the toggle route)
 # since hiding "เสร็จสิ้น ปิดงาน" would leave no way to normally close a ticket.
-# "บันทึกและปิดงาน" itself is NOT configurable per option (explicit reversal,
-# 2026-09-02) -- every option must always support closing, or a ticket could
-# end up with no way to close it at all; only "บันทึก" stays admin-configurable.
+# "บันทึกและปิดงาน" itself IS configurable per option again (reintroduced
+# 2026-09-17, see CLAUDE.md "'บันทึกและปิดงาน' checkbox reintroduced" -- the
+# 2026-09-02 removal is superseded) -- explicit user request to let an admin
+# stop a non-final result (e.g. "รออะไหล่") from being used to close a ticket
+# by accident. The one row this can never be turned off for is the seeded
+# `TicketResult.DONE` option (`options_ticket_result_edit()` force-keeps it
+# True, ignoring whatever the form submitted) -- that's what still guarantees
+# every ticket always has at least one real way to close it.
+# All 3 routes below are supervisor-only (2026-09-17, see CLAUDE.md "Ticket
+# result option management is now Manager-only") -- these flags (especially
+# `count_in_mttr`) directly control what counts toward IATF MTTR/downtime
+# reporting, so letting any plain admin edit them was a real, unguarded
+# path to quietly excluding tickets from those numbers.
 def _ticket_result_option_flags(
     requires_root_cause: str, count_in_mttr: str, include_in_ai: str,
-    allow_save: str,
+    allow_save: str, allow_save_and_close: str,
 ) -> dict:
     return {
         "requires_root_cause": bool(requires_root_cause),
         "count_in_mttr": bool(count_in_mttr),
         "include_in_ai": bool(include_in_ai),
         "allow_save": bool(allow_save),
+        "allow_save_and_close": bool(allow_save_and_close),
     }
 
 
@@ -6478,7 +6539,9 @@ def options_ticket_result_new(
     count_in_mttr: str = Form(default=""),
     include_in_ai: str = Form(default=""),
     allow_save: str = Form(default=""),
+    allow_save_and_close: str = Form(default=""),
 ):
+    require_supervisor(request, db)
     n = name.strip()
     if not n:
         return _settings_error(request, db, "options", open_modal="ticketResultNewModal",
@@ -6487,7 +6550,7 @@ def options_ticket_result_new(
         return _settings_error(request, db, "options", open_modal="ticketResultNewModal",
                                errors={"name": f"มี '{n}' อยู่แล้ว"}, values={"name": name})
     flags = _ticket_result_option_flags(
-        requires_root_cause, count_in_mttr, include_in_ai, allow_save)
+        requires_root_cause, count_in_mttr, include_in_ai, allow_save, allow_save_and_close)
     # A fresh, short, guaranteed-unique slug -- not derived from the Thai
     # name (no transliteration needed) since nothing outside this table
     # ever needs to read this value back out as human-readable text.
@@ -6506,7 +6569,9 @@ def options_ticket_result_edit(
     count_in_mttr: str = Form(default=""),
     include_in_ai: str = Form(default=""),
     allow_save: str = Form(default=""),
+    allow_save_and_close: str = Form(default=""),
 ):
+    require_supervisor(request, db)
     opt = db.get(TicketResultOption, oid)
     if not opt:
         return flash(_OPTIONS_FLASH_URL, "ไม่พบผลการดำเนินการนี้", "danger")
@@ -6520,7 +6585,12 @@ def options_ticket_result_edit(
         return _settings_error(request, db, "options", open_modal=f"ticketResultEditModal-{oid}",
                                errors={"name": f"มี '{new_name}' อยู่แล้ว"}, values={"name": name})
     flags = _ticket_result_option_flags(
-        requires_root_cause, count_in_mttr, include_in_ai, allow_save)
+        requires_root_cause, count_in_mttr, include_in_ai, allow_save, allow_save_and_close)
+    if opt.is_system and opt.value == TicketResult.DONE:
+        # The one option every install seeds as the normal "closed" path --
+        # never let this be turned off, or an admin could accidentally leave
+        # every ticket with no result at all that can close it.
+        flags["allow_save_and_close"] = True
     opt.name = new_name
     for k, v in flags.items():
         setattr(opt, k, v)
@@ -6529,7 +6599,8 @@ def options_ticket_result_edit(
 
 
 @router.post("/options/ticket-result/{oid}/toggle")
-def options_ticket_result_toggle(oid: int, db: Session = Depends(get_db)):
+def options_ticket_result_toggle(oid: int, request: Request, db: Session = Depends(get_db)):
+    require_supervisor(request, db)
     opt = db.get(TicketResultOption, oid)
     if not opt:
         return flash(_OPTIONS_FLASH_URL, "ไม่พบผลการดำเนินการนี้", "danger")

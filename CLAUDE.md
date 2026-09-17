@@ -818,6 +818,86 @@ Exception: paper-form designations on the printable F-IT-01 ticket
 must match the original (Doc No., Effective Date, Rev., "Break Down",
 the 4 category labels).
 
+## Explanation popovers (click, not hover) (2026-09-17)
+
+**Real user ask**: every explanatory ⓘ hint in the app used to be a
+Bootstrap **tooltip** (`data-bs-toggle="tooltip"` + `title="..."`,
+hover-triggered) — the user pointed out that on a small modal the mouse
+cursor itself sits right on top of the text it's supposed to be
+explaining, making a real sentence hard to read. Asked for a click-to-
+reveal button instead, and for this to apply to **every** existing
+hover-tooltip in the app, not just new ones.
+
+**Mechanism**: `data-bs-toggle="popover"` + `data-bs-trigger="focus"` +
+`data-bs-content="..."` (content goes in `data-bs-content`, not `title`)
+on a focusable element (a real `<button>`, or a `tabindex="0"` `<i>`/
+`<span>`). `base.html` initializes every matching element
+(`document.querySelectorAll('[data-bs-toggle="popover"]').forEach(el =>
+new bootstrap.Popover(el))`), same shape as the pre-existing tooltip
+init loop right above it. `trigger: "focus"` is Bootstrap's own
+documented recipe for "click to show, click elsewhere to dismiss" — a
+click focuses the element (shows the popover), and losing focus (click
+elsewhere, or tab away) hides it again, with no separate close button or
+JS click-outside handler needed.
+- An element inside a clickable `<a>` (the dashboard's MTTR ⓘ icon,
+  inside a KPI card that links to `/reports/tickets`) keeps its
+  `onclick="event.preventDefault(); event.stopPropagation();"` — without
+  it, clicking the icon to open the popover would also navigate away.
+- The old tooltip init loop in `base.html` is kept (not deleted) for any
+  future short, one-word hover label — it's just that every existing
+  *explanatory* (multi-word) hint has been moved off it. Plain `title="..."`
+  attributes on ordinary icon buttons (ดูรายละเอียด, พิมพ์ใบงาน, etc.)
+  are unaffected — those are short labels, not explanations, and stay as
+  native browser tooltips.
+- **Converted, all 7 of the app's previous hover-tooltips**: the ผู้ตรวจสอบ/
+  Telegram-notify/Email-notify disabled-toggle explanations and the
+  bot-username field hint on `/settings?tab=staff`/`?tab=system`, the IATF
+  cutoff-date hint on `/settings?tab=purge`, and the stale-sync/MTTR
+  KPI hints on the Dashboard.
+
+### `ผลการดำเนินการ` explanations + a "ปุ่มบันทึกและปิดงาน" indicator column
+
+Real user ask, same session: Settings → ตัวเลือก → ผลการดำเนินการ (the
+`TicketResultOption` table/modals — see "Ticket result options" below)
+had 4 flag columns with no explanation of what any of them actually do,
+plus no visible indicator at all for "ปุ่มบันทึกและปิดงาน" even though
+that button's behavior (always enabled, no per-option flag — see "Real
+production bug (2026-09-02)") is exactly the kind of thing worth
+explaining. Asked for formal, concise, non-cluttering explanation text
+for all 5 concepts (บังคับกรอก Root Cause, นับใน MTTR, เก็บเข้า AI,
+ปุ่ม "บันทึก", ปุ่ม "บันทึกและปิดงาน"), via the click popover above.
+
+- **`result_flag_help(key)`** — a Jinja macro defined at the top of
+  `settings.html` (right after `{% block content %}`), returning one ⓘ
+  popover button for a given flag key, its Thai copy stored in one
+  `texts` dict inside the macro. Used on: the options table's 5 column
+  headers, and each of the New/Edit modal's 4 checkbox rows (`allow_save`'s
+  row) — the same explanation shown wherever that flag is either
+  *displayed* (the table) or *toggled* (the modals).
+- **New 5th table column, "ปุ่ม \"บันทึกและปิดงาน\""** — originally shipped
+  the same session as a plain fixed checkmark with no backing DB column
+  (matching the 2026-09-02 "every option must always support closing, not
+  admin-configurable" rule at the time). **Reversed a few hours later, same
+  session** — see "Ticket result options" → "'บันทึกและปิดงาน' checkbox
+  reintroduced (2026-09-17)" below for the real reasoning: the user wanted
+  a genuine per-option checkbox back, worried an admin could accidentally
+  close a ticket via a non-final result like "รออะไหล่". It's a real
+  checkbox in both modals again now, backed by `TicketResultOption
+  .allow_save_and_close`, with the seeded "เสร็จสิ้น ปิดงาน" option's
+  checkbox force-checked + disabled so there's always at least one option
+  that can genuinely close a ticket.
+
+**Tested**: `TestClient` against a temp SQLite DB — `/settings?tab=options`
+and `/` (dashboard) both render with zero remaining
+`data-bs-toggle="tooltip"` HTML attributes (only the one literal
+occurrence left is inside `base.html`'s own inline `<script>`, which
+initializes the old mechanism, not a live tooltip), and both render at
+least the expected number of `data-bs-toggle="popover"` elements. **Not
+tested**: the actual click → popover-appears → click-elsewhere → dismiss
+interaction in a live browser (no GUI display this session) — confirm on
+a real machine that the popovers render, position correctly near modal
+edges, and dismiss on outside click before considering this fully done.
+
 ## Code conventions
 
 - **Comments**: only WHY, not WHAT. No "used by X" / "fixed in #123" /
@@ -2515,14 +2595,17 @@ class TicketResultOption(Base):
     count_in_mttr: bool            # counted in dashboard/report MTTR + downtime aggregates?
     include_in_ai: bool            # indexed into the AI Mode similar-case knowledge base?
     allow_save: bool               # can this option be used with the "บันทึก" (non-closing) button?
+    allow_save_and_close: bool     # can this option be used with the "บันทึกและปิดงาน" button? (see below)
     is_system: bool                # one of the 3 built-ins — can't be disabled (see below)
     enabled: bool
     sort_order: int
 ```
 
-**There is deliberately no `allow_save_and_close` flag** — see "Real
-production bug (2026-09-02): 'บันทึกและปิดงาน' checkbox reversal never
-landed" further below for why one existed briefly and was removed.
+**`allow_save_and_close` was removed on 2026-09-02, then reintroduced on
+2026-09-17** — see "Real production bug (2026-09-02): 'บันทึกและปิดงาน'
+checkbox reversal never landed" and, right after it, "'บันทึกและปิดงาน'
+checkbox reintroduced (2026-09-17)" for the full back-and-forth and why
+the second reversal is safe against the first one's failure mode.
 
 Every flag is **independently admin-configurable, not derived from
 another** — deliberate, explicit user decision, since a custom option
@@ -2548,11 +2631,11 @@ no manual migration needed, `Base.metadata.create_all()` creates the
 table and the seeding step inserts the rows on first boot after
 upgrading):
 
-| name | value | requires_root_cause | count_in_mttr | include_in_ai | allow_save |
-|---|---|:---:|:---:|:---:|:---:|
-| เสร็จสิ้น ปิดงาน | `done` | ✅ | ✅ | ✅ | ✅ |
-| งานซ้ำ | `duplicate` | ❌ | ❌ | ❌ | ❌ |
-| รออะไหล่ | `waiting_parts` | ❌ | ✅ | ✅ | ✅ |
+| name | value | requires_root_cause | count_in_mttr | include_in_ai | allow_save | allow_save_and_close |
+|---|---|:---:|:---:|:---:|:---:|:---:|
+| เสร็จสิ้น ปิดงาน | `done` | ✅ | ✅ | ✅ | ✅ | ✅ (locked on, see below) |
+| งานซ้ำ | `duplicate` | ❌ | ❌ | ❌ | ❌ | ✅ |
+| รออะไหล่ | `waiting_parts` | ❌ | ✅ | ✅ | ✅ | ✅ |
 
 All 3 are `is_system=True` — **the toggle route
 (`/options/ticket-result/{id}/toggle`) refuses to disable a system row**
@@ -2589,17 +2672,22 @@ silently dropped by the double-submit guard). Buttons sit on one row,
   .DONE`, computes `downtime_minutes` (same "always real elapsed time
   from creation, never the due_date" rule as before), and runs AI Mode
   indexing if `include_in_ai` is true.
-- **Only "บันทึก" is gated by a per-option flag (`allow_save`) — "บันทึกและ
-  ปิดงาน" is always allowed for every option**, reversed 2026-09-02 (see
-  the real-bug write-up below). `ticket_resolve()` rejects the request
-  server-side if the chosen option doesn't permit "บันทึก" (never trust
-  the client-side disabled button alone, same principle as every other
-  client/server dual-gated action in this app). The client-side mirror
-  lives in `ticket_detail.html`'s inline script: `#resultSelect`'s
-  `<option>`s carry `data-requires-rc`/`data-allow-save` attributes
+- **Both buttons are gated by their own per-option flag** — `allow_save`
+  for "บันทึก", `allow_save_and_close` for "บันทึกและปิดงาน". The latter
+  was briefly removed (2026-09-02, see the real-bug write-up below) then
+  reintroduced (2026-09-17, see "'บันทึกและปิดงาน' checkbox reintroduced"
+  further below) — the seeded `TicketResult.DONE` option is the one row
+  this can never be turned off for, which is what keeps "every ticket has
+  at least one way to close it" true even though it's admin-configurable
+  again. `ticket_resolve()` rejects the request server-side if the chosen
+  option doesn't permit the action attempted (never trust the client-side
+  disabled button alone, same principle as every other client/server
+  dual-gated action in this app). The client-side mirror lives in
+  `ticket_detail.html`'s inline script: `#resultSelect`'s `<option>`s
+  carry `data-requires-rc`/`data-allow-save`/`data-allow-close` attributes
   (populated from `ticket_result_options`, the enabled-only list passed
   into this route's context), and a `change`/`click` handler disables
-  "บันทึก" whenever the selected option doesn't allow it, and toggles
+  each button whenever the selected option doesn't allow it, and toggles
   `#rootCauseField`/`#preventiveActionField`'s `required` attribute based
   on both the selected option's flag *and* which button was actually
   clicked.
@@ -2645,6 +2733,10 @@ column not declared on the model) — no `DROP COLUMN` migration needed,
 though `ALTER TABLE ticket_result_options DROP COLUMN allow_save_and_close;`
 is safe to run if you want it gone.
 
+**Superseded 2026-09-17** — see "'บันทึกและปิดงาน' checkbox reintroduced"
+right below. The column is back on the model; a deployment that ran the
+optional `DROP COLUMN` above needs the migration in that section re-run.
+
 **Also fixed while tracing this**: removing the `btnClose` variable in
 `ticket_detail.html`'s JS left a stale reference
 (`[btnSave, btnClose].forEach(...)`) that would have thrown
@@ -2679,6 +2771,121 @@ user in their real browser after this, the next thing to check is
 whether the production container has actually been rebuilt
 (`docker compose up -d --build app`) since the commit that added it,
 since code-level testing found no bug in either search feature.
+
+### "บันทึกและปิดงาน" checkbox reintroduced (2026-09-17)
+
+**Real user request, explicitly reversing the 2026-09-02 decision above**:
+after seeing the finished "ปุ่มบันทึกและปิดงาน" indicator column (added
+the same session as a fixed, read-only checkmark, matching the
+2026-09-02 "always allowed, never configurable" rule), the user asked
+for it to become a real checkbox again — worried an admin could
+accidentally close a ticket via a non-final result (their own example:
+"รออะไหล่") when the work genuinely isn't done yet.
+
+**This is not simply undoing 2026-09-02 — the actual failure mode that
+reversal was protecting against still can't happen**, because this time
+the flag is admin-configurable *per option* except for one row that's
+hard-locked on:
+
+- `TicketResultOption.allow_save_and_close` (`Boolean`, default `True`)
+  is back, gating `action=save_and_close` in `ticket_resolve()` exactly
+  the way `allow_save` already gates `action=save` (reject server-side
+  if the selected option doesn't permit it — same "never trust the
+  client-side disabled button alone" boundary as everywhere else in this
+  app).
+- **The seeded `TicketResult.DONE` option ("เสร็จสิ้น ปิดงาน") can never
+  have this turned off** — `options_ticket_result_edit()` force-sets
+  `allow_save_and_close = True` for that one row regardless of what the
+  form submitted, and its checkbox in the edit modal renders `disabled`
+  + checked with an explanatory tooltip. This is what actually prevents
+  2026-09-02's failure mode (every option configured to refuse closing,
+  leaving no way to ever close a ticket) — as long as this one row can't
+  be touched, there's always at least one real closing path. The other
+  two built-ins (`งานซ้ำ`/`รออะไหล่`) are *not* protected this way — an
+  admin can restrict either one's "บันทึกและปิดงาน" (or a custom option's)
+  same as any other flag.
+- **UI**: the Settings table's 6th column (`settings.html`) went back to
+  a real checkbox in both the Add and Edit modals (`allow_save_and_close`,
+  labeled "เปิดใช้งานปุ่ม \"บันทึกและปิดงาน\""), and the table cell renders
+  a genuine checkmark/dash based on the live flag instead of the fixed
+  always-on checkmark from a few hours earlier the same day. `result_flag_
+  help('save_and_close')`'s popover copy (see "Explanation popovers"
+  above) was rewritten to describe this — no longer "always enabled for
+  every option, cannot be disabled."
+- **Client-side mirror**: `ticket_detail.html`'s `#resultSelect` `<option>`s
+  gained `data-allow-close` (alongside the pre-existing `data-requires-rc`/
+  `data-allow-save`), and `updateButtons()` now also disables
+  `#btnSaveAndClose` when the selected option's flag says no — same shape
+  `#btnSaveOnly`'s existing `allow_save` gating already used.
+
+**Tested**: `TestClient` against a temp SQLite DB — attempting to edit the
+seeded DONE option with `allow_save_and_close` unchecked leaves it `True`
+in the DB regardless; unchecking it on "รออะไหล่" persists `False`; a
+`save_and_close` submit against a ticket with `result=waiting_parts` is
+then rejected server-side (ticket stays open, no `TicketResolutionLog`
+row lying about a close that didn't happen) while a plain `save` on the
+same option still works (`allow_save` untouched); closing via `result=done`
+still succeeds unconditionally; `/settings?tab=options` renders the new
+checkbox markup. **Not tested**: the actual disabled-button behavior and
+tooltip in a live browser (no GUI display this session).
+
+DB migration (a fresh install's `create_all()` adds this column
+automatically; only needed for a deployment that already ran the
+`DROP COLUMN` this file's own 2026-09-02 write-up said was safe):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+ALTER TABLE ticket_result_options ADD COLUMN IF NOT EXISTS allow_save_and_close BOOLEAN DEFAULT TRUE NOT NULL;
+"
+```
+
+### Ticket result option management is now Manager-only (2026-09-17)
+
+**Real user question, part of the same IATF/claim-delay discussion as
+the "Claim-time KPI" write-up under "Dashboard chart carousel"**: since
+`count_in_mttr` (and the other flags on `TicketResultOption`) directly
+control what counts toward IATF MTTR/downtime reporting, who could
+actually edit them? Investigating found the three mutation routes
+(`options_ticket_result_new`/`_edit`/`_toggle`) had no `require_supervisor()`
+call of their own — every other genuinely sensitive Settings area (AI
+Mode, Backup & Restore, Data Purge, the verifier-signature toggle) does
+call it explicitly, so this looked like a real gap at first.
+
+**Correction, found while actually testing the fix, not assumed**:
+`AuthGuardMiddleware.SUPERVISOR_PREFIXES` in `main.py` already includes
+`"/settings"` as a whole — meaning the **entire** `/settings` path
+(every tab, not just this one) has been Manager-only at the middleware
+layer all along; a plain Admin-role account gets a 403 for `GET
+/settings` itself, before any route-level code ever runs. So this was
+never actually reachable by a non-Manager in practice — the "any admin
+can edit this" concern from the earlier discussion was based on an
+incomplete check (the route-level code, not the middleware layer) and
+doesn't hold up.
+
+**Fixed anyway, as defense-in-depth matching the rest of this file's own
+established convention** — nearly every `/settings/*` mutation route in
+`web.py` already calls `require_supervisor()` explicitly despite the
+blanket middleware gate already covering it (see e.g. `system_logo_upload`,
+`settings_ai_save`, `data_purge_execute`), and `settings.html` already
+wraps every genuinely sensitive Settings *section* in `{% if is_supervisor
+%}` even though only a Manager can ever load the page that section lives
+on (see the AI Mode tab, the Backup & Restore tab) — both purely
+self-documenting/future-proofing patterns, not something closing a live
+hole. The three ticket-result routes and the "ผลการดำเนินการ" card now
+match that same convention:
+- `options_ticket_result_new()`/`_edit()`/`_toggle()` all call
+  `require_supervisor(request, db)` at the top (the `toggle` route needed
+  a new `request: Request` parameter added to call it at all).
+- The whole "ผลการดำเนินการ" card + its Add/Edit modals in `settings.html`
+  are wrapped in `{% if is_supervisor %}...{% endif %}` — matching the AI
+  Mode / Backup & Restore tabs' own pattern right below it in the same
+  file.
+
+**Tested**: `TestClient` against a temp SQLite DB — a supervisor account
+sees the card and every `/settings` tab renders 200; a plain Admin
+account gets 403 for `GET /settings` (any tab) and for all three
+`/options/ticket-result/*` POST routes, while still reaching ordinary
+non-settings pages (`/tickets`) normally; the edit route still works
+correctly for a supervisor.
 
 ### "เปลี่ยนสถานะ" no longer reaches DONE
 
@@ -7880,9 +8087,9 @@ verifier override (still one org-wide default, unchanged); no
 
 ## Dashboard chart carousel
 
-Four-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend /
-Asset Status donut / Asset Type bar / Branch bar (the last one added
-2026-09-03, see below).
+Five-slide Bootstrap carousel in `dashboard.html` showing Ticket Trend /
+Asset Status donut / Asset Type bar / Branch bar / Claim-time-by-staff bar
+(added 2026-09-03 and 2026-09-17 respectively, see below).
 
 - **Default state**: auto-advancing, reset fresh on every login. `ride: false`
   in the markup only stops *Bootstrap's own* auto-start — the page's own
@@ -8038,6 +8245,75 @@ department, confirmed the rendered page's `CHART` JSON blob (found via
 browser (no GUI display this session) — confirm on a real machine that
 clicking a bar opens the modal with a correctly-rendered horizontal
 breakdown chart before relying on it.
+
+### Claim-time KPI (2026-09-17) — 5th slide, deliberately not an IATF number
+
+**Real user question, following a discussion about whether slow ticket-
+claiming affects IATF 16949 compliance and whether it can be gamed**: the
+user described a suspected real pattern — an admin delays claiming a
+ticket, then once they finally act, records it as "รออะไหล่" via "บันทึก"
+(which never sets `downtime_minutes` — see "Two actions on one resolve
+form") — and asked whether this "cheats" the reported downtime, and
+whether an internal (non-IATF) "time to claim" metric should exist
+alongside the real compliance numbers.
+
+**What investigating the actual code found, before building anything**:
+- `downtime_minutes` (the real IATF/MTTR number) is **not** gameable this
+  way — it's always computed as `now() − created_at` at the moment of
+  actual close (`ticket_resolve()`, action=`save_and_close`), regardless
+  of how long the ticket sat unclaimed or how many non-closing "บันทึก"
+  saves happened first. A slow claim still shows up in full once the
+  ticket is eventually closed under an option with `count_in_mttr=True`.
+  The real (much narrower) distortion is a **reporting-period
+  attribution** issue: a ticket left open across a month boundary won't
+  count toward *that* month's MTTR until it's actually closed, whichever
+  month that ends up being — not a way to make time vanish, just a way
+  for it to land in the "wrong" month.
+- The one genuine, structural lever that *can* permanently exclude
+  tickets from MTTR/downtime reporting is the `count_in_mttr` flag on
+  `TicketResultOption` itself (Settings → ตัวเลือก → ผลการดำเนินการ) —
+  see "Ticket result option management is now Manager-only" right below,
+  which locks this down.
+- `Ticket.assigned_at` already exists and is already stamped correctly on
+  every claim/assign/reassign path (`assignment.py`) — it was just never
+  surfaced in any report or dashboard before this. No schema change
+  needed to build this KPI, only a new aggregation + chart.
+
+**What shipped**: a 5th, **last** carousel slide, "เวลาเฉลี่ยก่อนมีคนรับงาน"
+— average hours from `Ticket.created_at` to `Ticket.assigned_at`, grouped
+by whoever claimed it, for tickets created this month with `assigned_at`
+set (an unclaimed ticket has no claim time yet, not a zero one). Sorted
+**slowest-first** server-side (`dashboard()` in `web.py`) so the person
+worth looking at is always the top bar, no client-side re-sort needed.
+**A horizontal bar chart, explicitly not a donut/pie** — the user asked
+for no pie chart here, and a per-staff ranking comparison is the actual
+point, which a donut can't show as legibly as a sorted bar can.
+
+- **Deliberately kept separate from the IATF metrics block just above it
+  in the same route** — this is an internal ops/behavior metric, not a
+  compliance number. It doesn't feed `count_in_mttr`, doesn't appear on
+  `/reports/tickets`, and doesn't affect `downtime_minutes` in any way —
+  its only job is to make a pattern of habitually slow claiming visible
+  at a glance, which the real (always-honest) downtime number can't
+  surface on its own since it's aggregated across everyone, not broken
+  out per person.
+- **Scoped to this month**, matching the branch chart's own scoping
+  right next to it in the same route, for the same "live snapshot, not
+  a historical report" reasoning.
+- Empty state (`renderEmptyChart()`) shows "ยังไม่มีใบแจ้งซ่อมที่ถูกรับใน
+  เดือนนี้" when nothing's been claimed yet this month — same pattern
+  every other carousel chart already uses.
+- **Carousel indicator count is now 5** (`data-bs-slide-to="0"` through
+  `"4"`) — see "Dashboard chart carousel" → "Don't add a new carousel
+  slide..." below for why this has to be updated by hand.
+
+**Tested**: `TestClient` against a temp SQLite DB — seeded a ticket
+claimed ~48h after creation and one claimed ~12 minutes after, plus one
+still-unclaimed ticket; the rendered `CHART.claim_time_by_staff` JSON
+blob correctly lists the slow claimer first (48.0 hours) ahead of the
+fast claimer (0.2 hours), and the unclaimed ticket contributes nothing
+to either. **Not tested**: the actual rendered bar chart and carousel
+slide order in a live browser (no GUI display this session).
 
 ## Long tables & scroll-to-top button
 
@@ -8964,9 +9240,8 @@ installer, just repointed at `{app}\Dashboard\...`).
 - Don't hardcode a check against `TicketResult.DUPLICATE` (or any other
   literal result string) anywhere new — see "Ticket result options
   (`TicketResultOption`)". Query the option's flags instead
-  (`requires_root_cause`/`count_in_mttr`/`include_in_ai`/`allow_save` —
-  there is no `allow_save_and_close`, closing is always allowed), using
-  `_mttr_excluded_result_values()`/
+  (`requires_root_cause`/`count_in_mttr`/`include_in_ai`/`allow_save`/
+  `allow_save_and_close`), using `_mttr_excluded_result_values()`/
   `_root_cause_excluded_result_values()` (NOT-IN, not IN, so a legacy
   pre-table `Ticket.result` value still counts/requires by default) as
   the pattern for any new report/aggregate. This whole redesign exists so
@@ -8977,11 +9252,48 @@ installer, just repointed at `{app}\Dashboard\...`).
   "Two actions on one resolve form". That flag only gates the closing
   action; "บันทึก" exists specifically for recording progress before the
   real cause is known yet.
-- Don't reintroduce an `allow_save_and_close` flag on `TicketResultOption`
-  — see "Real production bug (2026-09-02): 'บันทึกและปิดงาน' checkbox
-  reversal never landed". Explicit, confirmed user decision: every option
-  must always support closing, no exceptions, or a ticket could end up
-  with no way to close it at all. Only `allow_save` is admin-configurable.
+- **This one reversed again on 2026-09-17 — read the current text, not
+  an old memory of this rule.** `allow_save_and_close` is back on
+  `TicketResultOption` — see "Ticket result options" → "'บันทึกและปิดงาน'
+  checkbox reintroduced (2026-09-17)". Don't remove the column again on
+  the theory that the 2026-09-02 write-up settled this for good — the
+  user explicitly asked for the checkbox back, specifically to stop a
+  non-final result (e.g. "รออะไหล่") from being usable to close a ticket
+  by accident. What must never change is the other half of that
+  invariant: **the seeded `TicketResult.DONE` option's
+  `allow_save_and_close` must always be force-`True`**
+  (`options_ticket_result_edit()`'s `is_locked_done` check, and the
+  matching `disabled` checkbox in its edit modal) — that's what still
+  guarantees a ticket always has at least one real way to close it, the
+  exact thing the 2026-09-02 removal was protecting. Don't add that same
+  lock to the other two built-ins (`งานซ้ำ`/`รออะไหล่`) — only the DONE
+  row needs it; an admin restricting either of the others (or a custom
+  option) is the whole point of this reversal.
+- Don't remove `require_supervisor()` from `options_ticket_result_new()`/
+  `_edit()`/`_toggle()`, or drop the `{% if is_supervisor %}` wrap around
+  the "ผลการดำเนินการ" card in `settings.html` — see "Ticket result option
+  management is now Manager-only (2026-09-17)". The whole `/settings`
+  prefix is already Manager-only at the middleware level
+  (`AuthGuardMiddleware.SUPERVISOR_PREFIXES`), so these are defense-in-
+  depth matching this file's own established convention (nearly every
+  other `/settings/*` mutation route already does this), not something
+  protecting a currently-reachable hole — but removing them would still
+  be a real regression the moment that middleware entry ever changes.
+- Don't fold the claim-time-by-staff KPI (Dashboard's 5th carousel slide,
+  see "Claim-time KPI (2026-09-17)") into `count_in_mttr`/`downtime_minutes`
+  or any other IATF-facing number — it's a deliberately separate, internal
+  ops metric. Don't make it a pie/donut chart either — the user explicitly
+  asked for a bar chart, since a per-staff ranking comparison is the whole
+  point and a donut can't show that as legibly.
+- Don't use `data-bs-toggle="tooltip"` (hover) for a new explanatory
+  hint anywhere in the app — see "Explanation popovers (click, not
+  hover)". Every existing hover-tooltip was converted to
+  `data-bs-toggle="popover"` + `data-bs-trigger="focus"` +
+  `data-bs-content` at the user's explicit request, since a hover
+  tooltip's own mouse cursor sits on top of the text it explains on a
+  small modal. Plain short `title="..."` labels on ordinary icon buttons
+  are unaffected — only real multi-word explanations need to go through
+  the click-popover pattern.
 - Don't build a completion callback / continuation scriptblock's array of
   DOM-element variables (e.g. `[btnSave, btnClose].forEach(...)`) without
   re-checking that every named variable in that array is still declared
@@ -9075,7 +9387,7 @@ installer, just repointed at `{app}\Dashboard\...`).
   The indicator list is a fixed, hand-written sequence in the markup, not
   generated from a loop; a new slide with no matching indicator still
   shows up when cycled to, it just has no matching dot. The current count
-  is 4 (`0`-`3`); update the count in this file's own carousel writeup
+  is 5 (`0`-`4`); update the count in this file's own carousel writeup
   too if it changes.
 - Don't skip the empty-state fallback (`renderEmptyChart()` for a
   carousel chart, or a plain Jinja `{% else %}` message for a plain list
