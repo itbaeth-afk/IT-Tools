@@ -569,12 +569,22 @@ def _ask_due_date_month(token, chat_id, message_id, category: str,
     picking "ม.ค." in September), which _resolve_due_date's own rollover
     logic then silently resolved to NEXT YEAR's January -- a "ด่วน" ticket
     meant to be urgent ending up with a deadline ~4 months away with no
-    indication that happened. Building a rolling 12-month window starting
-    at the current month (wrapping into next year near December) instead
-    of a fixed Jan-Dec grid means every button shown is guaranteed to
-    resolve to the nearest real occurrence of that day/month, in
-    chronological order -- never a hidden trap into next year for a month
-    that reads as "already happened"."""
+    indication that happened.
+
+    Restricted to the CURRENT YEAR only (current month through December),
+    not a 12-month rolling window that wraps into next year (fixed
+    2026-09-17, real user report) -- the rolling window fixed the original
+    bug above but introduced a new confusion: near the end of the year the
+    button list mixed in several next-year months with no year shown on
+    the button label at all ("ม.ค."/"ก.พ." etc. look identical whether
+    they mean this year or next), so a reporter had no way to tell which
+    "ม.ค." button they were actually picking. Limiting the window to the
+    current year removes the ambiguity entirely, since every month shown
+    can only ever mean this year. The empty-list fallback below (current
+    month is December and `day` has already passed within it, so no month
+    is left in the current year that can hold it) is the one case that
+    still has to reach into next year -- there is genuinely no other valid
+    occurrence to offer."""
     _chat_state[chat_id] = {
         "flow": "new_ticket",
         "step": "due_month",
@@ -587,15 +597,23 @@ def _ask_due_date_month(token, chat_id, message_id, category: str,
     }
     today = date.today()
     valid_months = []
-    for offset in range(12):
-        total = today.month - 1 + offset
-        year = today.year + total // 12
-        month = total % 12 + 1
+    for month in range(today.month, 13):
         try:
-            if date(year, month, day) >= today:
+            if date(today.year, month, day) >= today:
                 valid_months.append(month)
         except ValueError:
             continue  # day doesn't exist in this month (e.g. 31 in April)
+    if not valid_months:
+        # Only reachable when today.month == 12 and `day` has already
+        # passed within December -- no month is left in the current year
+        # that can hold it, so fall back to the nearest next-year occurrence.
+        for month in range(1, 13):
+            try:
+                if date(today.year + 1, month, day) >= today:
+                    valid_months.append(month)
+                    break
+            except ValueError:
+                continue
     rows = [
         [{"text": _THAI_MONTHS[m], "callback_data": f"duem:{m}"}
          for m in valid_months[i:i + 3]]

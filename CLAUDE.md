@@ -3757,26 +3757,42 @@ Now a 3-step button flow in `telegram_bot.py`:
 3. `_ask_due_date_month()` (state `due_month`) — pick the month, Thai
    abbreviations `ม.ค.`…`ธ.ค.` (`duem:<month>`).
 
-**Month picker only offers a rolling 12-month window starting at the
-current month, not a fixed Jan-Dec grid (fixed 2026-09-01).** Real
-production report: the month step used to show all 12 months regardless
-of the current date, so picking an already-passed month (e.g. "ม.ค."
-while today is September) silently rolled forward to **next year's**
-January via `_resolve_due_date()`'s own rollover logic — a "ด่วน" ticket
-meant to be urgent ending up with a deadline ~4 months away, with no
-indication that happened. `_ask_due_date_month()` now builds the button
-list itself: starting at today's month, walk 12 month-offsets forward
-(wrapping into next year near December), keep only the ones where
-`date(year, month, day) >= today` (the already-chosen `day` from step 2
-might not even exist in a given month, e.g. 31 in April — skipped via
-the same `ValueError` catch `_resolve_due_date()` already uses). Every
-button shown is therefore guaranteed to resolve to the nearest real
-future occurrence, in chronological order — never a hidden trap into
-next year for a month that reads as "already happened". Verified with a
-standalone simulation across the September-mid-month, day-already-passed,
-and December 31st edge cases — never produces an empty button list (a
-day 1-28 exists in every month; the rolling 12-month window always
-contains at least one valid occurrence of any day 1-31 before wrapping).
+**Month picker only offers months in the CURRENT YEAR, from the current
+month through December — not a fixed Jan-Dec grid, and (as of
+2026-09-17) not a 12-month rolling window that wraps into next year
+either.** Two real production reports, in sequence:
+
+- **First (fixed 2026-09-01)**: the month step used to show all 12
+  months regardless of the current date, so picking an already-passed
+  month (e.g. "ม.ค." while today is September) silently rolled forward
+  to **next year's** January via `_resolve_due_date()`'s own rollover
+  logic — a "ด่วน" ticket meant to be urgent ending up with a deadline
+  ~4 months away, with no indication that happened. Fixed by building a
+  rolling 12-month window starting at the current month, wrapping into
+  next year near December.
+- **Second (fixed 2026-09-17)**: the rolling window above fixed the
+  first bug but introduced a new confusion the user reported directly —
+  near the end of the year the button list mixed in several next-year
+  months, and the button label (`ม.ค.`/`ก.พ.` etc.) never shows which
+  year it means, so a reporter had no way to tell "this ม.ค." (next
+  year, ~a few months away) apart from what looks like the exact same
+  button shown any other month of the year. Fixed by restricting the
+  window to the current year only: `_ask_due_date_month()` now walks
+  `range(today.month, 13)`, keeping only months where
+  `date(today.year, month, day) >= today` (the already-chosen `day`
+  from step 2 might not even exist in a given month, e.g. 31 in April —
+  skipped via the same `ValueError` catch `_resolve_due_date()` already
+  uses). Every button shown can therefore only ever mean the current
+  year — no ambiguity left to resolve.
+- **Fallback for the one case where the current year genuinely has no
+  valid month left**: if today is December and `day` has already
+  passed within it, `valid_months` from the current-year walk is empty
+  — `_ask_due_date_month()` then searches `range(1, 13)` against
+  `today.year + 1` and takes the first match, so the keyboard is never
+  empty. This is the only path that can still offer a next-year month;
+  it's unavoidable since there is no other valid occurrence to offer.
+  `_resolve_due_date()`'s own rollover logic resolves it to next year
+  correctly either way once tapped.
 
 **Year is never asked or typed.** `_resolve_due_date(day, month)` builds
 the date against the current year, rolling forward to next year if that
@@ -9159,11 +9175,17 @@ installer, just repointed at `{app}\Dashboard\...`).
   straight into a Gregorian `strptime`). Buttons only; year is always
   implicit, never typed.
 - Don't revert `_ask_due_date_month()` back to a fixed Jan-Dec 12-button
-  grid — see "Due-date picker (bot, ด่วน priority)". Showing an
-  already-passed month let a reporter silently pick a due date that
-  `_resolve_due_date()` rolled into next year with no indication that
-  happened, on a ticket marked urgent. The rolling-12-month-window logic
-  must stay; don't "simplify" it back to `range(1, 13)`.
+  grid, and don't bring back the 12-month rolling window that wraps into
+  next year either — see "Due-date picker (bot, ด่วน priority)". The
+  fixed-grid version let a reporter silently pick an already-passed
+  month that rolled into next year with no indication; the later
+  rolling-window fix stopped that but introduced a *different*,
+  user-reported confusion — next-year months mixed into the list with
+  no year shown on the button label, making one "ม.ค." indistinguishable
+  from another. The current-year-only window (`range(today.month, 13)`,
+  with a next-year fallback only when the current year has no valid
+  month left) is what actually removes the ambiguity — don't collapse it
+  back to either of the two earlier designs.
 - Don't send the bot's description prompt (`_ask_description`) as an edit
   of the prior button screen on its first entry — see "Description
   prompt (bot)". It must be `new_message=True` (a distinct new Telegram
