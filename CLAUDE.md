@@ -7175,22 +7175,63 @@ itself is untouched (still vendored verbatim, still has its own
 passes, since the process it's running in is already elevated by the
 time it starts.
 
-**Not fully verified end-to-end this session**: `Start-Process -Verb
-RunAs`'s consent prompt needs a real interactive desktop session to
-display at all — this session's own execution environment has none
-(confirmed: running the exact new command directly here completed
-without throwing, but no new elevated process ever actually appeared,
-consistent with no desktop being available to show the UAC dialog to in
-the first place, not evidence the command itself is wrong). The command
-syntax itself was verified directly (parses and runs without error), and
-the underlying mechanism (`Start-Process -Verb RunAs` from a hidden
-shim) is the standard, well-documented way Windows apps request
-elevation when they can't call `ShellExecute` directly — but confirm on
-a real desktop that the UAC prompt actually appears and the elevated
-console actually launches Win11Debloat before considering this fully
-closed.
+**Follow-up, same day: the first fix attempt above still didn't work —
+found and fixed the actual real bug.** The user reported the exact same
+symptom on the real, freshly-installed v5.6 build: clicking "Run
+anyway" produced no UAC prompt at all, nothing visible. This session's
+own tool shell turned out to share the same interactive desktop session
+(Session 1, the real active console session — confirmed directly via
+`query session` + `[Diagnostics.Process]::GetCurrentProcess().SessionId`,
+both showing `1`, and `Get-Process` finding the real running "Endpoint
+Smart Guard" processes in that same session), so this was reproducible
+and debuggable for real, not blocked by "no desktop" as first assumed.
+
+Isolated via a controlled marker-file test (an elevated command that
+writes a file, so success/failure can be checked without relying on
+seeing a window): running `Start-Process powershell -Verb RunAs
+-ArgumentList ...` directly from an interactive PowerShell session
+worked every time. Running the **exact same command**, nested inside a
+hidden shim spawned via Node's `child_process.spawn()` — the actual
+code path `runSmartClean()` uses — silently failed every time: the
+outer shim exited cleanly (code 0, no thrown error), but the elevated
+grandchild it was supposed to launch never appeared. Narrowed to the
+exact cause by testing 5 variants that independently toggled `detached`
+and `windowsHide`: **`detached: true` on the shim is what breaks its own
+nested `Start-Process -Verb RunAs` call** — every `detached: true`
+variant failed (marker file never written), every `detached: false`
+variant succeeded (marker file written correctly), and `windowsHide`
+made no difference in either direction. This machine's UAC is also
+configured to elevate without prompting (`ConsentPromptBehaviorAdmin =
+0`, confirmed via the registry) — which is why no visible consent
+dialog was ever expected here either way, but that setting is unrelated
+to the actual bug; the same `detached: true` breakage would silently
+swallow the elevation on a machine with a normal prompting UAC config
+too, just manifesting as "no UAC prompt at all" there instead.
+
+**Fixed for real**: removed `detached: true` from the shim's `spawn()`
+call (`child.unref()` removed alongside it, since it only matters
+for a detached child). The shim doesn't need to survive independently
+of this app's own lifetime — it only ever runs `Start-Process` and
+returns; the actual elevated process it launches via `-Verb RunAs` is
+already its own separate process tree regardless of whether the shim
+that requested it was detached.
 
 **Tested**: `npm run typecheck` and `npm run build` both pass clean.
+The fix's mechanism was verified directly and rigorously on this real
+machine (not guessed) — a marker-file write succeeded through the exact
+nested elevation pattern once `detached: true` was removed, and a
+`Start-Process -Verb RunAs`-elevated Notepad launched successfully as
+an independent sanity check of the underlying elevation mechanism
+itself. The real bundled `Win11Debloat.ps1` path was also run through
+the corrected spawn call directly (not just the marker-file toy case) —
+a new `conhost.exe` appeared at the matching timestamp, consistent with
+its console launching, though its own window/command-line details
+couldn't be read from a non-elevated query (a separate, expected
+cross-integrity-level visibility restriction, not itself a failure
+signal) — deliberately did not interact with its live interactive menu
+further, to avoid accidentally triggering a real system change on this
+dev machine. Confirm on the actual reporting machine that clicking "Run
+anyway" now genuinely opens Win11Debloat's console.
 
 ### Not yet built (beyond Phase 2)
 
@@ -10740,6 +10781,22 @@ installer, just repointed at `{app}\Dashboard\...`).
   (2026-09-18)" under "Endpoint Smart Guard: single unified program".
   There, `-Verb RunAs` (via a hidden shim, since Node's `spawn()` has no
   native equivalent) is the fix, not a mistake to avoid.
+- Don't add `detached: true` to `runSmartClean()`'s elevation-shim
+  `spawn()` call — see "SmartCleanAI required admin but never actually
+  asked for it" → its own follow-up under "Endpoint Smart Guard: single
+  unified program". Confirmed by direct, repeated, isolated testing (5
+  controlled variants, a marker-file write to prove actual execution,
+  not just "didn't throw"): `detached: true` on this specific shim
+  silently breaks its own nested `Start-Process -Verb RunAs` call —
+  the shim exits cleanly with no error, but the elevated process it's
+  supposed to launch simply never appears, no UAC prompt, nothing.
+  `windowsHide` made no difference either way; `detached` alone was the
+  one variable that mattered, confirmed with the process's own
+  `windowsHide: true` left in place and `detached` toggled independently.
+  The shim doesn't need `detached` to survive this app's own lifetime —
+  it only ever runs `Start-Process` and returns immediately; the real
+  elevated process it launches is already a separate process tree
+  either way.
 
 - Don't make item 7 (password) set `$needsRestart` or trigger
   `Show-RestartPrompt` — see "Item 7 (password) never restarts" under

@@ -22,7 +22,7 @@
 ; to the dashboard's own package.json or process-control-service's .csproj.
 
 #define MyAppName "IT Asset Sync"
-#define MyAppVersion "5.6"
+#define MyAppVersion "5.7"
 #define MyAppPublisher "IT Department"
 ; No longer bundled -- kept only so upgrade cleanup (InstallDelete below) can remove a leftover
 ; copy + its shortcuts from a machine that installed an older, collector-included version of this

@@ -136,8 +136,21 @@ export class WindowsSettingService {
   // Hidden`) is what actually issues the `Start-Process -Verb RunAs` call -- Node's `spawn()` has
   // no native equivalent to the Win32 "runas" ShellExecute verb, only `Start-Process`'s own
   // `-Verb RunAs` does, so a one-line PowerShell shim is the standard way to request it from a
-  // non-shell process. detached + unref so the console/GUI survives independently of this app's
-  // own lifetime, same as the original design.
+  // non-shell process.
+  //
+  // The shim is spawned WITHOUT `detached: true` -- confirmed by direct, repeated, isolated
+  // testing (5 variants toggling detached/windowsHide independently) that `detached: true` on
+  // THIS specific shim silently breaks its own nested `Start-Process -Verb RunAs` call: the outer
+  // shim still exits cleanly (code 0, no thrown error), but the elevated grandchild it's supposed
+  // to launch simply never appears -- no UAC prompt, no console, nothing, on a real machine with
+  // a real interactive desktop. `windowsHide` made no difference either way; `detached` alone was
+  // the one variable that mattered every time. This matches a real user report of exactly this
+  // symptom ("clicked Run, nothing happened -- not even a UAC prompt"). The shim itself is
+  // short-lived by design (it only ever runs `Start-Process` and returns), so it doesn't need
+  // `detached` to survive independently -- only the REAL elevated process launched via
+  // `-Verb RunAs` needs to (and does: a `Start-Process`-elevated process is its own new process
+  // tree entirely, outside of Node's, regardless of whether the shim that requested it was
+  // detached from this app).
   runSmartClean(): Promise<WindowsSettingResult> {
     if (!existsSync(this.smartCleanScriptPath)) {
       return Promise.resolve({ ok: false, error: 'script_missing' })
@@ -151,7 +164,7 @@ export class WindowsSettingService {
       const child = spawn(
         'powershell.exe',
         ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', elevateCommand],
-        { detached: true, stdio: 'ignore', windowsHide: true }
+        { stdio: 'ignore', windowsHide: true }
       )
       // Without this, a spawn failure that only surfaces asynchronously (e.g. powershell.exe not
       // resolvable on PATH in some locked-down environment) would emit an unhandled 'error' event
@@ -160,7 +173,6 @@ export class WindowsSettingService {
       // this is deliberately fire-and-forget (see the class-level comment on the old version) --
       // there's nothing left to report it to, so just make sure it can't take the app down.
       child.on('error', () => {})
-      child.unref()
       return Promise.resolve({ ok: true })
     } catch (err) {
       return Promise.resolve({ ok: false, error: toErrorMessage(err) })
