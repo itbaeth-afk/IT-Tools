@@ -332,6 +332,10 @@
       "avExpiry": "Antivirus expiry"
     },
     "noSerialBody": "The hardware fields above were read fine, but this machine's BIOS serial number and hardware UUID are both empty -- registration needs one of the two to identify this machine, so it's disabled until it can be read.",
+    "manualSuffix": "(manual)",
+    "manualSerialHint": "If a retry still doesn't find one, you can type an identifier by hand instead -- e.g. an asset tag sticker already on this machine. Make sure it's not the same as any other machine's.",
+    "manualSerialPlaceholder": "Type an asset tag or ID unique to this machine",
+    "manualSerialConfirm": "Use this number",
     "ownerTitle": "Owner",
     "stockOnly": "Register as stock (no owner yet)",
     "antivirusTitle": "Antivirus",

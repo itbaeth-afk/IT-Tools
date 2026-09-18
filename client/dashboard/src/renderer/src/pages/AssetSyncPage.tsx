@@ -116,6 +116,20 @@ export default function AssetSyncPage(): JSX.Element {
   // Populated from the same diagnostic detail getAssetSystemInfoDiagnostic() already returns for
   // this exact case ("BIOS serial + UUID both empty/blank").
   const [missingSerialDetail, setMissingSerialDetail] = useState<string | null>(null)
+  // Real user follow-up: on old hardware, the auto-detect fallback chain (BIOS serial, then
+  // Win32_ComputerSystemProduct.UUID) can come up genuinely empty -- there must still be SOME way
+  // to register the machine, not a hard dead end. `manualSerialInput` is what the technician types
+  // in that specific case; confirming it (handleConfirmManualSerial below) folds it straight into
+  // `systemInfo.SerialNumber` itself, so every other piece of code (canSubmit, handleSubmit,
+  // handleSync, the hardware card's own Serial Number row) keeps working completely unchanged --
+  // it has no idea the value came from a human instead of WMI. `isManualSerial` only exists to
+  // append a small "(manual)" note to that one displayed row, so it's clear later this wasn't
+  // read from the hardware itself. This is a human DECIDING a value, not this app silently
+  // fabricating one on its own -- the two are different (see assetInfoService.ts's own comment on
+  // why an auto-fabricated serial was rejected as a design choice; a technician-entered one, with
+  // an explicit warning about picking something unique, is a different, sanctioned escape valve).
+  const [manualSerialInput, setManualSerialInput] = useState('')
+  const [isManualSerial, setIsManualSerial] = useState(false)
   const [serverState, setServerState] = useState<ServerState>({ phase: 'loading' })
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [submitState, setSubmitState] = useState<SubmitState>({ phase: 'idle' })
@@ -200,6 +214,8 @@ export default function AssetSyncPage(): JSX.Element {
       setLoadError(null)
       setLoadErrorDetail(null)
       setMissingSerialDetail(null)
+      setManualSerialInput('')
+      setIsManualSerial(false)
       // Local hardware info (WMI, via getSystemInfo()) never touches the server -- fetch and
       // display it on its own first, so it always renders even if the server below is
       // unreachable or not yet configured.
@@ -256,6 +272,21 @@ export default function AssetSyncPage(): JSX.Element {
     } else {
       setSyncState({ phase: 'error', message: result.message })
     }
+  }
+
+  // See manualSerialInput's own comment above for why this exists. Folds the typed value straight
+  // into systemInfo.SerialNumber -- once this resolves, every other reader of that field (the
+  // hardware card's own row, canSubmit, handleSubmit, handleSync) already behaves correctly with
+  // no further change, since as far as they're concerned a real serial simply arrived late.
+  const handleConfirmManualSerial = async (): Promise<void> => {
+    const value = manualSerialInput.trim()
+    if (!value || !systemInfo) return
+    const updatedInfo = { ...systemInfo, SerialNumber: value }
+    setSystemInfo(updatedInfo)
+    setIsManualSerial(true)
+    setServerState({ phase: 'loading' })
+    const result = await loadServerData(updatedInfo)
+    setServerState(result)
   }
 
   // Employee auto-fill: overwrites Department/Branch/Email/Phone/TelegramChatId with whatever
@@ -406,7 +437,15 @@ export default function AssetSyncPage(): JSX.Element {
       <div className="glass-panel p-5">
         <h2 className="mb-3 text-sm font-semibold text-ink-900">{t('assetSync.hardwareTitle')}</h2>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
-          <InfoRow icon={Fingerprint} label={t('assetSync.fields.serialNumber')} value={systemInfo.SerialNumber} />
+          <InfoRow
+            icon={Fingerprint}
+            label={t('assetSync.fields.serialNumber')}
+            value={
+              systemInfo.SerialNumber && isManualSerial
+                ? `${systemInfo.SerialNumber} ${t('assetSync.manualSuffix')}`
+                : systemInfo.SerialNumber
+            }
+          />
           <InfoRow
             icon={MonitorSmartphone}
             label={t('assetSync.fields.model')}
@@ -451,6 +490,27 @@ export default function AssetSyncPage(): JSX.Element {
             <RefreshCw size={15} />
             {t('assetSync.retry')}
           </button>
+
+          <div className="mt-1 flex flex-col gap-2 rounded-2xl border border-white/50 bg-white/40 p-3">
+            <p className="text-xs text-ink-500">{t('assetSync.manualSerialHint')}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={manualSerialInput}
+                onChange={(e) => setManualSerialInput(e.target.value)}
+                placeholder={t('assetSync.manualSerialPlaceholder')}
+                className="min-w-[220px] flex-1 rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void handleConfirmManualSerial()}
+                disabled={!manualSerialInput.trim()}
+                className="flex items-center gap-2 rounded-2xl bg-ink-900 px-4 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+              >
+                {t('assetSync.manualSerialConfirm')}
+              </button>
+            </div>
+          </div>
         </div>
       ) : (
         <>

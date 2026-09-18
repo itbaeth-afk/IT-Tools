@@ -7076,6 +7076,62 @@ normally, with only "Serial number" itself reading "-", and that the
 owner-section notice (not a full-page blank) explains why registration
 is disabled.
 
+### Manual serial entry — a real escape valve for genuinely blank hardware (2026-09-18, same day)
+
+**Real user follow-up, same session**: "fix it so there's SOME way to
+identify the owner regardless — some old machines just don't report it,
+but there still has to be something that can identify the machine."
+Confirmed this is a real, non-hypothetical gap for this org, not an edge
+case worth leaving as a hard dead end.
+
+**Added, inside the exact notice block the previous fix above just
+introduced**: a text input + "ใช้หมายเลขนี้" (Use this number) button, for
+when even a retry can't get WMI to read a serial. `handleConfirmManualSerial()`
+folds the typed value straight into `systemInfo.SerialNumber` itself
+(`setSystemInfo({...systemInfo, SerialNumber: value})`) rather than
+threading a second, parallel "effective serial" value through
+`canSubmit`/`handleSubmit`/`handleSync`/the hardware card's own Serial
+Number row — once folded in, every one of those already works
+correctly with zero further change, since as far as they're concerned a
+real serial simply arrived (a little late). `isManualSerial` only exists
+to append a small "(กรอกเอง)"/"(manual)" note to that one displayed row
+afterward, so it stays clear later this value didn't come from the
+hardware itself. Confirming also immediately triggers the normal
+`loadServerData()` call (owner lookup, department/branch/employee list)
+with the now-non-empty serial, so the page falls straight through to the
+ordinary owner section instead of staying on the notice.
+
+**Deliberately a human decision, not this app fabricating a value on
+its own** — `assetInfoService.ts`'s own existing comment already
+explains why `getAssetSystemInfoDiagnostic()` never invents a
+`SerialNumber`: there's no way for *software* to guess a value that's
+guaranteed unique across the fleet. A *technician*, on the other hand,
+can look at the physical machine and choose something that actually is
+unique (a printed asset-tag sticker already on the case, an org-assigned
+inventory number, etc.) — the hint text next to the input says exactly
+this, and warns explicitly that whatever's typed must not collide with
+another machine's value. `Asset.serial_number` has no DB-uniqueness
+constraint (confirmed via `models.py` — it's `index=True` only), so a
+collision wouldn't crash anything, but it would make `_get_asset()`/
+`_submit()` treat the two physical machines as the same asset server-side
+— a real, if survivable, mistake this hint exists to head off, not
+something the app can validate for uniqueness itself (it has no visibility
+into what other machines' serials are).
+
+**Both this and the previous fix's state reset on retry** — `manualSerialInput`/
+`isManualSerial` are cleared alongside `loadError`/`missingSerialDetail`
+at the top of the load effect, so a `retryCount` bump (the notice's own
+retry button) always starts from a clean slate if the auto-read
+genuinely succeeds this time.
+
+**Tested**: `npm run typecheck` and `npm run build` both pass clean.
+**Not tested**: the actual manual-entry flow in a live browser (no GUI
+display this session) — confirm on a real machine with a genuinely
+blank serial that typing a value and confirming actually reaches the
+owner section, that the hardware card's Serial Number row then shows
+the typed value with the "(manual)" note, and that submitting actually
+registers the asset under that value.
+
 ### SmartCleanAI required admin but never actually asked for it (2026-09-18, same day)
 
 **Real user follow-up, same session, after rebuilding with the
@@ -10993,6 +11049,21 @@ installer, just repointed at `{app}\Dashboard\...`).
   missing serial should only disable the owner/registration section
   below it (`canSubmit` already requires `systemInfo?.SerialNumber`),
   never the whole page.
+- Don't remove the manual-serial-entry fallback (the text input +
+  "ใช้หมายเลขนี้" button inside the missing-serial notice) — see "Manual
+  serial entry — a real escape valve for genuinely blank hardware
+  (2026-09-18)". This is a real, requested requirement for old hardware
+  at this org, not a nice-to-have. Don't confuse it with auto-fabricating
+  a serial in `assetInfoService.ts` either (still explicitly rejected,
+  unchanged) — the difference is *who* decides the value: software
+  guessing one has no way to keep it unique across the fleet, a
+  technician looking at the physical machine does.
+- Don't thread a second "effective serial" value through `canSubmit`/
+  `handleSubmit`/`handleSync` for the manual-entry case above —
+  `handleConfirmManualSerial()` folds the typed value straight into
+  `systemInfo.SerialNumber` itself, so every existing reader of that
+  field keeps working unchanged. Introducing a parallel value would mean
+  updating every one of those call sites to check both.
 - Don't port Windows Config's registry/WMI-writing approach (elevation
   checks, restart tracking, the old 2-tab layout) into the new unified
   app — see "Endpoint Smart Guard: single unified program" → "Phase 2
