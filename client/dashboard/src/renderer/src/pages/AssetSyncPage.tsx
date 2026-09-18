@@ -221,10 +221,12 @@ export default function AssetSyncPage(): JSX.Element {
       // unreachable or not yet configured.
       const { info, error } = await window.api.assetSync.getSystemInfo()
       if (cancelled) return
-      // Only a genuinely empty `info` (the script itself errored/timed out, or its output wasn't
-      // valid JSON) is a real dead end with nothing to show. A present `info` with an empty
-      // SerialNumber still has every OTHER field to display -- see missingSerialDetail's own
-      // comment above for why that case must not blank the whole page the same way.
+      // `info` should never actually be null in practice now -- getAssetSystemInfoDiagnostic()
+      // returns a blank-but-usable fallback object (PCName/CurrentUser filled in without WMI,
+      // everything else empty) on a total read failure specifically so that case falls through to
+      // the SAME missing-serial notice (manual entry included) as "WMI ran fine but the serial
+      // itself is blank", rather than this branch's own dead-end error screen. Kept as a defensive
+      // fallback regardless -- never trust that the main process always behaves as documented.
       if (!info) {
         setLoadError(t('assetSync.errors.noSerial'))
         setLoadErrorDetail(error ?? null)

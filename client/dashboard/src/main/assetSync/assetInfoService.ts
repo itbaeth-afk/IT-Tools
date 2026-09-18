@@ -195,14 +195,51 @@ function excerpt(s: string): string {
 // can genuinely vary a lot machine to machine, and there's no way to know in advance which
 // specific class is the slow one without being at that exact machine.
 //
-// Raised to 60s on explicit follow-up request: this read feeds asset REGISTRATION (who owns this
-// machine) -- the user was clear that giving up early here is worse than waiting, since without
-// it there's no way to register the machine at all. Costs nothing on a fast machine (already
-// finishes in a few seconds either way, see above); the loading screen's spinner (AssetSyncPage.tsx)
-// is what keeps this from reading as "frozen" during a long wait on a genuinely slow machine. Not
-// unbounded -- a truly hung (not just slow) WMI call still needs to end eventually so the retry
-// button has something to retry, rather than leaving the UI stuck with zero recourse forever.
-const ASSET_INFO_TIMEOUT_MS = 60000
+// Raised to 60s first, on explicit follow-up request: this read feeds asset REGISTRATION (who
+// owns this machine) -- the user was clear that giving up early here is worse than waiting, since
+// without it there's no way to register the machine at all. Raised again to 30 minutes, same day,
+// on a further follow-up -- the reporting machine's own real completion time is unknown (it was
+// killed at the old 15s ceiling before it could finish, so there's no way to know if it needed
+// 16s or 200s), and rather than keep guessing a specific number, a generous ceiling plus the
+// fallback info object below (which lets the technician switch to manual entry at any point, not
+// just once this finally gives up) covers this properly instead. Settled at 15 minutes (down from
+// an initial 30) on the same day's immediate follow-up -- 30 minutes was judged too long a wait
+// before the manual-entry fallback kicks in. Costs nothing on a fast machine (already finishes in
+// a few seconds either way, see above); the loading screen's spinner (AssetSyncPage.tsx) is what
+// keeps this from reading as "frozen" during a long wait. Still not literally unbounded -- a truly
+// hung (not just slow) WMI call must still end eventually so there's a defined point where the
+// manual fallback below takes over.
+const ASSET_INFO_TIMEOUT_MS = 15 * 60 * 1000
+
+// Used whenever the WMI read fails entirely (exec error/timeout, or unparseable output) -- see
+// getFallbackPcName()/getFallbackCurrentUser()'s own doc comment below for why these two fields
+// specifically have a safe non-WMI fallback and SerialNumber never does. Returning this instead of
+// a bare `info: null` is what lets AssetSyncPage.tsx's existing missing-serial notice (manual
+// serial entry included) take over on a total failure too, exactly like it already does for the
+// "WMI ran fine but the serial itself is blank" case -- a real, explicit user request: after the
+// timeout above is reached, the technician should be able to fall back to typing an identifier by
+// hand rather than being stuck on a dead-end error with only a retry button.
+function fallbackInfoOnReadFailure(): AssetSystemInfo {
+  return {
+    PCName: getFallbackPcName(),
+    SerialNumber: '',
+    Brand: '',
+    Model: '',
+    Mainboard: '',
+    BIOSVersion: '',
+    CPU: '',
+    CPUGen: '',
+    GPU: '',
+    RAM: '',
+    RAMSlots: '',
+    Storage: '',
+    OS: '',
+    OSBuild: '',
+    WindowsActivation: '',
+    MacAddress: '',
+    CurrentUser: getFallbackCurrentUser()
+  }
+}
 
 export function getAssetSystemInfoDiagnostic(): Promise<AssetSystemInfoDiagnostic> {
   return new Promise((resolve) => {
@@ -216,10 +253,10 @@ export function getAssetSystemInfoDiagnostic(): Promise<AssetSystemInfoDiagnosti
         if (error) {
           const killed = (error as { killed?: boolean; signal?: string }).killed || error.message.includes('ETIMEDOUT')
           const reason = killed
-            ? `powershell.exe did not finish within ${ASSET_INFO_TIMEOUT_MS / 1000}s (killed/timed out)`
+            ? `powershell.exe did not finish within ${ASSET_INFO_TIMEOUT_MS / 60000} minutes (killed/timed out)`
             : `powershell.exe exited with an error: ${error.message}`
           const stderrExcerpt = stderr && stderr.trim() ? ` -- stderr: ${excerpt(stderr)}` : ''
-          resolve({ info: null, error: `${reason}${stderrExcerpt}` })
+          resolve({ info: fallbackInfoOnReadFailure(), error: `${reason}${stderrExcerpt}` })
           return
         }
         try {
@@ -235,7 +272,7 @@ export function getAssetSystemInfoDiagnostic(): Promise<AssetSystemInfoDiagnosti
           resolve({ info })
         } catch (err) {
           resolve({
-            info: null,
+            info: fallbackInfoOnReadFailure(),
             error: `powershell.exe ran and exited 0, but its output wasn't valid JSON (${
               err instanceof Error ? err.message : String(err)
             }) -- output: ${excerpt(stdout)}`

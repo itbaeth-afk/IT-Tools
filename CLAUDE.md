@@ -7343,7 +7343,7 @@ re-login → confirm the app does NOT auto-launch → manually reopen it →
 confirm it now shows up in Windows' Startup Apps list again) — no
 real reboot cycle available this session; confirm on a real machine.
 
-### System Info's local WMI read timeout raised 15s → 60s (2026-09-18, same day)
+### System Info's local WMI read timeout raised 15s → 15 minutes, with a manual-entry fallback on total failure too (2026-09-18, same day)
 
 **Real user report, with the new diagnostic detail line actually doing
 its job**: "Technical detail: powershell.exe did not finish within 15s
@@ -7360,20 +7360,52 @@ single one completed in a few seconds at most, nowhere near 15s. This
 machine genuinely isn't the slow one; the real report is from a
 different, actually-old machine this session has no access to, so the
 specific slow WMI class on *that* machine couldn't be identified
-directly.
+directly — meaning any specific timeout number chosen here is a guess,
+not a measured value.
 
-**Fixed, twice, following a real-time follow-up from the user**: first
-raised `timeout` on the `execFile()` call from 15s to 30s. The user then
-clarified this page must not give up early at all if it can be helped —
-the whole point of this read is registering the machine's owner, so
-waiting longer is strictly better than failing fast when the read would
-have succeeded given more time. Raised again to **60s**
-(`ASSET_INFO_TIMEOUT_MS`, a named constant now instead of a bare
-literal, referenced by both the `execFile()` call and the timeout
-message text so they can't drift out of sync). Still bounded, not
-unbounded — a genuinely hung (not just slow) WMI call must still end
-eventually so the retry button has something to actually retry, rather
-than the UI having zero recourse forever.
+**Went through several rounds with the user in real time, settling on a
+combined fix rather than one specific number**:
+1. First raised `timeout` on the `execFile()` call from 15s to 30s.
+2. The user clarified this page must not give up early at all if it can
+   be helped — the whole point of this read is registering the
+   machine's owner, so waiting longer is strictly better than failing
+   fast when the read would have succeeded given more time. Raised to
+   60s.
+3. Asked directly whether 60s was actually enough — honestly answered
+   no, since the real reporting machine's own true completion time is
+   unknown (it was killed at the old 15s ceiling before it could
+   finish, so there's no way to know if it needed 16s or 200s).
+4. Settled on 30 minutes (`ASSET_INFO_TIMEOUT_MS`, a named constant
+   referenced by both the `execFile()` call and the timeout message
+   text so they can't drift out of sync) **plus** a real fallback path
+   for once even that's exceeded — see below — rather than continuing
+   to guess a single number that might just repeat the same report at a
+   new ceiling.
+5. Immediate same-day follow-up: 30 minutes was judged too long a wait
+   before the manual-entry fallback actually kicks in — brought back
+   down to **15 minutes**. The fallback path (below) is what actually
+   does the load-bearing work here regardless of the exact number, so
+   shortening the ceiling only ever means reaching that fallback sooner
+   on a machine that's going to hit it anyway.
+
+**The fallback, the actual point of the final design**: on a total read
+failure (exec error/timeout, or unparseable output), `getAssetSystemInfoDiagnostic()`
+now resolves a **blank-but-usable fallback `AssetSystemInfo`** (a new
+`fallbackInfoOnReadFailure()` — `PCName`/`CurrentUser` filled in via the
+already-existing, previously-unused `getFallbackPcName()`/
+`getFallbackCurrentUser()` helpers, which read `os.hostname()`/
+`os.userInfo()` directly with no WMI round-trip at all; every other
+field blank) instead of a bare `info: null`. This is what actually lets
+`AssetSyncPage.tsx`'s existing missing-serial notice — manual serial
+entry included, see "Manual serial entry — a real escape valve for
+genuinely blank hardware" above — take over on a **total** failure too,
+exactly like it already did for "WMI ran fine but the serial itself is
+blank." No renderer changes were needed at all: `AssetSyncPage.tsx`'s
+`if (!info.SerialNumber)` branch already existed and already does the
+right thing the moment `info` stops being `null`. The page's own
+`if (!info)` full-page-error branch is kept as a defensive fallback
+(never trust that main always behaves exactly as documented) but should
+never actually trigger in practice now.
 
 **A related, smaller real gap found in the same investigation**: the
 page's own `loading` screen — shown for the whole duration of this now-
@@ -7381,17 +7413,16 @@ much-longer possible wait — was a single static text line with **no
 spinner or any other animation at all**, exactly the kind of screen a
 user watching a long wait would reasonably read as frozen. Added the
 same `<RefreshCw className="animate-spin" />` icon this page already
-uses in its `serverLoading`/`syncing` states, so a slow-but-genuinely-
-working machine now visibly shows it's still doing something for the
-whole 60s ceiling, not just during the first few seconds.
+uses in its `serverLoading`/`syncing` states.
 
 **Tested**: `npm run typecheck` and `npm run build` both pass clean.
-**Not tested**: whether 60s is actually enough for the real reporting
-machine's own slow WMI call(s) — that machine wasn't available to this
-session to confirm directly; the fix is a reasoned, bounded increase
-based on the diagnostic detail line's own message (a hard kill at a
-fixed ceiling, not evidence any specific call is *infinitely* hung),
-not a guaranteed fix for every possible slow-hardware case.
+**Not tested**: the actual end-to-end fallback flow on a real machine
+whose WMI read genuinely fails (no such machine available this
+session) — confirm that after 15 minutes (or immediately via a
+simulated failure), the missing-serial notice with manual entry
+actually appears instead of a dead-end error, and that a manually
+typed serial then flows through to a successful registration exactly
+like the "blank serial" case already does.
 
 ### Not yet built (beyond Phase 2)
 
@@ -10983,16 +11014,18 @@ installer, just repointed at `{app}\Dashboard\...`).
   login item, since none of those are the admin choosing to keep the
   app off.
 - Don't lower `assetInfoService.ts`'s `ASSET_INFO_TIMEOUT_MS` back down
-  to 15s (or hardcode a bare `15000`/`30000` literal on the `execFile()`
-  call again) — see "System Info's local WMI read timeout raised 15s →
-  60s". A real user report hit this exact ceiling on a genuinely slower
-  machine even though every individual WMI call (and the full combined
-  script) ran in a few seconds on a normal one — and the explicit
-  follow-up ask was that this page must not give up early at all if it
-  can be helped, since the read feeds asset *registration*. 60s is
-  still a bounded ceiling, not unbounded — keep it that way so a truly
-  hung (not just slow) call still ends and leaves the retry button
-  something to retry, but don't shrink it back down without a real
+  to 15s/30s/60s (or hardcode a bare literal on the `execFile()` call
+  again) — see "System Info's local WMI read timeout raised 15s → 15
+  minutes". A real user report hit the old 15s ceiling on a genuinely
+  slower machine even though every individual WMI call (and the full
+  combined script) ran in a few seconds on a normal one — and the
+  explicit follow-up ask was that this page must not give up early at
+  all if it can be helped, since the read feeds asset *registration*.
+  It's currently **15 minutes** (down from an initial 30, per the same
+  day's immediate follow-up that 30 was too long a wait) — still a
+  bounded ceiling, not unbounded, so a truly hung (not just slow) call
+  still ends and reaches `fallbackInfoOnReadFailure()`'s manual-entry
+  escape valve — but don't shrink it back toward seconds without a real
   reason to.
 - Don't let `AssetSyncPage.tsx`'s `loading` screen go back to a plain
   static text line with no spinner — see the same section. With the
