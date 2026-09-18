@@ -91,12 +91,20 @@ export interface OwnershipConflict {
   branch: string | null
 }
 
+// Always carries *why* when info is null/incomplete, instead of collapsing every local WMI-read
+// failure into a single generic "could not read this machine's serial number" -- see
+// assetInfoService.ts's getAssetSystemInfoDiagnostic() for what each case actually means.
+export interface AssetSystemInfoDiagnostic {
+  info: AssetSystemInfo | null
+  error?: string
+}
+
 export type ExecResult<T> =
   | ({ ok: true } & T)
   | { ok: false; error: string; message?: string; current_owner?: OwnershipConflict }
 
 export interface AssetSyncApi {
-  getSystemInfo: () => Promise<AssetSystemInfo | null>
+  getSystemInfo: () => Promise<AssetSystemInfoDiagnostic>
   getOptions: () => Promise<ExecResult<AssetSyncOptions>>
   getAsset: (serial: string) => Promise<ExecResult<{ asset: ExistingAssetRecord | null }>>
   submit: (data: AssetSubmitData) => Promise<ExecResult<Record<string, never>>>

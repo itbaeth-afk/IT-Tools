@@ -345,8 +345,10 @@
     "sync": "Sync latest",
     "syncing": "Syncing...",
     "syncSuccess": "Synced",
+    "retry": "Retry",
     "errors": {
       "noSerial": "Could not read this machine's serial number.",
+      "detailPrefix": "Technical detail:",
       "serverUnreachable": "Could not reach the server. Check the Central server settings.",
       "notConfigured": "Central server is not configured yet. Set it up in Settings first.",
       "unauthorized": "This device's Api Key isn't valid anymore. Ask an IT Manager to generate a new one and import the file again in Settings.",
@@ -400,9 +402,9 @@
     },
     "smartClean": {
       "title": "SmartCleanAI",
-      "subtitle": "Downloads and runs Win11Debloat in a new console window.",
+      "subtitle": "Runs Win11Debloat (bundled with this app) in a new console window.",
       "run": "Run SmartCleanAI",
-      "confirm": "This downloads and runs third-party code with admin rights. Continue?",
+      "confirm": "This runs third-party code with admin rights. Continue?",
       "confirmButton": "Run anyway"
     }
   }

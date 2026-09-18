@@ -12,7 +12,7 @@ import { programsToCsv } from './systemInfo/programsExporter'
 import { EndpointBridge } from './endpointBridge/endpointBridge'
 import { EndpointBridgeConfigService } from './endpointBridge/endpointBridgeConfig'
 import { AssetSyncClient } from './assetSync/assetSyncClient'
-import { getAssetSystemInfo } from './assetSync/assetInfoService'
+import { getAssetSystemInfoDiagnostic } from './assetSync/assetInfoService'
 import { runDailyAssetSyncIfDue } from './assetSync/dailyAssetSync'
 import { WindowsSettingService } from './windowsSetting/windowsSettingService'
 import type { AssetSubmitData } from '@shared/assetSync'
@@ -711,7 +711,7 @@ if (!gotSingleInstanceLock) {
       }
     })
 
-    ipcMain.handle('assetSync:get-system-info', () => getAssetSystemInfo())
+    ipcMain.handle('assetSync:get-system-info', () => getAssetSystemInfoDiagnostic())
     ipcMain.handle('assetSync:get-options', () => assetSyncClient.getOptions())
     ipcMain.handle('assetSync:get-asset', (_e, serial: string) => assetSyncClient.getAsset(serial))
     ipcMain.handle('assetSync:submit', (_e, data: AssetSubmitData) => assetSyncClient.submit(data))

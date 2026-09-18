@@ -161,7 +161,33 @@ $result = [PSCustomObject]@{
 ConvertTo-Json -InputObject $result -Compress
 `
 
-export function getAssetSystemInfo(): Promise<AssetSystemInfo | null> {
+// Real user report (2026-09-18): "Could not read this machine's serial number" was a dead end --
+// every failure (the powershell.exe call itself erroring/timing out, a malformed JSON result, or
+// a genuinely-empty SerialNumber+UUID) used to collapse into the exact same generic message, with
+// nothing captured anywhere to tell which one actually happened. `getAssetSystemInfoDiagnostic()`
+// is the one real source of truth now -- it always returns *why*, not just null -- and
+// `getAssetSystemInfo()` below is kept only as a thin, diagnostic-discarding wrapper for the two
+// callers (dailyAssetSync.ts, and any future one) that never show a user-facing error message and
+// have nothing useful to do with the detail anyway.
+export interface AssetSystemInfoDiagnostic {
+  info: AssetSystemInfo | null
+  // Populated whenever info is null: 'exec_error' (powershell.exe itself failed to run or timed
+  // out -- stderr excerpt, if any, appended), 'parse_error' (it ran and exited 0, but stdout
+  // wasn't valid JSON -- a stdout excerpt is appended so a stray warning/banner printed before the
+  // JSON is visible), or a plain message when info came back but with no usable SerialNumber
+  // (WMI ran fine, but this machine's BIOS serial AND Win32_ComputerSystemProduct.UUID are both
+  // blank/placeholder -- genuinely nothing to read, not a code failure).
+  error?: string
+}
+
+const MAX_DIAGNOSTIC_EXCERPT = 500
+
+function excerpt(s: string): string {
+  const trimmed = s.trim()
+  return trimmed.length > MAX_DIAGNOSTIC_EXCERPT ? trimmed.slice(0, MAX_DIAGNOSTIC_EXCERPT) + '…' : trimmed
+}
+
+export function getAssetSystemInfoDiagnostic(): Promise<AssetSystemInfoDiagnostic> {
   return new Promise((resolve) => {
     const env = { ...process.env }
     delete env.ELECTRON_RUN_AS_NODE
@@ -169,19 +195,43 @@ export function getAssetSystemInfo(): Promise<AssetSystemInfo | null> {
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', ASSET_SYSTEM_INFO_SCRIPT],
       { env, timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
-      (error, stdout) => {
+      (error, stdout, stderr) => {
         if (error) {
-          resolve(null)
+          const killed = (error as { killed?: boolean; signal?: string }).killed || error.message.includes('ETIMEDOUT')
+          const reason = killed
+            ? 'powershell.exe did not finish within 15s (killed/timed out)'
+            : `powershell.exe exited with an error: ${error.message}`
+          const stderrExcerpt = stderr && stderr.trim() ? ` -- stderr: ${excerpt(stderr)}` : ''
+          resolve({ info: null, error: `${reason}${stderrExcerpt}` })
           return
         }
         try {
-          resolve(JSON.parse(stdout.trim()) as AssetSystemInfo)
-        } catch {
-          resolve(null)
+          const info = JSON.parse(stdout.trim()) as AssetSystemInfo
+          if (!info.SerialNumber) {
+            resolve({
+              info,
+              error:
+                "WMI ran successfully, but this machine's BIOS serial number and hardware UUID are both empty/blank -- there is genuinely nothing to read (common on some VMs or bare-motherboard builds)."
+            })
+            return
+          }
+          resolve({ info })
+        } catch (err) {
+          resolve({
+            info: null,
+            error: `powershell.exe ran and exited 0, but its output wasn't valid JSON (${
+              err instanceof Error ? err.message : String(err)
+            }) -- output: ${excerpt(stdout)}`
+          })
         }
       }
     )
   })
+}
+
+export async function getAssetSystemInfo(): Promise<AssetSystemInfo | null> {
+  const { info } = await getAssetSystemInfoDiagnostic()
+  return info
 }
 
 // Cheap synchronous fallback (no WMI round-trip) for the rare case getAssetSystemInfo() fails

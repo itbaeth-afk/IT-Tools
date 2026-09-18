@@ -6888,6 +6888,158 @@ window (no GUI display this session) — confirm on a real machine that
 clicking a suggested name immediately fills Department/Branch/Email/
 Phone/Telegram ID with no extra click needed.
 
+### Real production report (2026-09-18): "Could not read this machine's serial number" was a dead end
+
+**Reported by the user**, on an unregistered (never-synced) machine —
+System Info sat on "Reading hardware information..." for a while, then
+showed nothing but "Could not read this machine's serial number." with
+no button of any kind. Asked whether this page pulls from the Central
+server at all, since it felt slow, and suggested adding a manual "sync"
+button so it wouldn't have to reload everything every time.
+
+**Answering the actual question, confirmed by reading the code**: the
+System Info page has **two independent halves**, and only one of them
+ever talks to the server (see "Real production bug (2026-08-31): a dead
+server connection blanked the whole System Info page" above for the
+split's own history):
+- **The hardware card is 100% local** — `getAssetSystemInfo()`
+  (`assetInfoService.ts`) spawns one `powershell.exe` process running a
+  single WMI script (CPU/RAM/disks/GPU/BIOS/network adapters/Windows
+  activation status, all in one process so the WMI provider startup
+  cost is only paid once — see that file's own comment). This is what
+  the slow "Reading hardware information..." step actually is; it never
+  reaches the network at all. A 15s timeout on the `execFile()` call is
+  the ceiling — on a VM/eval machine, or one where a WMI class query
+  hangs (`Get-NetAdapter`, `Get-PhysicalDisk`, the
+  `SoftwareLicensingProduct` activation lookup are the likeliest slow
+  ones), this can genuinely take that long before failing.
+- **A manual "Sync latest" button already exists** — but only for the
+  *other* half (departments/branches/employee list + this machine's
+  existing-owner record, fetched from the server via `getOptions()`/
+  `getAsset()`). It's exactly the button the user asked for; it was
+  already built (see "Real production bug (2026-08-31)" above) and
+  already answers "does this sync other data too" — yes, the owner/
+  antivirus/department fields, on demand, no polling.
+
+**The real bug, found while tracing this**: that "Sync latest" button
+only ever renders in the page's *main* return branch, which requires
+`systemInfo` to already be set — i.e. the local hardware read must have
+already succeeded. On the exact screen the user saw (`loadError` set,
+`systemInfo` still `null`), the early-return error branch rendered
+`loadError`'s text and **nothing else at all** — no retry button, no
+sync button, no way forward short of closing and reopening the whole
+app. A machine that fails this local WMI read even once (this specific
+case) had no recourse.
+
+**Fixed**: `AssetSyncPage.tsx` gained a `retryCount` state the load
+`useEffect` depends on, and the error branch now renders a "ลองใหม่"
+(Retry) button that bumps it — re-running the exact same local hardware
+read from scratch, no app restart needed. This is deliberately a
+**retry** of the local WMI read, not the existing "Sync latest" button
+relabeled or reused — the two are different operations (local hardware
+re-read vs. a server-side owner/options re-fetch) and conflating them
+would have made the retry button's actual effect ambiguous.
+
+**Not fixed, and shouldn't be**: this doesn't make the WMI read itself
+faster, or cache it across app restarts — the hardware here (a real
+physical machine's disks/GPU/CPU) can genuinely change between runs (a
+disk swap, a RAM upgrade), and this page's whole purpose is submitting
+*current* hardware state to the server, so silently reusing a stale
+cached read would be the wrong fix for a page whose entire job is "tell
+the server what's true right now."
+
+**Tested**: `npm run typecheck` and `npm run build` both pass clean.
+**Not tested**: the actual retry click in a live browser, or reproducing
+the original "no serial number" failure on a real VM/eval machine (no
+GUI display and no such machine available this session) — confirm on a
+real machine that the retry button re-triggers the WMI read and, on a
+machine that genuinely can't read a serial (e.g. a VM with a blank BIOS
+serial and no `Win32_ComputerSystemProduct.UUID` either), still fails
+cleanly with the same message rather than looping.
+
+### Follow-up (2026-09-18, same day): the retry button didn't fix the user's actual machine — root cause was never "no retry path," and a second bug (SmartCleanAI silent again) pointed at a stale installed build
+
+**Real user follow-up, same session**: (1) the retry button above didn't
+help — navigating away from System Info and back (which remounts the
+page and re-runs the exact same load effect the retry button also
+triggers) still hit the same generic error every time on this specific
+machine; (2) SmartCleanAI's "Run anyway" did nothing at all when
+clicked — silent, no console window, no error — and the confirm dialog's
+own wording in the screenshot read "Downloads and runs Win11Debloat...
+This downloads and runs third-party code..." — the **old, pre-fix**
+text.
+
+**That second report is the actual key finding.** Grepping the current
+source confirmed `en.json`/`th.json`'s `smartClean.subtitle`/`.confirm`
+strings already read "Runs Win11Debloat (**bundled with this app**)..."/
+"This runs third-party code..." (no "downloads"), and
+`windowsSettingService.ts`'s `runSmartClean()` already spawns the
+bundled local `Win11Debloat.ps1` via `-File`, not a remote `irm | iex` —
+both exactly matching the 2026-09-07 fix documented above, both already
+**committed** (`fdc59f9`), not sitting as an uncommitted change. The
+screenshot showing the *old* wording therefore isn't a code bug at
+all — it means **the app the user actually ran predates that commit**.
+This is the single most useful, concrete signal in both of today's
+reports: whatever build is currently installed on that machine is
+stale, built before at least the 2026-09-07 SmartCleanAI fix (and, most
+likely, before the 2026-08-31 System Info hardware/server-state split
+and this same day's retry-button fix too, given the timeline) — the fix
+for SmartCleanAI here is **rebuild the installer from current source and
+reinstall it on that machine**, not a further code change; there is
+nothing left in source to fix for that specific symptom.
+
+**For System Info specifically, "even the retry didn't help" is real
+information, not a dead end** — it means the local WMI read
+(`getAssetSystemInfo()`) is failing *deterministically* on this
+hardware, not intermittently, and the previous fix (a retry button) was
+only ever a UI-recourse fix for the "no way to retry without restarting
+the app" gap — it was never a fix for *why* the read fails, because
+until today nothing captured that reason anywhere. That gap is fixed
+now: `assetInfoService.ts`'s `getAssetSystemInfo()` (a thin,
+diagnostic-discarding wrapper used by `dailyAssetSync.ts`, which has no
+UI to show anything anyway) is superseded for user-facing callers by a
+new `getAssetSystemInfoDiagnostic()`, which always returns *why* instead
+of a bare `null`:
+- `powershell.exe` itself erroring or being killed by the 15s timeout —
+  the `error.message` (and a stderr excerpt, if any) is included.
+- It ran and exited 0, but stdout wasn't valid JSON — a stdout excerpt is
+  included (catches a stray warning/banner printed before the real JSON,
+  which would otherwise silently break `JSON.parse` with no clue why).
+- It ran fine and returned real JSON, but `SerialNumber` came back
+  empty — a distinct, plain-language explanation ("this machine's BIOS
+  serial number and hardware UUID are both empty/blank — common on some
+  VMs or bare-motherboard builds") instead of collapsing into the exact
+  same generic message as an outright script failure.
+`AssetSyncPage.tsx`'s error screen now shows this as a small "รายละเอียด
+ทางเทคนิค:" (technical detail) line under the existing generic message —
+still keeps the retry button (a genuinely flaky WMI hang is still a real
+possibility worth retrying), but a *deterministic* failure will now show
+the same detail on every retry, which is itself the confirmation that
+it's not transient. `AssetSystemInfoDiagnostic` was added to
+`@shared/assetSync.ts` and threaded through the
+`assetSync:get-system-info` IPC channel/preload — `dailyAssetSync.ts`'s
+own call site is untouched (still calls the old `getAssetSystemInfo()`
+wrapper, which just discards the detail, since that background task has
+no UI to show it in anyway).
+
+**Practical next step for this specific machine, once rebuilt**: reopen
+System Info and read the new detail line. If it names a genuinely empty
+serial+UUID, that's real, unfixable-in-software hardware (a VM template,
+or a motherboard with no serial burned in) — there's no software fix for
+that, only manually typing a placeholder serial isn't supported by
+design (see `assetInfoService.ts`'s own comment: `SerialNumber` is never
+fabricated). If it instead names a `powershell.exe` error/timeout, that
+points at something environment-specific (a locked-down WMI namespace, a
+corrupted WMI repository, group policy) worth investigating on that one
+machine directly — not something this session could diagnose further
+without access to it.
+
+**Tested**: `npm run typecheck` and `npm run build` both pass clean.
+**Not tested**: the actual detail line rendering against a real
+`powershell.exe` failure (no such machine available this session) —
+confirm on the real reporting machine, once rebuilt, that the detail
+line actually shows and names something actionable.
+
 ### Not yet built (beyond Phase 2)
 
 - **Decided (2026-08-29, once Phase 2 shipped): the standalone collector
@@ -10706,6 +10858,28 @@ installer, just repointed at `{app}\Dashboard\...`).
   render once fetched, regardless of whether the Central server is
   reachable; only the owner-assignment section below it (`serverState`)
   should ever show a server connection error.
+- Don't remove the retry button from `AssetSyncPage.tsx`'s `loadError`
+  branch, and don't relabel it "Sync"/reuse the existing "Sync latest"
+  button for it — see "Real production report (2026-09-18): 'Could not
+  read this machine's serial number' was a dead end". The local WMI
+  hardware read (`getAssetSystemInfo()`) and the server-side owner
+  re-fetch (`handleSync()`) are two genuinely different operations; the
+  retry button exists specifically because the `loadError` early-return
+  used to render with zero recourse (no button at all) if the local
+  read ever failed once, forcing a full app restart to try again.
+- Don't have `getAssetSystemInfo()`'s user-facing caller (`AssetSyncPage.tsx`,
+  via the `assetSync:get-system-info` IPC channel) collapse a failed WMI
+  read back into a bare `null`/generic message with no reason — see
+  "Follow-up (2026-09-18, same day)" under "Endpoint Smart Guard: single
+  unified program". Use `getAssetSystemInfoDiagnostic()` (which always
+  returns *why* — exec error/timeout, bad JSON, or a genuinely empty
+  serial+UUID) for that call site; `getAssetSystemInfo()` itself stays a
+  thin diagnostic-discarding wrapper only for callers with no UI to show
+  the detail in (`dailyAssetSync.ts`). A real user report confirmed the
+  old bare-`null` shape was a genuine dead end — a deterministically
+  failing machine had zero way to tell "the script itself errored" apart
+  from "this hardware genuinely has no serial," even after the retry
+  button above was added.
 - Don't port Windows Config's registry/WMI-writing approach (elevation
   checks, restart tracking, the old 2-tab layout) into the new unified
   app — see "Endpoint Smart Guard: single unified program" → "Phase 2

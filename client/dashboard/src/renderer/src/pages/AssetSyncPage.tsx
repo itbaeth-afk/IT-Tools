@@ -101,11 +101,25 @@ export default function AssetSyncPage(): JSX.Element {
   const [existingAsset, setExistingAsset] = useState<ExistingAssetRecord | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  // The real reason getSystemInfo() came back empty -- see assetInfoService.ts's
+  // getAssetSystemInfoDiagnostic(). Shown as a technical detail line under the generic message
+  // so a repeatedly-failing machine (confirmed via a real user report: navigating away and back,
+  // which re-runs this same effect from scratch, still failed every time) gives IT something
+  // actionable instead of a dead end -- was this powershell.exe erroring/timing out, bad JSON, or
+  // a genuinely blank BIOS serial + UUID on this specific hardware.
+  const [loadErrorDetail, setLoadErrorDetail] = useState<string | null>(null)
   const [serverState, setServerState] = useState<ServerState>({ phase: 'loading' })
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [submitState, setSubmitState] = useState<SubmitState>({ phase: 'idle' })
   const [syncState, setSyncState] = useState<SyncState>({ phase: 'idle' })
   const [syncedFlag, setSyncedFlag] = useState(false)
+  // Bumped by the retry button below on the "could not read hardware info" error screen --
+  // re-runs the load effect from scratch. Real reported bug: that screen used to be a dead end
+  // with no button at all (the "Sync latest" button only exists past this point, once
+  // systemInfo is set), so a machine that failed this local WMI read even once (a VM/eval
+  // machine, a locked-down WMI service, a transient timeout) needed the whole app restarted to
+  // try again.
+  const [retryCount, setRetryCount] = useState(0)
 
   // 'Unauthorized' is the backend's own /exec response (legacy.py's exec_endpoint()) when the
   // configured apiToken doesn't match the currently active shared key -- the only realistic
@@ -176,13 +190,15 @@ export default function AssetSyncPage(): JSX.Element {
     async function load(): Promise<void> {
       setLoading(true)
       setLoadError(null)
+      setLoadErrorDetail(null)
       // Local hardware info (WMI, via getSystemInfo()) never touches the server -- fetch and
       // display it on its own first, so it always renders even if the server below is
       // unreachable or not yet configured.
-      const info = await window.api.assetSync.getSystemInfo()
+      const { info, error } = await window.api.assetSync.getSystemInfo()
       if (cancelled) return
       if (!info || !info.SerialNumber) {
         setLoadError(t('assetSync.errors.noSerial'))
+        setLoadErrorDetail(error ?? null)
         setLoading(false)
         return
       }
@@ -197,7 +213,7 @@ export default function AssetSyncPage(): JSX.Element {
     return () => {
       cancelled = true
     }
-  }, [t])
+  }, [t, retryCount])
 
   const hasOwner = !!existingAsset?.User
   const isLocked = hasOwner
@@ -313,9 +329,22 @@ export default function AssetSyncPage(): JSX.Element {
 
   if (loadError || !systemInfo) {
     return (
-      <div className="glass-panel flex h-40 flex-col items-center justify-center gap-2 p-5 text-sm text-ink-500">
+      <div className="glass-panel flex h-48 flex-col items-center justify-center gap-2 p-5 text-center text-sm text-ink-500">
         <AlertTriangle size={20} className="text-amber-600" />
         {loadError}
+        {loadErrorDetail && (
+          <p className="max-w-md break-words text-xs text-ink-400" title={loadErrorDetail}>
+            {t('assetSync.errors.detailPrefix')} {loadErrorDetail}
+          </p>
+        )}
+        <button
+          type="button"
+          onClick={() => setRetryCount((n) => n + 1)}
+          className="mt-1 flex items-center gap-2 rounded-2xl border border-white/50 bg-white/60 px-3.5 py-2 text-sm font-medium text-ink-900 transition-opacity hover:opacity-90"
+        >
+          <RefreshCw size={15} />
+          {t('assetSync.retry')}
+        </button>
       </div>
     )
   }
