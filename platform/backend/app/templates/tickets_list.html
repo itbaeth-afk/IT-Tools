@@ -149,12 +149,30 @@
                 </button>
               </form>
               {% endif %}
-              <div class="btn-group btn-group-sm" role="group" aria-label="ดู / พิมพ์">
+              <div class="btn-group btn-group-sm" role="group" aria-label="ดู / เข้าทำงาน / พิมพ์">
                 <a class="btn btn-outline-secondary" href="/tickets/{{ t.id }}?view=1"
                    title="เปิดดูรายละเอียด (ดูอย่างเดียว แก้ไขไม่ได้)">
                   <i class="bi bi-eye" aria-hidden="true"></i>
                   <span class="visually-hidden">ดูรายละเอียด</span>
                 </a>
+                {% if t.assigned_user_id %}
+                {# Real user report: clicking the "ดู" (eye) icon on an
+                   already-claimed ticket landed on the read-only ?view=1 page
+                   with nothing typeable, which read as a bug -- there was no
+                   entry point from the list into the real, editable page once
+                   a ticket left the "unclaimed" state (only the ticket code
+                   link had it, easy to miss). This button is that entry point:
+                   only shown once assigned, sitting next to the eye rather
+                   than replacing it, since a supervisor may genuinely just
+                   want the read-only preview even on an already-claimed
+                   ticket. An unclaimed ticket only gets the eye + the "รับงาน"
+                   claim button above, not this. #}
+                <a class="btn btn-outline-primary" href="/tickets/{{ t.id }}"
+                   title="เข้าไปทำงาน / แก้ไขใบแจ้งซ่อมนี้">
+                  <i class="bi bi-pencil-square" aria-hidden="true"></i>
+                  <span class="visually-hidden">เข้าไปทำงาน</span>
+                </a>
+                {% endif %}
                 <a class="btn btn-outline-secondary" href="/tickets/{{ t.id }}/print?auto=1"
                    target="_blank" rel="noopener"
                    title="พิมพ์ใบแจ้งซ่อมในแท็บใหม่">

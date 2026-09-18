@@ -3079,6 +3079,40 @@ that the fieldset-disabled styling looks right, the checkmark button is
 visually a checkmark not an arrow, and the truncated name's tooltip
 shows on hover.
 
+### A pencil "เข้าไปทำงาน" button next to the eye, once claimed (2026-09-18)
+
+**Real user report**: after claiming a ticket ("รับงาน", picking a
+non-final result like "รออะไหล่" via "บันทึก"), coming back later to
+continue meant clicking the only remaining icon left on the list row —
+the "ดู" (eye) icon — which lands on the read-only `?view=1` page (see
+item 3 above) with nothing typeable. The list row's checkmark claim
+button had already disappeared (it only shows `{% if not
+t.assigned_user_id %}`), so once claimed there was no obvious entry
+point left into the real, editable page directly from the list — only
+the ticket **code** link (`RT-2026-0013`) actually opens the editable
+`/tickets/{id}`, and that wasn't discoverable enough in practice.
+
+**Fixed**: `tickets_list.html`'s action-button group gained a second
+icon, `bi-pencil-square` (`btn-outline-primary`, title "เข้าไปทำงาน /
+แก้ไขใบแจ้งซ่อมนี้"), linking to the plain editable `/tickets/{id}` (no
+`?view=1`) — shown **only when `t.assigned_user_id` is set**, i.e. only
+once the ticket has actually been claimed. The user's first ask was to
+have this *replace* the eye icon once assigned, but on reflection asked
+to keep the eye **unconditionally** instead — a supervisor may still
+genuinely want the plain read-only preview even on an already-claimed
+ticket, so the pencil sits *next to* the eye rather than swapping it
+out. An unclaimed ticket still only gets the eye + the "รับงาน" claim
+checkmark, same as before — the pencil button doesn't exist at all
+until the ticket has an assignee.
+
+**Tested**: `TestClient` against a temp SQLite DB — an unassigned
+ticket's row renders the eye icon and the claim checkmark, with zero
+`bi-pencil-square` icons anywhere in that row; an assigned ticket's row
+renders both the eye icon *and* the pencil (linking to the plain
+`/tickets/{id}`), with the claim checkmark correctly absent. **Not
+tested**: actual clicking/visual layout in a live browser (no GUI
+display this session).
+
 ### Where the old hardcoded checks got generalized
 
 Every spot that used to compare `Ticket.result` against
@@ -9471,6 +9505,14 @@ installer, just repointed at `{app}\Dashboard\...`).
   round-trip. Don't add it back to the detail page on the theory that
   it "belongs near the assignee text" — that reasoning was already
   considered and rejected once.
+- Don't hide `tickets_list.html`'s eye/"ดู" icon once a ticket is
+  assigned, and don't show the new pencil "เข้าไปทำงาน" button before a
+  ticket is assigned — see "A pencil 'เข้าไปทำงาน' button next to the
+  eye, once claimed (2026-09-18)". The first attempt at this fix made
+  the pencil *replace* the eye once claimed; the user explicitly asked
+  to keep the eye unconditional instead (a supervisor may still want
+  the plain read-only preview on an already-claimed ticket) — the
+  pencil is additive, gated on `t.assigned_user_id`, never a swap.
 - Don't remove the `while ($true)` loop around `Show-MainWindow` in the
   collector entry point — it's what makes logout + re-login work without
   restarting the `.exe`.
