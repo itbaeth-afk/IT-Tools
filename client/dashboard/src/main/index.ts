@@ -268,12 +268,29 @@ if (!gotSingleInstanceLock) {
   // *password-gated* flow now also disables Process Control as part of the same action, so the
   // admin never ends up with blocking left on and no dashboard open to turn it off - a plain
   // kill/crash of the dashboard still leaves enforcement untouched, exactly as intended.
-  // Gated behind the same admin password as everything else here - a standard user can minimize
-  // to tray but can't make the app disappear outright without it. Skipped when no password has
-  // ever been set, same fail-open-when-nothing-configured pattern as the uninstall password gate.
+  // Gated behind the same admin password as everything here - a standard user can minimize to
+  // tray but can't make the app disappear outright without it. Skipped when no password has ever
+  // been set, same fail-open-when-nothing-configured pattern as the uninstall password gate.
+  //
+  // Real user request: quitting via this tray action must stay quit until the admin deliberately
+  // reopens it (double-clicking the icon/shortcut) - not silently come back on the next Windows
+  // login. Without this, `openAtLogin: true` (set unconditionally on every real launch, see
+  // app.whenReady() below) would leave the login-item registration in place even after an admin
+  // explicitly asked to close the app completely, so it would just relaunch itself at the very
+  // next login regardless of that choice. Only THIS confirmed-quit path clears it - a plain
+  // minimize-to-tray (performCloseToTray()) or a crash/Task-Manager kill must not, since those
+  // were never a deliberate "stop running" decision the same way typing the password here is.
+  // `whenReady()`'s own `setLoginItemSettings({ openAtLogin: true, ... })` call re-registers it
+  // unconditionally the next time the app actually starts (a manual double-click), so normal
+  // auto-start-at-login behavior resumes from that point on with no extra step needed.
+  function disableAutoLaunchOnQuit(): void {
+    app.setLoginItemSettings({ openAtLogin: false })
+  }
+
   function requestQuit(): void {
     if (!lockManager.getStatus().hasPassword) {
       processControlService.disable()
+      disableAutoLaunchOnQuit()
       isQuitting = true
       app.quit()
       return
@@ -408,6 +425,7 @@ if (!gotSingleInstanceLock) {
       // one place quitting is also allowed to turn Process Control off, rather than leaving it
       // enforcing with no dashboard left open to disable it.
       processControlService.disable()
+      disableAutoLaunchOnQuit()
       isQuitting = true
       app.quit()
       return { ok: true }

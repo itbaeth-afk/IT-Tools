@@ -7233,6 +7233,116 @@ further, to avoid accidentally triggering a real system change on this
 dev machine. Confirm on the actual reporting machine that clicking "Run
 anyway" now genuinely opens Win11Debloat's console.
 
+### SmartCleanAI's console flashed and closed immediately, even with elevation now working (2026-09-18, same day)
+
+**Real user follow-up, same session, after the v5.7 `detached` fix
+above**: "it runs through now [the UAC prompt appears and is accepted],
+but a console window opens and disappears right away — no program at
+all." Genuine progress from the previous report (elevation itself now
+works), but a new, different failure right after.
+
+**Root cause, found in the vendored script itself, not guessed**:
+`Win11Debloat.ps1` has its own explicit guard, right after its
+`param()` block:
+```powershell
+if ($PSVersionTable.PSEdition -eq 'Core') {
+    Write-Host "Win11Debloat requires Windows PowerShell 5.1, but it is running under PowerShell $($PSVersionTable.PSVersion) (pwsh / Core edition)." -ForegroundColor Red
+    ...
+    exit 1
+}
+```
+It refuses to run under PowerShell 7 (`pwsh`/Core) at all — it depends
+on Windows-PowerShell-5.1-only modules (`Appx`'s `Get-AppxPackage`/
+`Remove-AppxPackage`, and `Get-ComputerRestorePoint`) that don't load
+under Core. Hitting this `exit 1` with no `-NoExit` on the console is
+exactly "opens and closes immediately, nothing visible long enough to
+read." `runSmartClean()`'s `Start-Process powershell -Verb RunAs`
+launched the elevated target via the **bare name** `powershell` —
+normally resolves to real Windows PowerShell via the `App Paths`
+registry key regardless of whether PowerShell 7 is also installed
+(`pwsh.exe` is a different filename, doesn't register itself as
+`powershell`), and reproducing this directly on this session's own dev
+machine (confirmed via `Get-Command powershell`: resolves correctly to
+`C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`, and `pwsh`
+isn't even installed here) could **not** reproduce the Core-edition
+exit — but relying on bare-name PATH resolution at all is one more
+thing that can differ machine to machine (a different PATH order, a
+shim, a `doskey` alias, an App Execution Alias) for no real reason, when
+the actual requirement is unambiguous: always the genuine v1.0 Windows
+PowerShell, never whatever `powershell` happens to resolve to on a given
+machine. A modern IT workstation plausibly having PowerShell 7 installed
+alongside Windows PowerShell (common — many tools bundle/install it)
+made this a real, not just theoretical, risk.
+
+**Fixed**: added `WINDOWS_POWERSHELL_EXE` — a constant built from
+`process.env.SystemRoot`/`WINDIR` joined to the fixed relative path
+`System32\WindowsPowerShell\v1.0\powershell.exe` — and pinned **both**
+the outer elevation shim's own `spawn()` target and the `Start-Process`
+call's elevated target to this exact path, instead of the bare name
+`powershell`/`powershell.exe` either place. This removes the ambiguity
+entirely regardless of what else is installed or how PATH is
+configured on any given machine — the script's own guard becomes
+unreachable, since it will now always genuinely be Windows PowerShell
+5.1 (Desktop edition) that runs it.
+
+**Tested**: `npm run typecheck` and `npm run build` both pass clean.
+Deliberately did **not** re-run the real elevation flow again this
+attempt, to avoid leaving yet another orphaned elevated Win11Debloat
+console idling on this real, shared dev machine (a couple already sit
+open from the previous fix's own verification, sitting idle at the
+tool's own interactive menu, never given any input — harmless, but
+Task Manager-visible; close them by hand if this machine is ever used
+for something else). The change itself is a small, low-risk,
+standard "pin to a known-good full path instead of PATH-resolving a
+bare name" pattern — confirm on the actual reporting machine (which is
+what would have PowerShell 7 installed, if that's genuinely the cause
+here) that Win11Debloat's console now stays open and shows its real
+menu.
+
+### Tray "Quit" now stays quit until manually reopened (2026-09-18, same day)
+
+**Real user request, same session**: right-clicking the tray icon →
+"Quit \<display name\>" (the password-gated full-exit action, distinct
+from a plain window close, which only hides to tray — see
+`performCloseToTray()`) should leave the app closed **permanently**,
+not have it silently come back at the next Windows login — only a
+deliberate manual reopen (double-clicking the shortcut/icon again)
+should bring it back.
+
+**Root cause this was actually missing**: `app.whenReady()` calls
+`app.setLoginItemSettings({ openAtLogin: true, ... })` **unconditionally
+on every real launch** (see "Daily auto-sync" → "auto-start at Windows
+login" above) — by design, so the app is always running by the next
+reboot without anyone needing to remember to reopen it. That's correct
+for every ordinary case (a plain window close, a crash, a Task Manager
+kill) but was never meant to survive an admin *deliberately* choosing
+to quit via the password-gated tray action — before this fix, quitting
+that way still left the Windows Startup registration in place, so the
+app would just relaunch itself at the very next login regardless of
+that explicit choice.
+
+**Fixed**: new `disableAutoLaunchOnQuit()` helper (`main/index.ts`) —
+calls `app.setLoginItemSettings({ openAtLogin: false })` — invoked from
+**both** of `requestQuit()`'s two real-quit paths: the no-password-set
+fail-open branch, and the `lock:confirm-exit` IPC handler (after the
+admin password is actually verified). **Deliberately not called from
+`performCloseToTray()`, or from the generic `app.on('before-quit', ...)`
+cleanup handler** (which fires for *every* quit reason, including these
+two, since they call `app.quit()`) — only these two specific,
+deliberate, password-confirmed "Quit" actions should disable the login
+item; a plain minimize-to-tray, a crash, or an OS shutdown were never a
+decision to stop auto-starting and must not be treated as one.
+`whenReady()`'s own unconditional `setLoginItemSettings({ openAtLogin:
+true, ... })` call re-registers it the next time the app genuinely
+starts again (a manual double-click) — no extra step needed to restore
+normal auto-start-at-login behavior once reopened.
+
+**Tested**: `npm run typecheck` passes clean. **Not tested**: the
+actual end-to-end behavior on a real machine (quit via tray → reboot/
+re-login → confirm the app does NOT auto-launch → manually reopen it →
+confirm it now shows up in Windows' Startup Apps list again) — no
+real reboot cycle available this session; confirm on a real machine.
+
 ### Not yet built (beyond Phase 2)
 
 - **Decided (2026-08-29, once Phase 2 shipped): the standalone collector
@@ -10797,6 +10907,31 @@ installer, just repointed at `{app}\Dashboard\...`).
   it only ever runs `Start-Process` and returns immediately; the real
   elevated process it launches is already a separate process tree
   either way.
+- Don't spawn `runSmartClean()`'s elevation shim (or the elevated
+  `Start-Process` target inside it) via the bare name `powershell`/
+  `powershell.exe` — use the `WINDOWS_POWERSHELL_EXE` constant (the full
+  path under `System32\WindowsPowerShell\v1.0\`) for both. See
+  "SmartCleanAI's console flashed and closed immediately, even with
+  elevation now working" under "Endpoint Smart Guard: single unified
+  program". `Win11Debloat.ps1` has its own hard `exit 1` if
+  `$PSVersionTable.PSEdition -eq 'Core'` (PowerShell 7) — it depends on
+  Windows-PowerShell-5.1-only modules and refuses to run under Core at
+  all. A bare `powershell` reference is *usually* fine (App Paths
+  normally resolves it to real Windows PowerShell regardless of what
+  else is installed), but relying on that on every machine this app
+  might run on is an avoidable risk for a real, confirmed user report
+  matching this exact failure shape ("console flashes and closes
+  immediately").
+- Don't call `disableAutoLaunchOnQuit()` (or any equivalent
+  `setLoginItemSettings({ openAtLogin: false })` call) from
+  `performCloseToTray()` or from the generic `app.on('before-quit', ...)`
+  handler — see "Tray 'Quit' now stays quit until manually reopened"
+  under "Endpoint Smart Guard: single unified program". Only the two
+  password-confirmed "Quit" paths inside `requestQuit()`/`lock:confirm-exit`
+  are a genuine, deliberate "stop running" decision — a plain
+  minimize-to-tray, a crash, or an OS shutdown must never disable the
+  login item, since none of those are the admin choosing to keep the
+  app off.
 
 - Don't make item 7 (password) set `$needsRestart` or trigger
   `Show-RestartPrompt` — see "Item 7 (password) never restarts" under

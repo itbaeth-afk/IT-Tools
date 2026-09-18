@@ -1,7 +1,26 @@
 import { shell } from 'electron'
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'child_process'
 import { existsSync } from 'fs'
+import { join } from 'path'
 import type { WindowsSettingDeepLink, WindowsSettingResult, WingetDoneResult } from '@shared/windowsSetting'
+
+// Win11Debloat.ps1 explicitly refuses to run under PowerShell 7/Core (its own
+// `$PSVersionTable.PSEdition -eq 'Core'` guard prints an error and `exit 1` immediately -- see
+// runSmartClean()'s own comment) since it depends on Windows-PowerShell-5.1-only modules (Appx,
+// Get-ComputerRestorePoint). A real user report ("the console flashes open and disappears, no
+// program") on a machine that also has PowerShell 7 installed matches this exactly: `Start-Process
+// powershell` resolves the bare name via PATH/App Paths, which is normally Windows PowerShell --
+// but relying on that resolution at all is one more thing that can differ machine to machine for
+// no reason, when the real requirement is "always the genuine v1.0 Windows PowerShell, never
+// whatever `powershell` happens to mean on this specific machine." Both the outer elevation shim
+// and the elevated target it launches are pinned to this exact path instead of the bare name.
+const WINDOWS_POWERSHELL_EXE = join(
+  process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows',
+  'System32',
+  'WindowsPowerShell',
+  'v1.0',
+  'powershell.exe'
+)
 
 const DEEP_LINK_URIS: Record<WindowsSettingDeepLink, string> = {
   rename: 'ms-settings:about',
@@ -160,9 +179,9 @@ export class WindowsSettingService {
       const elevatedArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.smartCleanScriptPath]
         .map(psSingleQuote)
         .join(',')
-      const elevateCommand = `Start-Process powershell -Verb RunAs -ArgumentList ${elevatedArgs}`
+      const elevateCommand = `Start-Process ${psSingleQuote(WINDOWS_POWERSHELL_EXE)} -Verb RunAs -ArgumentList ${elevatedArgs}`
       const child = spawn(
-        'powershell.exe',
+        WINDOWS_POWERSHELL_EXE,
         ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', elevateCommand],
         { stdio: 'ignore', windowsHide: true }
       )
