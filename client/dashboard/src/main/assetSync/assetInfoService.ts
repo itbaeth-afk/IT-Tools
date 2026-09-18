@@ -187,6 +187,23 @@ function excerpt(s: string): string {
   return trimmed.length > MAX_DIAGNOSTIC_EXCERPT ? trimmed.slice(0, MAX_DIAGNOSTIC_EXCERPT) + '…' : trimmed
 }
 
+// Real user report (2026-09-18, same day): a genuinely slower/older machine hit exactly this
+// timeout ("powershell.exe did not finish within 15s") even though every individual WMI call this
+// script makes, and the whole combined script, completed in well under 5s on a normal/faster
+// machine tested directly. 15s was apparently too tight for at least one real machine in the
+// field -- WMI provider cold-start cost (paid once per process, see this file's own top comment)
+// can genuinely vary a lot machine to machine, and there's no way to know in advance which
+// specific class is the slow one without being at that exact machine.
+//
+// Raised to 60s on explicit follow-up request: this read feeds asset REGISTRATION (who owns this
+// machine) -- the user was clear that giving up early here is worse than waiting, since without
+// it there's no way to register the machine at all. Costs nothing on a fast machine (already
+// finishes in a few seconds either way, see above); the loading screen's spinner (AssetSyncPage.tsx)
+// is what keeps this from reading as "frozen" during a long wait on a genuinely slow machine. Not
+// unbounded -- a truly hung (not just slow) WMI call still needs to end eventually so the retry
+// button has something to retry, rather than leaving the UI stuck with zero recourse forever.
+const ASSET_INFO_TIMEOUT_MS = 60000
+
 export function getAssetSystemInfoDiagnostic(): Promise<AssetSystemInfoDiagnostic> {
   return new Promise((resolve) => {
     const env = { ...process.env }
@@ -194,12 +211,12 @@ export function getAssetSystemInfoDiagnostic(): Promise<AssetSystemInfoDiagnosti
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', ASSET_SYSTEM_INFO_SCRIPT],
-      { env, timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
+      { env, timeout: ASSET_INFO_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
       (error, stdout, stderr) => {
         if (error) {
           const killed = (error as { killed?: boolean; signal?: string }).killed || error.message.includes('ETIMEDOUT')
           const reason = killed
-            ? 'powershell.exe did not finish within 15s (killed/timed out)'
+            ? `powershell.exe did not finish within ${ASSET_INFO_TIMEOUT_MS / 1000}s (killed/timed out)`
             : `powershell.exe exited with an error: ${error.message}`
           const stderrExcerpt = stderr && stderr.trim() ? ` -- stderr: ${excerpt(stderr)}` : ''
           resolve({ info: null, error: `${reason}${stderrExcerpt}` })

@@ -374,7 +374,13 @@ export default function AssetSyncPage(): JSX.Element {
 
   if (loading) {
     return (
-      <div className="glass-panel flex h-40 items-center justify-center p-5 text-sm text-ink-500">
+      <div className="glass-panel flex h-40 items-center justify-center gap-2 p-5 text-sm text-ink-500">
+        {/* Real user feedback: this WMI read can genuinely take up to the 15s execFile() timeout
+            on some hardware (see getAssetSystemInfoDiagnostic()'s own comment) -- a plain static
+            text line gave no sign the app was still working versus frozen during that wait. A
+            spinning icon is cheap, visible proof the process is still alive, same pattern already
+            used for serverLoading/syncing right below on this same page. */}
+        <RefreshCw size={16} className="animate-spin" />
         {t('assetSync.loading')}
       </div>
     )

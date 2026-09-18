@@ -7343,6 +7343,56 @@ re-login → confirm the app does NOT auto-launch → manually reopen it →
 confirm it now shows up in Windows' Startup Apps list again) — no
 real reboot cycle available this session; confirm on a real machine.
 
+### System Info's local WMI read timeout raised 15s → 60s (2026-09-18, same day)
+
+**Real user report, with the new diagnostic detail line actually doing
+its job**: "Technical detail: powershell.exe did not finish within 15s
+(killed/timed out)" — the exact message `getAssetSystemInfoDiagnostic()`
+now surfaces (see the earlier section this session), on a real, slower/
+older machine. Investigated directly on this session's own dev machine
+first: ran every individual WMI call `getAssetSystemInfo()` makes
+(`Win32_OperatingSystem`, `Win32_BIOS`, `Win32_Processor`,
+`Get-PhysicalDisk`, `Win32_ComputerSystem`/`Product`, `Win32_BaseBoard`,
+`Win32_VideoController`, `SoftwareLicensingProduct`,
+`Win32_PhysicalMemory`/`Array`, `Get-NetAdapter`) individually via
+timed background jobs, and the exact combined script end to end — every
+single one completed in a few seconds at most, nowhere near 15s. This
+machine genuinely isn't the slow one; the real report is from a
+different, actually-old machine this session has no access to, so the
+specific slow WMI class on *that* machine couldn't be identified
+directly.
+
+**Fixed, twice, following a real-time follow-up from the user**: first
+raised `timeout` on the `execFile()` call from 15s to 30s. The user then
+clarified this page must not give up early at all if it can be helped —
+the whole point of this read is registering the machine's owner, so
+waiting longer is strictly better than failing fast when the read would
+have succeeded given more time. Raised again to **60s**
+(`ASSET_INFO_TIMEOUT_MS`, a named constant now instead of a bare
+literal, referenced by both the `execFile()` call and the timeout
+message text so they can't drift out of sync). Still bounded, not
+unbounded — a genuinely hung (not just slow) WMI call must still end
+eventually so the retry button has something to actually retry, rather
+than the UI having zero recourse forever.
+
+**A related, smaller real gap found in the same investigation**: the
+page's own `loading` screen — shown for the whole duration of this now-
+much-longer possible wait — was a single static text line with **no
+spinner or any other animation at all**, exactly the kind of screen a
+user watching a long wait would reasonably read as frozen. Added the
+same `<RefreshCw className="animate-spin" />` icon this page already
+uses in its `serverLoading`/`syncing` states, so a slow-but-genuinely-
+working machine now visibly shows it's still doing something for the
+whole 60s ceiling, not just during the first few seconds.
+
+**Tested**: `npm run typecheck` and `npm run build` both pass clean.
+**Not tested**: whether 60s is actually enough for the real reporting
+machine's own slow WMI call(s) — that machine wasn't available to this
+session to confirm directly; the fix is a reasoned, bounded increase
+based on the diagnostic detail line's own message (a hard kill at a
+fixed ceiling, not evidence any specific call is *infinitely* hung),
+not a guaranteed fix for every possible slow-hardware case.
+
 ### Not yet built (beyond Phase 2)
 
 - **Decided (2026-08-29, once Phase 2 shipped): the standalone collector
@@ -10932,6 +10982,24 @@ installer, just repointed at `{app}\Dashboard\...`).
   minimize-to-tray, a crash, or an OS shutdown must never disable the
   login item, since none of those are the admin choosing to keep the
   app off.
+- Don't lower `assetInfoService.ts`'s `ASSET_INFO_TIMEOUT_MS` back down
+  to 15s (or hardcode a bare `15000`/`30000` literal on the `execFile()`
+  call again) — see "System Info's local WMI read timeout raised 15s →
+  60s". A real user report hit this exact ceiling on a genuinely slower
+  machine even though every individual WMI call (and the full combined
+  script) ran in a few seconds on a normal one — and the explicit
+  follow-up ask was that this page must not give up early at all if it
+  can be helped, since the read feeds asset *registration*. 60s is
+  still a bounded ceiling, not unbounded — keep it that way so a truly
+  hung (not just slow) call still ends and leaves the retry button
+  something to retry, but don't shrink it back down without a real
+  reason to.
+- Don't let `AssetSyncPage.tsx`'s `loading` screen go back to a plain
+  static text line with no spinner — see the same section. With the
+  wait now potentially up to 60s, a motionless screen reads as frozen;
+  the `<RefreshCw className="animate-spin" />` icon (same pattern this
+  page already uses for `serverLoading`/`syncing`) is what proves it's
+  still working.
 
 - Don't make item 7 (password) set `$needsRestart` or trigger
   `Show-RestartPrompt` — see "Item 7 (password) never restarts" under
