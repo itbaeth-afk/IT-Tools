@@ -7040,6 +7040,102 @@ without access to it.
 confirm on the real reporting machine, once rebuilt, that the detail
 line actually shows and names something actionable.
 
+### A blank Serial Number used to blank the whole hardware card (2026-09-18, same day)
+
+**Real user report**: "if a field is empty, put a `-` mark, but other
+fields that aren't empty should show normally, not not show at all."
+Confirmed by reading `AssetSyncPage.tsx`'s load effect: `if (!info ||
+!info.SerialNumber)` treated an empty `SerialNumber` exactly like a
+total WMI-read failure — even if `info` came back with every other
+field populated (CPU, RAM, brand/model, etc. all read fine), the whole
+hardware card was discarded and the full-page error shown instead. Only
+a genuinely null `info` (the script itself errored, or its output wasn't
+valid JSON) is a real dead end with nothing to display; a present `info`
+with just an empty serial still has everything else worth showing.
+
+**Fixed**: the gate is now `if (!info)` only. `systemInfo` is set (and
+the hardware card renders normally — each individual empty field already
+falls back to "-" via `InfoRow`'s own `value || '-'`, unchanged) whenever
+`info` exists at all, regardless of whether `SerialNumber` is present.
+A new `systemInfo && !systemInfo.SerialNumber` check replaces the
+owner-section (`serverState`-driven loading/error/locked/form) with a
+dedicated notice instead — registration genuinely can't proceed without
+a serial (there is nothing to identify this machine by), so `canSubmit`
+now also requires `systemInfo?.SerialNumber` — but the notice only
+replaces the *owner* section, not the hardware card above it, and shows
+the same diagnostic detail line `getAssetSystemInfoDiagnostic()` already
+returns for exactly this case ("BIOS serial + UUID both empty/blank"),
+plus its own retry button (bumps the same `retryCount` the full-failure
+error screen's retry button already uses).
+
+**Tested**: `npm run typecheck` and `npm run build` both pass clean.
+**Not tested**: the actual rendering in a live browser (no GUI display
+this session) — confirm on a real machine with a genuinely blank
+serial+UUID that the hardware card now shows every other real field
+normally, with only "Serial number" itself reading "-", and that the
+owner-section notice (not a full-page blank) explains why registration
+is disabled.
+
+### SmartCleanAI required admin but never actually asked for it (2026-09-18, same day)
+
+**Real user follow-up, same session, after rebuilding with the
+2026-09-07 bundled-script fix**: "is admin required? SmartCleanAI still
+does nothing when clicked." Confirmed directly by running the bundled
+`Win11Debloat.ps1` for real, unelevated: it prints "Win11Debloat must be
+run as Administrator." and then blocks on an interactive `Read-Host
+"Restart as Administrator? (y/n)"` — the script has always required
+admin and has always tried to self-elevate this way, unmodified from
+upstream.
+
+**Root cause, confirmed by grep, not guessed**: the old PowerShell
+collector's Windows Config dialog deliberately never added `-Verb RunAs`
+to this item's own `Start-Process` call — see "Things to NOT do" and
+"Windows Config dialog", item 10 — because that whole dialog's item 10
+button was only ever *enabled* once the dialog itself was already
+running elevated, so the spawned child already inherited that elevation
+for free. **That precondition doesn't exist in the redesigned Electron
+"Windows Setting" tab at all** — confirmed via grep: `WindowsSettingTab.tsx`
+has zero elevation checks anywhere (by design, see its own top-of-file
+comment — 7 of the 10 items are plain deep-links that need no elevation
+handling in this app). This app itself is normally **not** run elevated,
+so `runSmartClean()`'s spawned `powershell.exe -File ...` was never more
+elevated than the app itself — every click fell through to the script's
+own interactive Y/N self-elevation prompt, sitting inside a console
+window that's easy to miss or not recognize as needing a keypress, which
+is exactly what read as "nothing happened."
+
+**Fixed**: `runSmartClean()` now requests elevation itself, up front, via
+a hidden intermediary `powershell.exe -WindowStyle Hidden -Command
+"Start-Process powershell -Verb RunAs -ArgumentList ..."` — Node's
+`spawn()` has no native equivalent to the Win32 "runas" `ShellExecute`
+verb, only `Start-Process -Verb RunAs` does, so a one-line PowerShell
+shim is the standard way to request it from a non-shell process. The
+first thing the user now sees after clicking "Run anyway" is a normal
+Windows UAC consent prompt — declining it is a silent no-op (same as
+declining UAC anywhere else in Windows), accepting it launches the real
+script in its own new elevated console exactly as before. The script
+itself is untouched (still vendored verbatim, still has its own
+`Read-Host` self-elevation path) — its own check now simply always
+passes, since the process it's running in is already elevated by the
+time it starts.
+
+**Not fully verified end-to-end this session**: `Start-Process -Verb
+RunAs`'s consent prompt needs a real interactive desktop session to
+display at all — this session's own execution environment has none
+(confirmed: running the exact new command directly here completed
+without throwing, but no new elevated process ever actually appeared,
+consistent with no desktop being available to show the UAC dialog to in
+the first place, not evidence the command itself is wrong). The command
+syntax itself was verified directly (parses and runs without error), and
+the underlying mechanism (`Start-Process -Verb RunAs` from a hidden
+shim) is the standard, well-documented way Windows apps request
+elevation when they can't call `ShellExecute` directly — but confirm on
+a real desktop that the UAC prompt actually appears and the elevated
+console actually launches Win11Debloat before considering this fully
+closed.
+
+**Tested**: `npm run typecheck` and `npm run build` both pass clean.
+
 ### Not yet built (beyond Phase 2)
 
 - **Decided (2026-08-29, once Phase 2 shipped): the standalone collector
@@ -10579,7 +10675,15 @@ installer, just repointed at `{app}\Dashboard\...`).
   see "Windows Config dialog", item 10. The button is only enabled when
   `$elevated` is already true, and a child process launched from an
   already-elevated parent inherits that elevation; requesting it again
-  would just pop a second, redundant UAC prompt.
+  would just pop a second, redundant UAC prompt. **This rule is
+  specific to the old PowerShell collector's `Show-SystemSettingsDialog`
+  only — it does NOT apply to the Electron dashboard's "Windows Setting"
+  tab** (`windowsSettingService.ts`'s `runSmartClean()`), which has no
+  elevation gate anywhere and is normally not run elevated itself — see
+  "SmartCleanAI required admin but never actually asked for it
+  (2026-09-18)" under "Endpoint Smart Guard: single unified program".
+  There, `-Verb RunAs` (via a hidden shim, since Node's `spawn()` has no
+  native equivalent) is the fix, not a mistake to avoid.
 
 - Don't make item 7 (password) set `$needsRestart` or trigger
   `Show-RestartPrompt` — see "Item 7 (password) never restarts" under
@@ -10880,6 +10984,15 @@ installer, just repointed at `{app}\Dashboard\...`).
   failing machine had zero way to tell "the script itself errored" apart
   from "this hardware genuinely has no serial," even after the retry
   button above was added.
+- Don't gate `AssetSyncPage.tsx`'s whole hardware card on
+  `info.SerialNumber` being non-empty — see "A blank Serial Number used
+  to blank the whole hardware card (2026-09-18)". Only a null `info`
+  (the WMI script itself failed) is a real dead end; a present `info`
+  with just an empty serial still has every other field worth showing,
+  each already falling back to "-" via `InfoRow`'s own convention. A
+  missing serial should only disable the owner/registration section
+  below it (`canSubmit` already requires `systemInfo?.SerialNumber`),
+  never the whole page.
 - Don't port Windows Config's registry/WMI-writing approach (elevation
   checks, restart tracking, the old 2-tab layout) into the new unified
   app — see "Endpoint Smart Guard: single unified program" → "Phase 2

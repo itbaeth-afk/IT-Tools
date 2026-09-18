@@ -108,6 +108,14 @@ export default function AssetSyncPage(): JSX.Element {
   // actionable instead of a dead end -- was this powershell.exe erroring/timing out, bad JSON, or
   // a genuinely blank BIOS serial + UUID on this specific hardware.
   const [loadErrorDetail, setLoadErrorDetail] = useState<string | null>(null)
+  // Real user report: a machine whose WMI read genuinely succeeds (CPU/RAM/brand/etc. all read
+  // fine) but whose BIOS serial AND Win32_ComputerSystemProduct.UUID are both blank used to lose
+  // ALL of that hardware info anyway -- the old gate treated "no serial" exactly like "the whole
+  // read failed" and blanked the entire page. Non-empty fields must still show normally; only the
+  // one missing field (and, downstream, the ability to register this machine) should be affected.
+  // Populated from the same diagnostic detail getAssetSystemInfoDiagnostic() already returns for
+  // this exact case ("BIOS serial + UUID both empty/blank").
+  const [missingSerialDetail, setMissingSerialDetail] = useState<string | null>(null)
   const [serverState, setServerState] = useState<ServerState>({ phase: 'loading' })
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [submitState, setSubmitState] = useState<SubmitState>({ phase: 'idle' })
@@ -191,12 +199,17 @@ export default function AssetSyncPage(): JSX.Element {
       setLoading(true)
       setLoadError(null)
       setLoadErrorDetail(null)
+      setMissingSerialDetail(null)
       // Local hardware info (WMI, via getSystemInfo()) never touches the server -- fetch and
       // display it on its own first, so it always renders even if the server below is
       // unreachable or not yet configured.
       const { info, error } = await window.api.assetSync.getSystemInfo()
       if (cancelled) return
-      if (!info || !info.SerialNumber) {
+      // Only a genuinely empty `info` (the script itself errored/timed out, or its output wasn't
+      // valid JSON) is a real dead end with nothing to show. A present `info` with an empty
+      // SerialNumber still has every OTHER field to display -- see missingSerialDetail's own
+      // comment above for why that case must not blank the whole page the same way.
+      if (!info) {
         setLoadError(t('assetSync.errors.noSerial'))
         setLoadErrorDetail(error ?? null)
         setLoading(false)
@@ -204,6 +217,14 @@ export default function AssetSyncPage(): JSX.Element {
       }
       setSystemInfo(info)
       setLoading(false)
+      if (!info.SerialNumber) {
+        // Nothing to look up/register without a serial -- skip the server round-trip entirely
+        // rather than querying with an empty string, which the server would just treat as "no
+        // asset" (harmless, but tells the technician nothing useful about why registration is
+        // blocked here specifically).
+        setMissingSerialDetail(error ?? null)
+        return
+      }
       setServerState({ phase: 'loading' })
       const result = await loadServerData(info)
       if (cancelled) return
@@ -269,9 +290,10 @@ export default function AssetSyncPage(): JSX.Element {
 
   const canSubmit = useMemo(() => {
     if (isLocked) return false
+    if (!systemInfo?.SerialNumber) return false
     if (form.stockOnly) return true
     return form.employeeName.trim().length > 0
-  }, [isLocked, form.stockOnly, form.employeeName])
+  }, [isLocked, systemInfo?.SerialNumber, form.stockOnly, form.employeeName])
 
   const handleSubmit = async (e: FormEvent): Promise<void> => {
     e.preventDefault()
@@ -407,43 +429,68 @@ export default function AssetSyncPage(): JSX.Element {
         </div>
       </div>
 
-      {serverState.phase === 'loading' && (
-        <div className="glass-panel flex h-24 items-center justify-center gap-2 p-5 text-sm text-ink-500">
-          <RefreshCw size={16} className="animate-spin" />
-          {t('assetSync.serverLoading')}
-        </div>
-      )}
-
-      {serverState.phase === 'error' && (
-        <div className="glass-panel flex items-start gap-3 p-5">
-          <AlertTriangle size={20} className="mt-0.5 shrink-0 text-amber-600" />
-          <div>
-            <h2 className="text-sm font-semibold text-ink-900">{t('assetSync.serverErrorTitle')}</h2>
-            <p className="mt-1 text-sm text-ink-500">{serverState.message}</p>
-          </div>
-        </div>
-      )}
-
-      {serverState.phase === 'ok' && (isLocked ? (
-        <div className="glass-panel flex flex-col gap-4 p-5">
+      {systemInfo && !systemInfo.SerialNumber ? (
+        <div className="glass-panel flex flex-col gap-2 p-5">
           <div className="flex items-start gap-3">
-            <Lock size={20} className="mt-0.5 shrink-0 text-amber-600" />
+            <AlertTriangle size={20} className="mt-0.5 shrink-0 text-amber-600" />
             <div>
-              <h2 className="text-sm font-semibold text-ink-900">{t('assetSync.lockedTitle')}</h2>
-              <p className="mt-1 text-sm text-ink-500">
-                {t('assetSync.lockedBody', {
-                  name: existingAsset?.User,
-                  department: existingAsset?.Department || '-'
-                })}
-              </p>
+              <h2 className="text-sm font-semibold text-ink-900">{t('assetSync.errors.noSerial')}</h2>
+              <p className="mt-1 text-sm text-ink-500">{t('assetSync.noSerialBody')}</p>
+              {missingSerialDetail && (
+                <p className="mt-1 max-w-md break-words text-xs text-ink-400" title={missingSerialDetail}>
+                  {t('assetSync.errors.detailPrefix')} {missingSerialDetail}
+                </p>
+              )}
             </div>
           </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <InfoRow icon={ShieldCheck} label={t('assetSync.fields.antivirus')} value={existingAsset?.Antivirus ?? ''} />
-            <InfoRow icon={ShieldCheck} label={t('assetSync.fields.avExpiry')} value={existingAsset?.AVExpireDate ?? ''} />
-          </div>
+          <button
+            type="button"
+            onClick={() => setRetryCount((n) => n + 1)}
+            className="flex w-fit items-center gap-2 rounded-2xl border border-white/50 bg-white/60 px-3.5 py-2 text-sm font-medium text-ink-900 transition-opacity hover:opacity-90"
+          >
+            <RefreshCw size={15} />
+            {t('assetSync.retry')}
+          </button>
         </div>
       ) : (
+        <>
+          {serverState.phase === 'loading' && (
+            <div className="glass-panel flex h-24 items-center justify-center gap-2 p-5 text-sm text-ink-500">
+              <RefreshCw size={16} className="animate-spin" />
+              {t('assetSync.serverLoading')}
+            </div>
+          )}
+
+          {serverState.phase === 'error' && (
+            <div className="glass-panel flex items-start gap-3 p-5">
+              <AlertTriangle size={20} className="mt-0.5 shrink-0 text-amber-600" />
+              <div>
+                <h2 className="text-sm font-semibold text-ink-900">{t('assetSync.serverErrorTitle')}</h2>
+                <p className="mt-1 text-sm text-ink-500">{serverState.message}</p>
+              </div>
+            </div>
+          )}
+
+          {serverState.phase === 'ok' && (isLocked ? (
+            <div className="glass-panel flex flex-col gap-4 p-5">
+              <div className="flex items-start gap-3">
+                <Lock size={20} className="mt-0.5 shrink-0 text-amber-600" />
+                <div>
+                  <h2 className="text-sm font-semibold text-ink-900">{t('assetSync.lockedTitle')}</h2>
+                  <p className="mt-1 text-sm text-ink-500">
+                    {t('assetSync.lockedBody', {
+                      name: existingAsset?.User,
+                      department: existingAsset?.Department || '-'
+                    })}
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <InfoRow icon={ShieldCheck} label={t('assetSync.fields.antivirus')} value={existingAsset?.Antivirus ?? ''} />
+                <InfoRow icon={ShieldCheck} label={t('assetSync.fields.avExpiry')} value={existingAsset?.AVExpireDate ?? ''} />
+              </div>
+            </div>
+          ) : (
         <form onSubmit={handleSubmit} className="glass-panel flex flex-col gap-4 p-5">
           <h2 className="text-sm font-semibold text-ink-900">{t('assetSync.ownerTitle')}</h2>
 
@@ -603,6 +650,8 @@ export default function AssetSyncPage(): JSX.Element {
           </div>
         </form>
       ))}
+        </>
+      )}
     </div>
   )
 }

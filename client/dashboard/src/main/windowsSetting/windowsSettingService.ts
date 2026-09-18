@@ -116,17 +116,42 @@ export class WindowsSettingService {
   // automatic). -File (not -Command) is used so the script's own `param()` block and its relative
   // references to Config/Regfiles/Scripts/Schemas/Assets resolve correctly -- those only work
   // when PowerShell knows the file's real path ($PSScriptRoot), which -Command input never sets.
-  // detached + unref so the console/GUI survives independently of this app's own lifetime, same
-  // as the original design.
+  //
+  // Requests elevation explicitly via `Start-Process -Verb RunAs`, unlike the old PowerShell
+  // collector's Windows Config dialog (see CLAUDE.md's "Things to NOT do" history for this item),
+  // which deliberately skipped -Verb RunAs on the theory that this button was only ever enabled
+  // once the WHOLE dialog was already running elevated -- so the spawned child already inherited
+  // that elevation. That precondition doesn't exist in this Electron dashboard: this "Windows
+  // Setting" tab has no elevation gate anywhere (by design -- see the top-of-file comment), so
+  // this app itself is normally NOT elevated, and a spawned child can never be more elevated than
+  // its own parent. Without asking for elevation here, Win11Debloat.ps1's OWN internal admin check
+  // still runs (it's not modified) and falls into ITS interactive `Read-Host "Restart as
+  // Administrator? (y/n)"` prompt -- confirmed by a real user report ("clicked Run, nothing
+  // happened") and reproduced directly: the console does open and DOES print the prompt, but it's
+  // easy to miss entirely, and answering it is a second manual step the confirm dialog never
+  // mentioned. Requesting elevation from here instead means the very first thing the user sees
+  // after clicking is a normal Windows UAC consent prompt -- declining it is a normal, silent no-op
+  // (same as declining UAC anywhere else), and accepting it launches the real script in its own
+  // new elevated console, same as before. A hidden intermediary `powershell.exe` (`-WindowStyle
+  // Hidden`) is what actually issues the `Start-Process -Verb RunAs` call -- Node's `spawn()` has
+  // no native equivalent to the Win32 "runas" ShellExecute verb, only `Start-Process`'s own
+  // `-Verb RunAs` does, so a one-line PowerShell shim is the standard way to request it from a
+  // non-shell process. detached + unref so the console/GUI survives independently of this app's
+  // own lifetime, same as the original design.
   runSmartClean(): Promise<WindowsSettingResult> {
     if (!existsSync(this.smartCleanScriptPath)) {
       return Promise.resolve({ ok: false, error: 'script_missing' })
     }
     try {
+      const psSingleQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`
+      const elevatedArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.smartCleanScriptPath]
+        .map(psSingleQuote)
+        .join(',')
+      const elevateCommand = `Start-Process powershell -Verb RunAs -ArgumentList ${elevatedArgs}`
       const child = spawn(
         'powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.smartCleanScriptPath],
-        { detached: true, stdio: 'ignore' }
+        ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', elevateCommand],
+        { detached: true, stdio: 'ignore', windowsHide: true }
       )
       // Without this, a spawn failure that only surfaces asynchronously (e.g. powershell.exe not
       // resolvable on PATH in some locked-down environment) would emit an unhandled 'error' event
