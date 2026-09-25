@@ -1463,7 +1463,7 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 }
 
 /* --- Account status toggles inline in the staff table (ใช้งานบัญชี /
-   ใช้ลายเซ็น / Auto Queue) -- a compact On/Off pill button, not a switch
+   ใช้ลายเซ็น / พร้อมรับงาน) -- a compact On/Off pill button, not a switch
    input. A real form-switch tested fine structurally but read as a tiny,
    ambiguous colored dot in practice (especially once dimmed by the
    disabled-state opacity Bootstrap applies to a switch the admin can't

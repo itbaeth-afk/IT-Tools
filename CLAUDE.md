@@ -8638,14 +8638,24 @@ reassigning someone else's ticket are different levels of authority.
 
 ### โหมดรับงาน — how the two existing modes actually behave
 
-**UI labels are English now** — the `/settings?tab=mode` radio options
-read "Auto Queue" (`round_robin`) / "Manual Queue" (`self_pull`), not
-"ตามลำดับ (มอบหมายเวียนคน)" / "ดึงเอง (แอดมินรับงานเอง)" (explicit user
-decision). Only the display text changed — `AssignmentMode.ROUND_ROBIN`/
-`SELF_PULL` and every internal reference below are untouched, and this
-doc keeps using the Thai/internal names since they're what the code
-actually says; just know the admin sees "Auto Queue"/"Manual Queue" on
-screen for these same two modes.
+**UI labels are Thai again as of 2026-09-25** — the `/settings?tab=mode`
+radio options read "มอบหมายอัตโนมัติ" (`round_robin`) / "ดึงงานเอง"
+(`self_pull`). These were briefly English ("Auto Queue"/"Manual Queue",
+explicit decision at the time — see history below) and reverted back to
+Thai during the same session's UI critique fix pass, once re-confirmed
+with the user via `AskUserQuestion`: the *original* reason for going
+English was that the org-wide radio's label collided with the
+per-person availability toggle, which was ALSO called "Auto Queue" at
+the time — a real, reported source of confusion ("is this the same
+setting?"). That per-person toggle was renamed to "พร้อมรับงาน" (Thai)
+in a later, separate fix (see "Staff table สถานะ column" below) — once
+that happened, the collision this English label existed to avoid no
+longer exists, so reverting to Thai was judged safe and was the
+recommended, user-confirmed choice (also restores consistency with the
+rest of the app's all-Thai UI text convention). Only the display text
+changed — `AssignmentMode.ROUND_ROBIN`/`SELF_PULL` and every internal
+reference below are untouched, and this doc keeps using the Thai/
+internal names since they're what the code actually says.
 
 - **ตามลำดับ (`AssignmentMode.ROUND_ROBIN`)**: `assign_new_ticket()` in
   `assignment.py` auto-assigns every new ticket to the next eligible
@@ -11228,9 +11238,15 @@ installer, just repointed at `{app}\Dashboard\...`).
   regardless of which org-wide mode is active), so the fix was giving
   them different names instead — don't undo that by reusing the same
   label again.
-- Don't revert `/settings?tab=mode`'s radio labels back to "ตามลำดับ
-  (มอบหมายเวียนคน)"/"ดึงเอง (แอดมินรับงานเอง)" — see "โหมดรับงาน" above.
-  They read "Auto Queue"/"Manual Queue" now (explicit user decision); the
+- **This one reversed again on 2026-09-25 — read the current text, not an
+  old memory of this rule.** `/settings?tab=mode`'s radio labels are Thai
+  again ("มอบหมายอัตโนมัติ"/"ดึงงานเอง") — see "โหมดรับงาน" above. They
+  were briefly "Auto Queue"/"Manual Queue" (English, explicit decision at
+  the time, to avoid colliding with the per-person "Auto Queue" toggle
+  that existed back then) and reverted to Thai once that per-person
+  toggle was itself renamed to "พร้อมรับงาน" — the collision these English
+  labels existed to avoid no longer exists, and reverting was a fresh,
+  explicit, re-confirmed user decision, not an accidental undo. The
   underlying `AssignmentMode.ROUND_ROBIN`/`SELF_PULL` values and all
   assignment logic are unchanged, only the on-screen text.
 - Don't let the ตำแหน่ง `<select>` be editable, and don't let

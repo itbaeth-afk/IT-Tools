@@ -1501,7 +1501,7 @@ def users_toggle_available(user_id: int, db: Session = Depends(get_db)):
     if user:
         user.is_available = not user.is_available
         db.commit()
-    return flash(_USERS_FLASH_URL, "อัปเดตสถานะ Auto Queue เรียบร้อยแล้ว", open_modal=f"editModal-{user_id}")
+    return flash(_USERS_FLASH_URL, "อัปเดตสถานะพร้อมรับงานเรียบร้อยแล้ว", open_modal=f"editModal-{user_id}")
 
 
 @router.post("/users/{user_id}/toggle-notify-telegram")
