@@ -160,6 +160,15 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
         "TICKET_STATUSES": TicketStatus.ALL,
         "TICKET_OPEN_STATES": TicketStatus.OPEN_STATES,
         "TICKET_CATEGORIES": TicketCategory.ALL,
+        # Was rendered raw ("network"/"hardware"/"software"/"other") in the
+        # topics table + both topic modals' category <select> on
+        # /settings?tab=topics -- a known, previously-flagged-but-deferred
+        # raw-enum-in-the-UI gap (see CLAUDE.md's own "Priority" section),
+        # now fixed alongside the other raw-enum leaks /impeccable critique
+        # found. Reuses the exact same dict report_tickets()/
+        # report_tickets_export() already build their own category labels
+        # from, so there's only ever one place this mapping is declared.
+        "TICKET_CATEGORY_LABELS": _TICKET_CATEGORY_LABELS,
         "PRIORITIES": Priority.ALL,
         "PRIORITY_LABELS": Priority.LABELS,
         "ROLES": Role.ALL,
@@ -169,6 +178,23 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
             "stalled": "งานค้าง",
             "working": "กำลังดำเนินการ",
             "done":    "เสร็จแล้ว",
+        },
+        # Thai labels for TicketEvent.type (models.py's EventType) -- was
+        # rendered raw ("created"/"status_changed"/"comment"/etc.) on the
+        # "ประวัติ" timeline (ticket_detail.html) and dashboard's "กิจกรรม
+        # ล่าสุด" feed (dashboard.html), a real raw-enum-in-the-UI leak
+        # flagged by /impeccable critique. .get(e.type, e.type) still falls
+        # back to the raw value for any future EventType this map hasn't
+        # caught up to yet, same defensive pattern STATUS_LABELS/
+        # PRIORITY_LABELS already use everywhere else.
+        "EVENT_TYPE_LABELS": {
+            "created": "สร้างใบงาน",
+            "assigned": "มอบหมายงาน",
+            "claimed": "รับงาน",
+            "reassigned": "เปลี่ยนผู้รับผิดชอบ",
+            "status_changed": "เปลี่ยนสถานะ",
+            "comment": "บันทึกของเจ้าหน้าที่",
+            "verifier_changed": "เปลี่ยนผู้ตรวจสอบ",
         },
         # Topbar payload — defaults when no db / no auth
         "topbar": None,
@@ -2764,6 +2790,38 @@ def api_asset_field_suggest(field: str = "", q: str = "", db: Session = Depends(
     if q:
         query = query.filter(col.ilike(f"%{_like_escape(q)}%", escape="\\"))
     rows = query.group_by(col).order_by(func.count(Asset.id).desc()).limit(100).all()
+    return [v for v, _ in rows]
+
+
+# Allow-listed field -> Column map for /api/consumables/field-suggest -- same
+# boundary as the two maps above. Migrated 2026-09-25 off the old
+# "one full SELECT DISTINCT over the whole table, preloaded once per page
+# render, filtered client-side" pattern (see CLAUDE.md's search-unification
+# write-up) -- that version had no ranking and no cap, so it would only get
+# slower and noisier as the catalog grows; this is the same scalable,
+# frequency-ranked, debounced live query every other suggest field in this
+# app now uses.
+_CONSUMABLE_TEXT_SUGGEST_FIELDS = {
+    "name": Consumable.name,
+    "brand": Consumable.brand,
+    "model": Consumable.model,
+    "unit": Consumable.unit,
+}
+
+
+@router.get("/api/consumables/field-suggest")
+def api_consumable_field_suggest(field: str = "", q: str = "", db: Session = Depends(get_db)):
+    """Live search-as-you-type suggestions for the "เพิ่มรายการวัสดุสิ้นเปลือง"
+    modal's name/brand/model/unit fields -- same shape and reasoning as
+    api_asset_field_suggest() / api_ticket_field_suggest() above."""
+    col = _CONSUMABLE_TEXT_SUGGEST_FIELDS.get(field)
+    if col is None:
+        return []
+    q = (q or "").strip()
+    query = db.query(col, func.count(Consumable.id)).filter(col.isnot(None), col != "")
+    if q:
+        query = query.filter(col.ilike(f"%{_like_escape(q)}%", escape="\\"))
+    rows = query.group_by(col).order_by(func.count(Consumable.id).desc()).limit(100).all()
     return [v for v, _ in rows]
 
 
@@ -6879,19 +6937,13 @@ def _consumables_page_ctx(db: Session, category: str | None = None,
         .all()
     )
 
-    # Autocomplete suggestions for the "new item" form -- pulled from the
-    # whole team's existing catalog (not per-browser), so e.g. one admin's
-    # "Logitech" suggests itself to the next admin adding a mouse.
-    def _distinct(col):
-        return sorted({v for (v,) in db.query(col).filter(col.isnot(None), col != "").distinct()})
-
+    # Name/brand/model/unit autocomplete on the "new item" form is now live
+    # search-as-you-type against GET /api/consumables/field-suggest (see
+    # that route's own doc comment) -- no preloaded option list needed here
+    # anymore, migrated 2026-09-25 off the old full-SELECT-DISTINCT version.
     return dict(items=items, by_user=by_user,
                 CATEGORIES=ConsumableCategory.ALL,
-                filters={"category": category, "q": q, "low": low},
-                name_options=_distinct(Consumable.name),
-                brand_options=_distinct(Consumable.brand),
-                model_options=_distinct(Consumable.model),
-                unit_options=_distinct(Consumable.unit))
+                filters={"category": category, "q": q, "low": low})
 
 
 def _consumables_list_url(filter_category: str, filter_q: str, filter_low: str) -> str:

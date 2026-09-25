@@ -1025,7 +1025,7 @@
               {% for t in topics %}
               <tr class="{% if not t.is_active %}text-muted{% endif %}">
                 <td>{{ t.name }}{% if t.description %}<br><small class="text-muted">{{ t.description }}</small>{% endif %}</td>
-                <td><span class="badge bg-secondary">{{ t.category }}</span></td>
+                <td><span class="badge bg-secondary">{{ TICKET_CATEGORY_LABELS.get(t.category, t.category) }}</span></td>
                 <td><span class="badge bg-prio-{{ t.priority }}">{{ PRIORITY_LABELS.get(t.priority, t.priority) }}</span></td>
                 <td>
                   {% if t.is_active %}<span class="badge bg-success">ใช้งาน</span>
@@ -2260,7 +2260,7 @@
             <label class="form-label">หมวด</label>
             {% set cur_cat = form_values.category if (new_topic_open and form_values) else '' %}
             <select class="form-select" name="category">
-              {% for c in TICKET_CATEGORIES %}<option value="{{ c }}" {% if cur_cat == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+              {% for c in TICKET_CATEGORIES %}<option value="{{ c }}" {% if cur_cat == c %}selected{% endif %}>{{ TICKET_CATEGORY_LABELS.get(c, c) }}</option>{% endfor %}
             </select>
           </div>
           <div class="col-6">
@@ -2307,7 +2307,7 @@
             <label class="form-label">หมวด</label>
             {% set cur_cat = form_values.category if (edit_topic_open and form_values) else t.category %}
             <select class="form-select" name="category">
-              {% for c in TICKET_CATEGORIES %}<option value="{{ c }}" {% if cur_cat==c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+              {% for c in TICKET_CATEGORIES %}<option value="{{ c }}" {% if cur_cat==c %}selected{% endif %}>{{ TICKET_CATEGORY_LABELS.get(c, c) }}</option>{% endfor %}
             </select>
           </div>
           <div class="col-6">

@@ -241,9 +241,7 @@
                      list="nameHistoryList" autocomplete="off"
                      value="{{ form_values.name if (new_item_open and form_values) else '' }}">
               {% if new_item_open and 'name' in form_errors %}<div class="invalid-feedback">{{ form_errors.name }}</div>{% endif %}
-              <datalist id="nameHistoryList">
-                {% for v in name_options %}<option value="{{ v }}">{% endfor %}
-              </datalist>
+              <datalist id="nameHistoryList"></datalist>
             </div>
             <div class="col-md-5">
               <label class="form-label">หมวด</label>
@@ -255,23 +253,17 @@
             <div class="col-md-6"><label class="form-label">ยี่ห้อ</label>
               <input class="form-control" name="brand" list="brandHistoryList" autocomplete="off"
                      value="{{ form_values.brand if (new_item_open and form_values) else '' }}">
-              <datalist id="brandHistoryList">
-                {% for v in brand_options %}<option value="{{ v }}">{% endfor %}
-              </datalist>
+              <datalist id="brandHistoryList"></datalist>
             </div>
             <div class="col-md-6"><label class="form-label">รุ่น</label>
               <input class="form-control" name="model" list="modelHistoryList" autocomplete="off"
                      value="{{ form_values.model if (new_item_open and form_values) else '' }}">
-              <datalist id="modelHistoryList">
-                {% for v in model_options %}<option value="{{ v }}">{% endfor %}
-              </datalist>
+              <datalist id="modelHistoryList"></datalist>
             </div>
             <div class="col-md-4"><label class="form-label">หน่วย</label>
               <input class="form-control" name="unit" list="unitHistoryList" autocomplete="off"
                      value="{{ form_values.unit if (new_item_open and form_values) else 'ชิ้น' }}">
-              <datalist id="unitHistoryList">
-                {% for v in unit_options %}<option value="{{ v }}">{% endfor %}
-              </datalist>
+              <datalist id="unitHistoryList"></datalist>
             </div>
             <div class="col-md-4"><label class="form-label">สต็อกตั้งต้น</label>
               <input class="form-control" type="number" name="stock_qty" min="0"
@@ -385,6 +377,47 @@
   });
   input.addEventListener('input', function () {
     btn.disabled = (input.value !== 'DELETE');
+  });
+})();
+
+// Live search-as-you-type for the "เพิ่มรายการวัสดุสิ้นเปลือง" modal's name/brand/model/unit
+// fields -- same debounced GET /api/*/field-suggest pattern as asset_form.html's hardware fields
+// (see CLAUDE.md's search-unification write-up). Scoped to #newItemModal so this never touches a
+// same-named input in another modal on this page.
+(function () {
+  var fields = [
+    ['name', 'nameHistoryList'],
+    ['brand', 'brandHistoryList'],
+    ['model', 'modelHistoryList'],
+    ['unit', 'unitHistoryList']
+  ];
+  fields.forEach(function (pair) {
+    var fieldName = pair[0], listId = pair[1];
+    var input = document.querySelector('#newItemModal input[name="' + fieldName + '"]');
+    var datalist = document.getElementById(listId);
+    if (!input || !datalist) return;
+    var debounceTimer = null, requestSeq = 0;
+    function refresh() {
+      var q = input.value.trim();
+      var seq = ++requestSeq;
+      fetch('/api/consumables/field-suggest?field=' + encodeURIComponent(fieldName) + '&q=' + encodeURIComponent(q))
+        .then(function (r) { return r.ok ? r.json() : []; })
+        .then(function (items) {
+          if (seq !== requestSeq) return;
+          datalist.innerHTML = '';
+          (items || []).forEach(function (v) {
+            var opt = document.createElement('option');
+            opt.value = v;
+            datalist.appendChild(opt);
+          });
+        })
+        .catch(function () {});
+    }
+    input.addEventListener('focus', refresh);
+    input.addEventListener('input', function () {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(refresh, 250);
+    });
   });
 })();
 </script>

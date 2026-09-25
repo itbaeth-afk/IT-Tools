@@ -11,7 +11,14 @@
   /* ---- Neutrals (ink, text, muted, hairline, surfaces) ---- */
   --ink:           #0f172a;   /* headlines + KPI metric value */
   --body-text:     #1f2937;   /* default body */
-  --muted:         #64748b;   /* captions, labels, footnotes */
+  /* Darkened from the original #64748b (slate-500) -- that value only hit
+     4.36:1 against --content-bg, just under the 4.5:1 AA floor for body-
+     sized text (confirmed by computed contrast, not guessed). This is the
+     one token every "muted" caption/label/footnote/timestamp in the whole
+     app reads from, so fixing it here fixes every one of those readings at
+     once (see /impeccable audit's P0 finding) -- ~4.8:1 against
+     --content-bg with this value, comfortably clearing the floor. */
+  --muted:         #5e6d86;   /* captions, labels, footnotes */
   --hairline:      #e2e8f0;   /* card borders, table dividers */
   --content-bg:    #f3f5fa;   /* page background, slate-cool (oklch ~0.96 0.008 240) */
   --surface:       #ffffff;   /* card / KPI / table-row bg */
@@ -44,15 +51,19 @@
   --state-danger-500:  #ef4444;
   --state-danger-700:  #b91c1c;
 
-  /* Soft tints for days-badge pills + bg accents */
+  /* Soft tints for days-badge pills + bg accents. Ink values darkened from
+     the original 600-tier (computed contrast against their own soft-tint
+     bg: 2.7-3.9:1, failing the 4.5:1 AA floor for these pill labels) to the
+     800-tier -- the same well-established "800-on-100" pairing already
+     used for badge text-on-tint elsewhere, comfortably clearing AA. */
   --state-danger-soft: #fee2e2;
-  --state-danger-ink:  #dc2626;
+  --state-danger-ink:  #991b1b;
   --state-warn-soft:   #fef3c7;
-  --state-warn-ink:    #d97706;
+  --state-warn-ink:    #92400e;
   --state-warn-soft-2: #fef9c3;
-  --state-warn-ink-2:  #ca8a04;
+  --state-warn-ink-2:  #854d0e;
   --state-done-soft:   #d1fae5;
-  --state-done-ink:    #059669;
+  --state-done-ink:    #065f46;
 
   /* ---- Elevation ---- */
   --card-shadow:      0 1px 3px rgba(15, 23, 42, .06),
@@ -120,7 +131,7 @@ html, body {
   min-width: 20px; text-align: center;
 }
 
-.sidebar-foot { border-top: 1px solid rgba(255,255,255,.08); padding-top: 12px; font-size: .85rem; }
+.sidebar-foot { border-top: 1px solid rgba(255,255,255,.08); padding-top: 12px; font-size: .875rem; }
 
 .content { flex: 1; padding: 22px 28px; max-width: calc(100vw - 240px); }
 
@@ -145,9 +156,9 @@ h3.card-title { font-size: 1rem; }
 
 /* KPI tiles on dashboard */
 .kpi { background: var(--surface); border-radius: var(--radius-lg); padding: 16px 18px; box-shadow: var(--card-shadow); }
-.kpi .label { color: var(--muted); font-size: .85rem; letter-spacing: .02em; }
+.kpi .label { color: var(--muted); font-size: .9rem; letter-spacing: .02em; }
 .kpi .value { font-size: 1.7rem; font-weight: 700; color: var(--ink); }
-.kpi .delta { font-size: .8rem; color: var(--muted); }
+.kpi .delta { font-size: .875rem; color: var(--muted); }
 
 /* --- Tables --- */
 .table-wrap {
@@ -171,7 +182,7 @@ h3.card-title { font-size: 1rem; }
 .list-wrap.scrollable { max-height: 60vh; overflow-y: auto; }
 .table thead th {
   background: var(--surface-soft); color: #475569; font-weight: 600;
-  font-size: .82rem; text-transform: uppercase; letter-spacing: .04em;
+  font-size: .875rem; text-transform: uppercase; letter-spacing: .04em;
   border-bottom: 1px solid var(--hairline); white-space: nowrap;
   position: sticky; top: 0;
 }
@@ -185,12 +196,22 @@ h3.card-title { font-size: 1rem; }
 .table .btn-sm { min-height: 36px; min-width: 36px; }
 
 /* --- Badges ---
-   Palette tuned so 11-12px bold white-on-color text passes WCAG AA (≥4.5:1).
+   Palette tuned so bold white-on-color text passes WCAG AA (≥4.5:1).
    Lighter "DESIGN.md tokens" (#f59e0b, #10b981 etc.) read as decoration in
    prose but fail contrast as badge fill: shifted one ramp step down to the
    700-tier here for guaranteed legibility. The 500-tier values are still
    used for chart fills (slide-2/3 donuts) and alert chips where the text
-   sits on white, not on top of the color. */
+   sits on white, not on top of the color.
+
+   Font-size floor: Bootstrap's own .badge default (.75em, ~12px against a
+   16px body) undercuts this app's 14px Thai-glyph legibility floor -- these
+   badges routinely carry Thai status/priority/type labels (see /impeccable
+   audit's P0 finding), so bumped to 0.875rem here. The sidebar's own
+   numeric pending-count badge (.sidebar .nav-link .badge, below) keeps its
+   smaller, more-specific override -- digits don't lose stroke definition
+   at small sizes the way Thai glyphs do, and it sits in genuinely tight
+   sidebar chrome. */
+.badge { font-size: 0.875rem; }
 .badge.bg-status-stalled    { background: #b45309 !important; }  /* งานค้าง  (amber-700, contrast 5.6:1) */
 .badge.bg-status-working    { background: #1d4ed8 !important; }  /* กำลังดำเนินการ (blue-700, contrast 8.6:1) */
 .badge.bg-status-done       { background: #047857 !important; }  /* เสร็จแล้ว (emerald-700, contrast 5.7:1) */
@@ -254,8 +275,13 @@ h3.card-title { font-size: 1rem; }
   text-decoration: none;
 }
 .quick-chip.active {
-  background: var(--accent-sky);
-  border-color: var(--accent-sky-deep);
+  /* #38bdf8 (--accent-sky) under white text computed to 2.1:1 -- var(--accent-sky)
+     is a light/mid sky tone meant for icons and thin accents, not as a
+     fill behind white text. #0369a1 (sky-700) is the same darker-sky
+     value already proven >=4.5:1 for white text elsewhere in this file
+     (badge.bg-type-Notebook) -- reused here for the same guarantee. */
+  background: #0369a1;
+  border-color: #075985;
   color: #fff;
   font-weight: 500;
 }
@@ -269,14 +295,14 @@ h3.card-title { font-size: 1rem; }
   border-radius: 4px;
   color: var(--ink);
   text-decoration: none;
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
 }
 .active-chip:hover {
   background: var(--state-stalled-500); color: #fff; text-decoration: none;
 }
 .active-chip-clear {
   color: var(--state-danger-500);
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
   text-decoration: underline;
 }
 .active-chip-clear:hover { color: var(--state-danger-700, #b91c1c); }
@@ -296,7 +322,7 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   padding: 6px 12px;
   background: var(--surface-hover);
   border-radius: var(--radius-sm, 4px);
-  font-size: 0.85rem;
+  font-size: 0.875rem;
 }
 .alert-fyi a {
   color: var(--state-info-500);
@@ -503,7 +529,11 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   padding: 10px 14px; border-radius: var(--radius-md); background: var(--surface);
   margin-bottom: 8px; box-shadow: var(--card-shadow);
 }
-.activity-item .time { color: #94a3b8; font-size: .8rem; }
+/* Was color: #94a3b8 (slate-400, ~2.56:1 on white -- fails AA badly) at
+   .8rem (~12.8px, under the 14px floor). --muted is both darker (now
+   AA-passing after this session's token fix above) and the one shared
+   "secondary text" color this app already uses everywhere else. */
+.activity-item .time { color: var(--muted); font-size: .875rem; }
 
 /* --- Dashboard chart carousel --- */
 .dashboard-carousel {
@@ -538,7 +568,7 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   display: inline-flex; align-items: center; gap: 6px;
   padding: 4px 10px; border-radius: var(--radius-xl);
   background: var(--surface-hover); color: #334155;
-  text-decoration: none; font-size: .85rem;
+  text-decoration: none; font-size: .875rem;
   border: 1px solid var(--hairline);
 }
 .pending-pill:hover { background: var(--surface); box-shadow: 0 1px 4px rgba(15,23,42,.08); }
@@ -584,12 +614,14 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 }
 .expiring-row:hover { background: var(--surface-hover); border-radius: var(--radius-sm); }
 .expiring-body .expiring-line1 { font-weight: 600; font-size: .92rem; }
-.expiring-body .expiring-line2 { color: var(--muted); font-size: .8rem; }
-.expiring-date { color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.expiring-body .expiring-line2 { color: var(--muted); font-size: .875rem; }
+.expiring-date { color: var(--muted); font-size: .875rem; white-space: nowrap; }
 
 .days-badge {
-  font-size: .72rem; font-weight: 600;
-  padding: 3px 8px; border-radius: var(--radius-lg);
+  /* Was .72rem (~11.5px) -- under the 14px Thai floor (these pills read
+     "หมด 3 วัน" / "เหลือ 15 วัน", real Thai text, not just digits). */
+  font-size: .875rem; font-weight: 600;
+  padding: 3px 9px; border-radius: var(--radius-lg);
   text-align: center; white-space: nowrap;
 }
 .days-badge.expired { background: var(--state-danger-soft); color: var(--state-danger-ink); }
@@ -712,13 +744,13 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 }
 .notif-title { font-weight: 600; color: var(--ink); font-size: 0.92rem; }
 .notif-text {
-  color: var(--muted); font-size: 0.85rem; line-height: 1.4;
+  color: var(--muted); font-size: 0.875rem; line-height: 1.4;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.notif-time { color: var(--muted); font-size: 0.75rem; margin-top: 2px; }
+.notif-time { color: var(--muted); font-size: 0.875rem; margin-top: 2px; }
 
 .notif-claim-form { padding: 0 14px 10px; }
 
@@ -815,7 +847,7 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   font-weight: 600; color: var(--ink);
 }
 .app-user-role {
-  color: var(--muted); font-size: 0.82rem; margin-top: 2px;
+  color: var(--muted); font-size: 0.875rem; margin-top: 2px;
 }
 
 /* Availability toggle as a row inside the dropdown */
@@ -880,7 +912,7 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 .notif-row-btn .notif-dot { margin-top: 6px; }
 .notif-row-title { font-weight: 600; color: var(--ink); font-size: 0.95rem; }
 .notif-row-text { color: var(--muted); font-size: 0.88rem; margin-top: 2px; }
-.notif-row-time { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+.notif-row-time { color: var(--muted); font-size: 0.875rem; white-space: nowrap; }
 
 /* --- First-run onboarding checklist (dashboard banner) ---
    Renders only when admin hasn't dismissed AND any item incomplete.
@@ -1125,7 +1157,7 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 }
 
 .first-run-status {
-  font-size: 0.82rem;
+  font-size: 0.875rem;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -1237,22 +1269,14 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   margin: 0;
 }
 
-/* --- Delight: dashboard KPI tile fade-in stagger ---
-   Tiles fade up on first paint so the dashboard "lands" instead of just
-   slapping all numbers down at once. Staggered with custom property so
-   the cascade reads like attention moving across the row, not a uniform
-   wave. ease-out-quart for a natural deceleration. */
-@keyframes kpi-rise {
-  from { opacity: 0; transform: translateY(8px); }
-  to   { opacity: 1; transform: translateY(0);  }
-}
-.kpi {
-  animation: kpi-rise 360ms cubic-bezier(0.165, 0.84, 0.44, 1) both;
-  animation-delay: calc(var(--kpi-index, 0) * 60ms);
-}
-@media (prefers-reduced-motion: reduce) {
-  .kpi { animation: none; }
-}
+/* Dashboard KPI tiles used to fade/rise in on every load, staggered per
+   tile (via --kpi-index). Removed per /impeccable critique's P1 finding --
+   a purely decorative entrance flourish across 6-7 equal-weight tiles is
+   exactly what reads as an "animated stat wall," which conflicts with this
+   app's own "Quiet by default" principle (see DESIGN.md). The --kpi-index
+   custom property is left on each tile (see dashboard.html) in case a
+   future, more restrained use for it comes up -- it's just unused by any
+   CSS now. */
 
 /* --- Delight: table row + KPI hover transitions
    Pulled into one place. Existing .kpi:hover already lifts; this adds a
@@ -1325,18 +1349,24 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 }
 
 /* --- Thai-glyph readability floor (DESIGN.md rule)
-   Bootstrap's `<small>` resolves to 0.875em ~= 13px against our 0.95rem
-   body. Thai glyphs lose stroke definition below 14px. This bumps `small`
-   inside dense data surfaces (tables, lists, kv pairs) up to 0.85rem
-   (~13.6px) without affecting the alert chip / login subtitle where it
-   reads fine. */
+   Bootstrap's `<small>` resolves to 0.875em ~= 14px against a 16px body,
+   but nested inside another already-shrunk element (a table cell, a kv
+   pair, a card) it commonly compounds down well under that. Thai glyphs
+   lose stroke definition below 14px -- this floors `small` at a true
+   0.875rem (14px) inside dense data surfaces (tables, lists, kv pairs,
+   activity feed, bar-chart rows, the event timeline) without affecting the
+   alert chip / login subtitle, which already read fine at their own sizes.
+   See /impeccable audit's P0 finding -- this rule pre-existed at 0.85rem
+   (~13.6px), just under the true floor; raised here to close that gap
+   along with every other under-floor selector fixed elsewhere in this
+   file this session. */
 .table small,
 .expiring-list small,
 .event-list small,
 .kv small,
 .activity-item small,
 .bar-row small {
-  font-size: 0.85rem;
+  font-size: 0.875rem;
   line-height: 1.5;
 }
 
@@ -1394,18 +1424,25 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   .dashboard-carousel .carousel-control-next { display: none; }
 }
 
-/* --- Scroll-to-top button --- */
+/* --- Scroll-to-top button ---
+   Was background: var(--accent-sky-deep) #0ea5e9 -- computed contrast for
+   the white icon against it is ~2.77:1, under even the 3:1 floor WCAG
+   1.4.11 requires for a graphical UI control (let alone 4.5:1 text). Also
+   noted as visually inconsistent with the sidebar's own active-nav accent
+   (a different blue) -- both fixed together by reusing #0369a1/#075985,
+   the same darker-sky pairing already proven >=4.5:1 elsewhere in this
+   file (.quick-chip.active, badge.bg-type-Notebook). */
 .scroll-top-btn {
   position: fixed; right: 24px; bottom: 24px; z-index: 1040;
   width: 42px; height: 42px; border-radius: 50%; border: none;
-  background: var(--accent-sky-deep); color: #fff;
+  background: #0369a1; color: #fff;
   display: flex; align-items: center; justify-content: center; font-size: 1.1rem;
   box-shadow: 0 4px 14px rgba(0,0,0,.25);
   opacity: 0; visibility: hidden; transform: translateY(8px);
   transition: opacity .2s, transform .2s, visibility .2s;
 }
 .scroll-top-btn.show { opacity: 1; visibility: visible; transform: translateY(0); }
-.scroll-top-btn:hover { background: var(--accent-sky); }
+.scroll-top-btn:hover { background: #075985; }
 @media print {
   .scroll-top-btn { display: none !important; }
 }
@@ -1438,10 +1475,13 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
    label+button pair crammed under the สถานะ badge -- the column header
    already says what it is, so the cell itself only needs the pill. --- */
 .status-toggle-btn {
-  font-size: .68rem;
+  /* Was .68rem (~10.9px) -- well under the 14px Thai-glyph floor (see
+     /impeccable audit's P0 finding). Padding nudged to match the larger
+     text without the pill growing disproportionately tall. */
+  font-size: .875rem;
   font-weight: 600;
-  padding: .05rem .55rem;
-  line-height: 1.6;
+  padding: .15rem .6rem;
+  line-height: 1.5;
 }
 
 /* === Branding: logo + app-name effects ================================

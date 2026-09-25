@@ -4074,10 +4074,20 @@ removal. Don't re-add it.
   `/consumables/import/template.xlsx` doesn't have this problem — it has 3
   path segments, `/consumables/{cid}` only 2, so they never collide.
 - **Autocomplete on the "เพิ่มรายการ" modal** (name/brand/model/unit): plain
-  `<input list="...">` + server-rendered `<datalist>`, populated from
-  `SELECT DISTINCT` over the whole `consumables` table (not per-browser
-  `localStorage` like `verified_by` — brand/model are catalog facts the whole
-  team should see suggested, not one admin's typing history).
+  `<input list="...">` + `<datalist>` — not per-browser `localStorage` (brand/
+  model are catalog facts the whole team should see suggested, not one
+  admin's typing history). **Migrated 2026-09-25** off a `SELECT DISTINCT`
+  over the whole `consumables` table, preloaded once into the page on every
+  render — see "Admin-managed asset types..." above for why that pattern was
+  flagged (no ranking, no cap, gets slower/noisier as the catalog grows). Now
+  live search-as-you-type against `GET /api/consumables/field-suggest`
+  (`_CONSUMABLE_TEXT_SUGGEST_FIELDS`), the same scalable, frequency-ranked,
+  debounced pattern every other suggest field in this app uses —
+  `consumables.html`'s datalists start empty and are populated via `fetch()`
+  on focus/input, scoped to `#newItemModal` so it can't collide with a
+  same-named field in another modal on the same page. `_consumables_page_ctx()`
+  no longer computes or returns `name_options`/`brand_options`/`model_options`/
+  `unit_options` at all.
 - **Dashboard stock widget**: `dashboard()` computes `low_stock_count` /
   `low_stock_items` (top 8, `stock_qty <= low_stock_threshold`) and
   `total_consumable_types`. Rendered as an alert-strip chip (only when
@@ -9074,6 +9084,196 @@ Real user concern: worried that a page with a lot of real data (a busy month of 
 
 **Dashboard's "ไม่อัปเดตข้อมูลเกิน 60 วัน" chip also got a `ⓘ` tooltip** (same `data-bs-toggle="tooltip"` pattern as the data-purge IATF hint) explaining what it actually means, per a real user question: it counts assets whose `Asset.last_sync` (last time that machine's data was submitted back to the server) is more than 60 days old — the underlying hardware/owner data on file for those machines may no longer reflect reality. Purely explanatory; doesn't change what counts as "stale" or the `stale_cutoff` logic itself.
 
+## UI critique fix pass (2026-09-25) — typography floor, contrast, layout, raw-enum leaks
+
+Real user request: "รีวิว หน้าเว็ปหน่อยว่า ควรแก้ไขอะไรเพิ่มเติมไหม แล้วเรื่อง ui พอจะปรับให้มันดูทันสมัยเหมาะกับคนวัย 40+ ได้ไหม" —
+review the app's UI and modernize it for legibility/comfort at a 40+ Thai
+audience. Ran a structured dual-agent design critique (Nielsen heuristics +
+a deterministic pattern scan) against the site, scored 24/40, with 2 P0 and
+3 P1 findings plus a P2. The user explicitly asked to fix **all of them
+together**, not staged — this section is that fix pass.
+
+### P0 — typography floor (14px minimum for Thai text)
+
+Bootstrap's own defaults (`.badge`'s `.75em`, `<small>`'s `.875em`, several
+hand-picked `.7rem`-`.85rem` values across `app.css`) undercut the 14px
+floor Thai glyphs need to keep stroke definition — badges, the
+`.status-toggle-btn` pills (staff table), table headers, and most
+"secondary" text (dates/times, KPI labels/deltas, notification timestamps,
+`.pending-pill`, `.alert-fyi`, `.active-chip`, `.expiring-*`,
+`.first-run-status`, `.app-user-role`, `.sidebar-foot`) all raised to
+`0.875rem` (14px) in `app.css`. The pre-existing "Thai-glyph readability
+floor" rule (`.table small` etc., previously `0.85rem`/~13.6px) was raised
+to the true `0.875rem` and its own comment updated. **Left alone,
+deliberately**: `.sidebar .nav-link .badge` and `.app-bell-badge` (small
+numeric counters in genuinely tight chrome — digits don't lose stroke
+definition the way Thai glyphs do), `.app-user-chev` (an icon glyph, not
+text), and the `<kbd>` keyboard-shortcut hint inside the help popover (a
+different, non-Thai typographic convention).
+
+### P0 — WCAG AA contrast failures (computed, not estimated)
+
+- **Days-until pills** (`.days-badge.expired/.soon/.warn/.ok`): the four
+  `--state-*-ink` tokens were 600-tier colors on their own 100-tier
+  `--state-*-soft` backgrounds, computing to 2.7–3.9:1 against the 4.5:1
+  floor. Darkened to the 800-tier (`#991b1b`/`#92400e`/`#854d0e`/`#065f46`)
+  — the same well-established "800-on-100" pairing, comfortably clearing
+  AA.
+- **`.quick-chip.active`**: white text on `--accent-sky` (`#38bdf8`, a
+  light/mid sky tone meant for icons and thin accents) computed to 2.1:1.
+  Switched to `#0369a1` (sky-700) — the same darker-sky value already
+  proven ≥4.5:1 elsewhere in this file (`badge.bg-type-Notebook`).
+- **`--muted`** (`#64748b`, every caption/label/footnote/timestamp in the
+  app reads from this one token) computed to 4.36:1 against
+  `--content-bg` — just under the 4.5:1 floor. Darkened to `#5e6d86`
+  (~4.8:1), a one-place token fix that also silently improved every other
+  "muted-on-something-lighter-than-content-bg" pairing in the app (they
+  were all passing more comfortably than the content-bg case to begin
+  with).
+- **`.activity-item .time`**: a separate hardcoded `#94a3b8` (not the
+  `--muted` token), computing to ~2.56:1 on white — a real, worse-than-
+  muted failure found during the audit, not in the original critique's
+  named list. Switched to `var(--muted)`.
+- **`.scroll-top-btn`**: white icon on `--accent-sky-deep` (`#0ea5e9`)
+  computed to ~2.77:1 — under even the 3:1 floor WCAG 1.4.11 requires for
+  a graphical control. Also independently flagged (Minor Observations) as
+  visually inconsistent with the sidebar's own accent blue. Both fixed by
+  switching to the same `#0369a1`/`#075985` (sky-700/800) pairing used
+  above.
+
+**Deliberately not touched**: the bulk of the design-hook's raw
+"design-system-color" advisory findings (literal hex values outside
+DESIGN.md's formal token list) — almost all of them are pre-existing
+badge/state colors that already carry their own inline contrast-ratio
+justification in comments (e.g. the whole "--- Badges ---" block), not
+insertions from this session. Mass-converting them into new CSS custom
+properties is a separate, much larger token-consolidation refactor, out
+of scope for this fix pass. `.brand-fx-gradient` (flagged as
+"gradient-text") is a deliberate, admin-toggleable branding feature (see
+"Branding" above) — opt-in, not decorative-by-default AI-slop — left
+alone. The KPI tiles' `border-left` (flagged as "side-tab") is the
+pre-existing, explicitly-documented DESIGN.md §4 data-signal exception
+(color varies by KPI meaning) — left alone.
+
+### P1 — ticket_detail.html: primary action was buried
+
+The "ปิดงาน / บันทึกผลการแก้ไข" resolve form — the one card an admin
+interacts with for the entire open lifecycle of a ticket (see "'บันทึก'
+vs 'บันทึกและปิดงาน'" above) — was the **3rd card** in the narrow
+`col-lg-5` right column, after "มอบหมาย / เปลี่ยนผู้รับผิดชอบ" and the
+conditional "เปิดงานอีกครั้ง" card, meaning it sat well below the fold and
+needed scrolling to reach even on desktop. **Reordered** (pure `<div>`
+block move, no behavior change — every form/element id inside is already
+unique and self-contained) so the resolve card is now the **first** card
+in that column; "มอบหมาย" and the conditional "เปิดงานอีกครั้ง" card follow
+it. Their own internal prose ("...การ์ด 'ปิดงาน / บันทึกผลการแก้ไข'
+ด้านล่าง...") was updated to "ด้านบน" to match the new position.
+
+**Duplicate "บันทึก" button labels, different meanings**: the resolve
+form's non-closing save button (`#btnSaveOnly`, "บันทึก") and the
+"เพิ่มบันทึกของเจ้าหน้าที่" staff-note form's submit button both read the
+bare word "บันทึก" on the same page — two different actions, same label,
+no other visible cue telling them apart. Fixed by relabeling the note
+button to **"บันทึกข้อความ"** (save the note specifically) — the resolve
+form's own "บันทึก"/"บันทึกและปิดงาน" pairing is left untouched, since it's
+extensively documented/tested elsewhere and unambiguous on its own; only
+the less-established generic label needed to change.
+
+**Deliberately not touched**: the "เปลี่ยน" (verifier-change) button's
+placement — not actually named as an issue in the critique's own numbered
+finding, only inferred by an earlier draft of this write-up; left as-is.
+
+### P1 — Dashboard: "animated stat wall" quieting
+
+- **Duplicate "ขาด Root Cause"**: shown once as a clickable alert-strip
+  chip (only when the count is >0) *and* again as a 7th, equal-weight KPI
+  tile (which also carried its own separate "all clear" green state at
+  0). Removed the KPI tile entirely — down to **6 KPI tiles** — the
+  alert-strip chip is now the only place this number lives, same "doesn't
+  render when 0" convention every other chip in that strip already uses.
+  The IATF metrics row went from 3 tiles (`col-sm-4`) to 2 (`col-sm-6`).
+- **KPI tile fade-in stagger animation** (`@keyframes kpi-rise`, a
+  60ms-per-tile staggered entrance) removed entirely from `app.css` — a
+  purely decorative flourish across 6-7 equal-weight tiles is exactly
+  what reads as an "animated stat wall," conflicting with this app's own
+  "Quiet by default" principle. The `--kpi-index` custom property is left
+  in `dashboard.html`'s markup (harmless, just unused by any CSS now) in
+  case a future, more restrained use for it comes up.
+- **Stray punctuation**: the MTTR and Downtime KPI tiles rendered
+  `"X ชั่วโมง. Y น."` (a stray period after "ชั่วโมง", flagged in Minor
+  Observations) — fixed to `"X ชั่วโมง Y น."` in both places.
+- **Deliberately NOT touched**: the dashboard chart carousel's
+  auto-advance-by-default-on-every-login behavior. The critique's own
+  wording bundled this in as part of the same "stat wall" complaint, but
+  this is a real, explicit, previously-confirmed product decision with
+  its own "Things to NOT do" entries in this file (see "Dashboard chart
+  carousel") — reversing it here, inside a UI-critique pass, would
+  silently override a decision the user made deliberately in an earlier
+  session. Flagged back to the user instead of unilaterally changed.
+
+### P1 — Asset form grey-on-grey (mostly already fixed by Feature 2)
+
+The critique's 3rd P1 finding was two things bundled together: (a) a real
+functional gap — `collector_touched` was hardcoded `true`, so a manually-
+added non-PC asset (a phone, a printer) couldn't have brand/model/serial
+typed in at all — and (b) the readonly hardware fields' grey-on-grey
+contrast. (a) was **already fixed earlier the same session** by Feature 2
+(see "Admin-managed asset types..." above — `collector_touched` is now
+`mode != 'new'`). (b) is fixed as a side effect of the `--muted` token
+darkening above — `.form-control[readonly]` renders `color: var(--muted)`
+on `background-color: var(--surface-soft)` (`#f1f5f9`, close enough to
+`--content-bg` that the same computed-contrast fix applies, ~4.8:1).
+
+### P2 — raw enum values reaching the UI
+
+Two genuine leaks, both a `TicketEvent` rendered with no label lookup:
+- **`e.type`** (`models.py`'s `EventType` — `"created"`/`"status_changed"`/
+  `"comment"`/etc., literal snake_case English) rendered raw in
+  `ticket_detail.html`'s "ประวัติ" timeline and `dashboard.html`'s
+  "กิจกรรมล่าสุด" feed. New `EVENT_TYPE_LABELS` dict added to `ctx()`
+  (same shape/placement as the pre-existing `STATUS_LABELS`), both
+  templates switched to `EVENT_TYPE_LABELS.get(e.type, e.type)`.
+- **`e.from_status`/`e.to_status`** (raw `TicketStatus` values) rendered
+  raw in the same two places (e.g. literally "stalled → working" —
+  CLAUDE.md's own "Ticket history hides internal events" section already
+  documented this as fixed on the **Telegram bot's** history view, but
+  the **web** timeline/activity-feed had the identical bug independently).
+  Both switched to `STATUS_LABELS.get(..., ...)`.
+- **`TicketCategory`** in `/settings?tab=topics`'s topics table badge and
+  both topic Add/Edit modal `<select>`s — a previously-known, explicitly-
+  deferred gap (see this file's own "Priority" section: "`TICKET_CATEGORIES`
+  has the same raw-value bug... not fixed yet, flagged for a future
+  pass"). Fixed now, in the same pass, by reusing the existing
+  `_TICKET_CATEGORY_LABELS` dict (`web.py`, already built for the reports
+  xlsx export) — exposed via `ctx()` as `TICKET_CATEGORY_LABELS`, so
+  there's still only one place this mapping is declared.
+
+**Deliberately not touched**: the English/Thai terminology mixing the
+critique also flagged under this same P2 line ("On"/"Off", "Auto Queue"/
+"Manual Queue" alongside Thai labels) — every one of these is an
+explicit, previously-confirmed user decision with its own "Don't revert"
+entry in this file (see "โหมดรับงาน", "Staff table สถานะ column"). A
+generic critique's "terminology consistency" preference doesn't override
+a specific decision this app's own owner already made and asked to be
+remembered.
+
+**Tested**: full `TestClient` smoke run across `/`, `/tickets`,
+`/tickets/{id}`, `/assets`, `/assets/new`, `/employees`, `/consumables`,
+every `/settings` tab, `/reports/tickets`, `/endpoint-control` — all
+200. Verified directly: the KPI tile count dropped from 7→6 and the
+"ขาด Root Cause" text appears exactly once (was twice) once a ticket
+exists; the resolve card now renders before the "มอบหมาย" card in source
+order; the relabeled note button renders; every raw-enum leak (event
+type, from/to status, ticket category) is confirmed absent from the
+rendered HTML with real seeded data covering each case;
+`app.css`'s braces remain balanced (351/351) after every edit. **Not
+tested**: the actual visual rendering in a live browser (no GUI display
+this session, same limitation as every other UI change in this app's
+history) — confirm on a real machine that the contrast/typography/layout
+changes look right before considering this fully done, and revisit
+whether the carousel auto-advance default should change (flagged above,
+deliberately left for the user to decide).
+
 ## Modal validation UX (keep-open + inline errors)
 
 Every add/edit modal in the app (employees, assets, consumables, settings
@@ -9932,6 +10132,21 @@ installer, just repointed at `{app}\Dashboard\...`).
   fresh per request specifically to avoid stale claim buttons.
 - Don't render `{{ ticket.priority }}` (or any `Priority` value) raw in a
   template — always `PRIORITY_LABELS.get(p, p)`, injected in `ctx()`.
+- Don't render `TicketEvent.type` or `.from_status`/`.to_status` raw in a
+  template either — see "UI critique fix pass (2026-09-25)". Use
+  `EVENT_TYPE_LABELS.get(e.type, e.type)` and
+  `STATUS_LABELS.get(e.from_status/.to_status, ...)`, same pattern as
+  priority/status everywhere else. This was a real, confirmed leak in
+  both `ticket_detail.html`'s "ประวัติ" timeline and `dashboard.html`'s
+  "กิจกรรมล่าสุด" feed (literally showed "stalled → working" and
+  "status_changed" as raw English text) — don't reintroduce it in any new
+  place that renders a `TicketEvent`.
+- Don't render `TicketTopic.category`/`TicketCategory` raw either — use
+  `TICKET_CATEGORY_LABELS.get(c, c)` (`ctx()`, built from the same
+  `_TICKET_CATEGORY_LABELS` dict the reports xlsx export already uses).
+  This was a previously-known, explicitly-deferred gap in the topics
+  table + both topic modals — now fixed; don't let a future topics-page
+  change reintroduce a bare `{{ t.category }}`/`{{ c }}`.
 - Don't embed a `[dedup:...]`-style marker inside a `Notification.body` /
   `NotificationOutbox` payload that's shown to the user — see "Warranty/AV
   notifications". Dedup for the warranty/AV checker is keyed on
@@ -10136,6 +10351,20 @@ installer, just repointed at `{app}\Dashboard\...`).
   plausibly be zero for a small/new org — see "Dashboard chart carousel".
   An empty ApexCharts series renders as a blank or broken-looking chart,
   not as "no data yet."
+- Don't re-add a 7th "ขาด Root Cause" KPI tile to the dashboard — see "UI
+  critique fix pass (2026-09-25)". It duplicated the alert-strip chip
+  right above it (same number, same meaning) and was removed on purpose;
+  the alert-strip chip is now the one place that number lives. Don't
+  bring back the `@keyframes kpi-rise` fade-in stagger animation either —
+  removed for the same reason (a purely decorative entrance across
+  several equal-weight tiles reading as an "animated stat wall," against
+  this app's own "Quiet by default" principle).
+- Don't darken `--muted` back to its original `#64748b`, and don't shrink
+  any of the typography-floor bumps in `app.css` back down (badges,
+  `.status-toggle-btn`, `.days-badge`, table headers, dates/times, etc.)
+  — see "UI critique fix pass (2026-09-25)". Both were computed, real
+  WCAG AA / 14px-Thai-floor failures, not stylistic guesses; reverting
+  either reopens a confirmed contrast/legibility failure.
 - **This one reversed on 2026-09-10 — read the current text, not an old
   memory of this rule**: "ผู้ตรวจสอบ" is no longer a free-typed field with
   a `localStorage`-backed autocomplete history at all — see "'ผู้ตรวจสอบ'
@@ -10228,8 +10457,13 @@ installer, just repointed at `{app}\Dashboard\...`).
   before its `{id}` route (see `/assets/export.xlsx` and
   `/consumables/export.xlsx` for the existing examples).
 - Don't move consumable brand/model/name/unit autocomplete to `localStorage`
-  — it's server-rendered `<datalist>` from `SELECT DISTINCT` on purpose, so
-  suggestions reflect the whole team's catalog, not one admin's browser.
+  — it must stay a live, server-side `GET /api/consumables/field-suggest`
+  query (see "Consumables" above) so suggestions reflect the whole team's
+  catalog, not one admin's browser. Also don't revert it back to a preloaded
+  full-`SELECT DISTINCT` `<datalist>` either — that was the *original*
+  pattern (through 2026-09-24) and was migrated away from specifically
+  because it had no ranking/cap and would only get slower/noisier as the
+  catalog grows; see `_CONSUMABLE_TEXT_SUGGEST_FIELDS`.
 - Don't move the Root Cause / Preventive Action / Spare Parts suggestions
   to per-browser `localStorage` (like `verified_by`) — see "Ticket result
   types". They're server-ranked-by-frequency and shared team-wide on
