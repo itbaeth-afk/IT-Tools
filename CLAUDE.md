@@ -3393,6 +3393,155 @@ for branch/antivirus — see the JS in `settings.html`). When set,
   problem, that's where to add one.
 - Migration for existing environments: `ALTER TABLE departments ADD COLUMN IF NOT EXISTS code_prefix VARCHAR(20);`
 
+## Admin-managed asset types + unlocked hardware fields on web creation + WMI auto-detect (2026-09-25)
+
+**Real user request, with screenshots of `/assets/new` and Settings → ตัวเลือก**: (1) "ประเภทอุปกรณ์"
+(asset type) was a hardcoded 7-value enum (`AssetType.ALL` in `models.py`) with no way for an admin
+to add a new one (e.g. "มือถือ" — a phone, which can't sync data the way a PC/notebook does); (2) on
+`/assets/new`, the hardware fields (brand/model/CPU/RAM/etc.) were always collector-locked
+read-only, even though a manually-added asset has no collector data to protect in the first place;
+(3) Endpoint Smart Guard's System Info page always defaulted a brand-new machine to "PC", requiring
+several extra clicks to correct to "Notebook" or anything else. **A design summary was written and
+confirmed with the user before any of this was built** (their own explicit ask), including narrowing
+two of the three sub-designs from what was first proposed — see the bullets below for exactly which
+option was picked and why.
+
+### 1. `AssetTypeOption` — admin-managed, same shape as `TicketResultOption`
+
+New table (`models.py`), managed from Settings → ตัวเลือก → "ประเภทอุปกรณ์" (a 4th card, alongside
+แผนก/สาขา/Antivirus — all four are now `col-md-3` instead of `col-md-4` to fit):
+
+```python
+class AssetTypeOption(Base):
+    name: str          # e.g. "PC", "Notebook", or a new admin-typed value
+    enabled: bool       # soft-disable, same as Branch.enabled -- an asset already using a
+                        # disabled type keeps showing it (assets_list.html's `all_asset_types`,
+                        # see below), it just drops out of the "pick a type" dropdowns
+    is_system: bool     # protects exactly one seeded row ("Other") from being disabled/deleted --
+                        # same is_system precedent as TicketResultOption's seeded "DONE" row
+    sort_order: int
+```
+
+**Auto-seeded on boot** (`main.py`'s `_create_schema_and_seed()`, keyed by `Setting` flag
+`asset_types_seeded`, same pattern as `topics_seeded`/`ticket_result_options_seeded`): PC, Notebook,
+Monitor, Printer, UPS, Network, Server, Other (Other is the one `is_system=True` row — "Other" always
+being pickable is what keeps the collector's own PC-default fallback meaningful even if every named
+type somehow got disabled). `AssetType` (`models.py`) still exists but is now just fallback string
+constants for code that has no `db` session handy (e.g. `ctx()` when `db is None`) — the *live*
+enabled-only list is what every dropdown actually renders.
+
+- **Two different views of the list, same split `active_branches`/`branches` already uses for
+  Branch**: `ctx()`'s `"ASSET_TYPES"` (enabled-only, DB-backed when `db` is present) drives
+  `/assets/new`'s type picker and every other "pick a type" dropdown; `assets_list()`'s own
+  `all_asset_types` (every row, including disabled) feeds `/assets`' filter dropdown specifically so
+  an old asset stuck with a since-disabled type is still filterable, not silently unreachable.
+- **Add/Edit/Toggle/Delete routes** (`/options/asset_type/new`/`{tid}/edit`/`{tid}/toggle`/`{tid}/delete`)
+  mirror Branch's shape exactly, plus the `is_system` guard (`options_asset_type_toggle()`/`_delete()`
+  both refuse on the "Other" row, matching `options_ticket_result_toggle()`'s refusal for the seeded
+  DONE option) and a live-in-use guard on delete (refuses if any `Asset.asset_type == t.name`).
+  **The route path segment must exactly equal `opt_type`'s value used by the shared
+  `#renameOptionModal` JS** (`settings.html`) — that script builds the edit-form's POST URL by
+  string-concatenating `data-opt-type` into the path, so `data-opt-type="asset_type"` (underscore,
+  matching every other `opt_type` value's convention) requires the route itself to be
+  `/options/asset_type/...`, not `/options/asset-type/...` — caught and fixed before this ever
+  reached the user (a hyphenated first draft would have 404'd on every edit).
+
+### 2. Hardware fields unlocked on `/assets/new` only, with live search-suggest
+
+**Confirmed design decision (narrower than what was recommended)**: the user was offered two
+options — unlock only at web *creation*, or keep it unlocked until the asset's first real collector
+sync (`Asset.last_sync IS NULL`) so a typo could still be fixed later even after saving. The user
+picked the narrower one explicitly: unlock **only** at `/assets/new` (`mode == 'new'`); editing an
+existing asset (`/assets/{id}/edit`) stays exactly as collector-locked as before, regardless of sync
+history. Reasoning given: this is specifically for equipment that can't collector-sync at all (a
+phone, an old machine bought without ever running the collector) — once saved, the row behaves like
+any other collector-manageable asset.
+
+- `asset_form.html`: `{% set collector_touched = mode != 'new' %}` (was unconditionally `true`) —
+  every other collector-locked-field rule downstream of that flag is unchanged, this is the one
+  switch that opens up brand-new rows only.
+- **Live search-suggest, not a static preload** — `brand`/`model`/`cpu`/`cpu_gen`/`ram`/
+  `storage_type`/`storage_capacity`/`os` (8 of the 9 hardware fields; `serial_number` deliberately
+  excluded — it's unique per machine, suggesting past values would mislead) get `list="..."` +
+  a paired empty `<datalist>`, populated live via a new debounced fetch to
+  `GET /api/assets/field-suggest?field=<name>&q=<text>`. This is the **same scalable pattern** already
+  proven for ticket Root Cause/Preventive Action/Spare Parts (`_TICKET_TEXT_SUGGEST_FIELDS`/
+  `api_ticket_field_suggest()`) — `_ASSET_TEXT_SUGGEST_FIELDS` is the matching allow-listed
+  field→Column map for assets, same `_like_escape()`-escaped case-insensitive `ILIKE`, same
+  `GROUP BY` + `ORDER BY COUNT(...) DESC` (rank by how often a value actually recurs, so the most
+  common past phrasing surfaces first — this is also what actively reduces near-duplicate entries
+  with different spelling, the user's explicit ask), same `LIMIT 100` cap and 250ms debounce.
+  **Deliberately reused, not reinvented** — the whole point of asking for "one unified, scalable
+  search pattern" was not building a second, subtly-different implementation of the same idea.
+- Unlike the ticket-detail version (which needed a custom JS dropdown because native `<datalist>`
+  doesn't work on `<textarea>`), these are plain `<input>` fields, so the browser's own native
+  `<datalist>` UI is used directly — the JS only needs to keep each field's `<datalist>` populated
+  with the live results, no custom dropdown/keyboard-nav code needed at all.
+- Still just free text — picking a suggestion never locks the field, and typing something entirely
+  new is always allowed. This is suggestion, not enforcement, same philosophy as every other
+  suggest-field in this app.
+
+### 3. Endpoint Smart Guard: WMI chassis-type auto-detect + a confirm-before-submit picker
+
+**Confirmed design (the user's own two candidate ideas, combined, per their explicit approval)**:
+Endpoint Smart Guard used to always default a brand-new machine's `AssetType` to "PC" with no
+picker at all, forcing several extra clicks on the web dashboard to correct it for a notebook. Fixed
+with both halves the user proposed, together:
+
+- **`assetInfoService.ts`'s WMI script gained a `DetectedAssetType` field** — reads
+  `Win32_SystemEnclosure.ChassisTypes` (the standard SMBIOS chassis-type codes; a laptop/notebook/
+  subnotebook/tablet/convertible/detachable code → `"Notebook"`, a desktop/tower/mini-tower/
+  all-in-one/mini-PC code → `"PC"`), falling back to `Win32_Battery` presence as a tie-breaker
+  (battery present → Notebook, else PC) only when the chassis code itself was inconclusive/missing.
+  Returns `""` if genuinely nothing usable came back from either signal.
+- **`AssetSyncPage.tsx` gained a "ประเภทอุปกรณ์" `<select>`**, sourced from `getOptions()`'s new
+  `asset_types` list (the same live, admin-managed `AssetTypeOption` list Feature 1 built) and
+  **pre-filled from `DetectedAssetType`** — but always technician-editable before submit, never
+  auto-submitted silently. **Shown only when `!existingAsset`** (a genuinely brand-new, never-before-
+  registered machine) — matching Feature 2's own "unlock only at creation" scope exactly: an
+  already-registered asset's type is fixed by whoever approved/edited it on the web dashboard, and
+  this app has no way to tell a correction apart from a mistake at that point.
+- **`legacy.py`'s `_submit()` never trusts the posted `AssetType` blindly, and never applies it to an
+  existing asset** — validated against the same live enabled `AssetTypeOption` list server-side
+  (`_get_options()`'s own list, re-queried), and the `if is_new:` gate means a resync (daily
+  auto-sync, or a technician re-running System Info later) can never silently overwrite an admin's
+  later correction. An invalid/disabled type name, or no `AssetType` key at all (every already-
+  deployed build, and the old PowerShell collector, which has no such field), falls straight through
+  to the pre-existing `if not a.asset_type: a.asset_type = AssetType.PC` default, unchanged.
+  `dailyAssetSync.ts` (which only ever resubmits an already-owned, already-registered asset — see
+  "Daily auto-sync") sends `AssetType: ''` explicitly, since it should never be able to change one.
+
+**Tested**: full `TestClient` run against a temp SQLite DB — `GET /assets/new` renders every hardware
+field as an unlocked plain `<input>` with the expected `list=`/`<datalist>` pair (`serial_number`
+correctly has neither); `GET /assets/{id}/edit` for an existing asset still renders the hardware
+card locked exactly as before; `GET /api/assets/field-suggest?field=brand&q=...` returns a correctly
+ranked/capped result, and a non-allow-listed `field` returns `[]` with no error; the legacy `/exec`
+`getOptions` action returns the live `asset_types` list; submitting a new asset with a valid
+`AssetType` sets it correctly; **resubmitting the same asset with a different `AssetType` leaves it
+unchanged** (proves the `is_new` gate); an invalid/nonexistent type name and a submit with no
+`AssetType` key at all both correctly fall back to the PC default. The Electron dashboard side
+(`assetInfoService.ts`/`AssetSyncPage.tsx`/`dailyAssetSync.ts`/shared types) passes `npm run
+typecheck` and a full `npm run build` clean. **Not tested**: the actual rendered `/assets/new` page,
+the live `<datalist>` search-as-you-type interaction, and the real WMI chassis-type detection on a
+real machine (no browser and no disposable Windows machine available this session) — confirm on a
+real machine that typing in a hardware field shows live suggestions, and that a real notebook/desktop
+correctly auto-detects before relying on this.
+
+DB migration (a fresh install's `create_all()` adds this table automatically; only needed on an
+existing deployment upgrading in place):
+```bash
+docker compose exec db psql -U itasset -d itasset -c "
+CREATE TABLE IF NOT EXISTS asset_type_options (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(50) NOT NULL UNIQUE,
+  enabled BOOLEAN DEFAULT TRUE NOT NULL,
+  is_system BOOLEAN DEFAULT FALSE NOT NULL,
+  sort_order INTEGER DEFAULT 0 NOT NULL,
+  created_at TIMESTAMP DEFAULT now()
+);
+"
+```
+
 ## Antivirus renewal (asset edit page)
 
 The "ต่ออายุ" button next to `antivirus_renewal_count` on `/assets/{id}/edit`
@@ -10221,6 +10370,32 @@ installer, just repointed at `{app}\Dashboard\...`).
   on every reassignment would both create needless churn and break the
   "roughly how many seats does this department have" reading admins get
   from the sequence.
+- Don't unlock the hardware fields on `/assets/{id}/edit` (existing-asset
+  editing) — see "Admin-managed asset types + unlocked hardware fields on
+  web creation + WMI auto-detect". This was an explicit, narrower-than-
+  recommended user decision: unlock only at `/assets/new`
+  (`mode == 'new'`), never on edit, regardless of the asset's sync
+  history. Don't revert to the broader "unlock until first real collector
+  sync (`last_sync IS NULL`)" option that was also offered and rejected.
+- Don't preload `GET /api/assets/field-suggest`'s results from a capped,
+  full-table `SELECT DISTINCT` — see the same section. It must stay a
+  live, debounced, `ILIKE`-ranked-by-frequency query against
+  `_ASSET_TEXT_SUGGEST_FIELDS`'s allow-listed columns, the same pattern
+  `/api/tickets/field-suggest` already uses, specifically so it stays fast
+  at scale and doesn't reintroduce the near-duplicate-spelling problem a
+  capped preload can't catch (see "Ticket result options" → the
+  2026-09-04 field-suggest rewrite for why that cap was already tried and
+  rejected once).
+- Don't let `legacy._submit()`'s new `AssetType` handling apply to an
+  existing (non-`is_new`) asset, and don't trust the posted value without
+  re-validating it against the live enabled `AssetTypeOption` list — see
+  the same section. Either mistake would let a routine resync (the daily
+  auto-sync, or a technician just reopening System Info) silently
+  overwrite an admin's own correction on the web dashboard.
+- Don't hide the "ประเภทอุปกรณ์" picker on `AssetSyncPage.tsx` for anything
+  other than `!existingAsset` — see the same section. It must only ever
+  show (and only ever matter) for a genuinely brand-new registration,
+  matching the web-side "unlock only at creation" rule exactly.
 - Don't post a *partial* asset form (e.g. just `antivirus_expiry`) to
   `/assets/{id}/edit` to implement a smaller/quicker action — see
   "Antivirus renewal". `_apply_asset_form()` sets every field in

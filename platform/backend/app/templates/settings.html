@@ -486,7 +486,7 @@
   {# ===== 3. ตัวเลือก (Department + Branch lookup lists) ===== #}
   <div class="tab-pane fade {% if active_tab=='options' %}show active{% endif %}" id="tab-options" role="tabpanel">
     <div class="row g-3">
-      <div class="col-md-4">
+      <div class="col-md-3">
         <div class="card h-100">
           <div class="card-body">
             <h2 class="card-title">แผนก</h2>
@@ -531,7 +531,7 @@
           </div>
         </div>
       </div>
-      <div class="col-md-4">
+      <div class="col-md-3">
         <div class="card h-100">
           <div class="card-body">
             <h2 class="card-title">สาขา</h2>
@@ -581,7 +581,7 @@
           </div>
         </div>
       </div>
-      <div class="col-md-4">
+      <div class="col-md-3">
         <div class="card h-100">
           <div class="card-body">
             <h2 class="card-title">Antivirus</h2>
@@ -613,6 +613,65 @@
                         onsubmit="return confirm('ลบ \'{{ av.name }}\' ? หากยังมีเครื่องที่ใช้โปรแกรมนี้อยู่ ระบบจะไม่อนุญาต')">
                     <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
                   </form>
+                </span>
+              </li>
+              {% endfor %}
+            </ul>
+            </div>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+      <div class="col-md-3">
+        <div class="card h-100">
+          <div class="card-body">
+            <h2 class="card-title">ประเภทอุปกรณ์</h2>
+            {% set asset_type_new_open = (open_modal == 'assetTypeNewForm') %}
+            <form method="post" action="/options/asset_type/new" class="mb-3">
+              <div class="d-flex gap-2">
+                <input class="form-control {% if asset_type_new_open and 'name' in form_errors %}is-invalid{% endif %}"
+                       name="name" placeholder="ชื่อประเภทใหม่" required
+                       value="{{ form_values.name if (asset_type_new_open and form_values) else '' }}">
+                <button class="btn btn-primary"><i class="bi bi-plus"></i></button>
+              </div>
+              {% if asset_type_new_open and 'name' in form_errors %}<div class="invalid-feedback d-block">{{ form_errors.name }}</div>{% endif %}
+            </form>
+            {% if asset_types %}
+            <input type="text" class="form-control form-control-sm mb-2"
+                   placeholder="ค้นหาประเภท..." data-list-filter="assetTypeList">
+            <div class="list-wrap scrollable">
+            <ul class="list-group" id="assetTypeList">
+              {% for t in asset_types %}
+              <li class="list-group-item d-flex justify-content-between align-items-center">
+                <span>
+                  {{ t.name }}
+                  {% if t.is_system %}<span class="badge bg-secondary">ระบบ</span>{% endif %}
+                  {% if not t.enabled %}<span class="badge text-bg-secondary ms-1">ปิดใช้งาน</span>{% endif %}
+                </span>
+                <span class="d-flex gap-1">
+                  <form method="post" action="/options/asset_type/{{ t.id }}/toggle" class="d-inline">
+                    <button class="btn btn-sm {% if t.enabled %}btn-outline-success{% else %}btn-outline-secondary{% endif %}"
+                            {% if t.is_system %}disabled title="เป็นตัวเลือกหลักของระบบ ปิดใช้งานไม่ได้"
+                            {% else %}title="{% if t.enabled %}ปิดใช้งาน{% else %}เปิดใช้งาน{% endif %}"{% endif %}>
+                      <i class="bi bi-{% if t.enabled %}toggle-on{% else %}toggle-off{% endif %}"></i>
+                    </button>
+                  </form>
+                  <button type="button" class="btn btn-sm btn-outline-secondary"
+                          data-bs-toggle="modal" data-bs-target="#renameOptionModal"
+                          data-opt-type="asset_type" data-opt-id="{{ t.id }}" data-opt-name="{{ t.name | e }}">
+                    <i class="bi bi-pencil"></i>
+                  </button>
+                  {% if t.is_system %}
+                  <button type="button" class="btn btn-sm btn-outline-danger" disabled
+                          title="เป็นตัวเลือกหลักของระบบ ลบไม่ได้">
+                    <i class="bi bi-trash"></i>
+                  </button>
+                  {% else %}
+                  <form method="post" action="/options/asset_type/{{ t.id }}/delete" class="d-inline"
+                        onsubmit="return confirm('ลบประเภทอุปกรณ์ \'{{ t.name }}\' ? หากยังมีเครื่องเป็นประเภทนี้อยู่ ระบบจะไม่อนุญาต')">
+                    <button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
+                  </form>
+                  {% endif %}
                 </span>
               </li>
               {% endfor %}
@@ -889,7 +948,7 @@
     var id   = btn.getAttribute('data-opt-id');
     var name = btn.getAttribute('data-opt-name');
     var prefix = btn.getAttribute('data-opt-prefix') || '';
-    var labels = {department: 'แผนก', branch: 'สาขา', antivirus: 'Antivirus'};
+    var labels = {department: 'แผนก', branch: 'สาขา', antivirus: 'Antivirus', asset_type: 'ประเภทอุปกรณ์'};
     document.getElementById('renameOptionLabel').textContent = 'แก้ไข' + (labels[type] || type);
     document.getElementById('renameOptionInput').value = name;
     document.getElementById('renameOptionInput').classList.remove('is-invalid');

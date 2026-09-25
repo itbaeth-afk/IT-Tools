@@ -21,6 +21,11 @@ export interface AssetSystemInfo {
   WindowsActivation: string
   MacAddress: string
   CurrentUser: string
+  // WMI chassis-type + battery-presence heuristic (assetInfoService.ts) -- 'PC' / 'Notebook', or
+  // '' when neither signal was conclusive. Only ever a *suggestion* for AssetSyncPage.tsx's own
+  // asset-type picker (pre-fills it, never sets it silently) -- see CLAUDE.md "Asset tag
+  // auto-generation" / Feature 3 write-up for why a human confirms it before it's submitted.
+  DetectedAssetType: string
 }
 
 export interface EmployeeOption {
@@ -38,6 +43,11 @@ export interface AssetSyncOptions {
   antiviruses: string[]
   emails: string[]
   employees: EmployeeOption[]
+  // Admin-managed list from the web dashboard's Settings -> ตัวเลือก -> ประเภทอุปกรณ์ (see
+  // CLAUDE.md), enabled-only -- feeds AssetSyncPage.tsx's asset-type picker for a brand-new
+  // registration. legacy.py's _submit() re-validates against this same live list server-side,
+  // never trusts the posted value blindly.
+  asset_types: string[]
 }
 
 // Shape returned by legacy.py's _asset_to_legacy_dict() -- a non-empty User means this asset
@@ -72,8 +82,11 @@ export interface ExistingAssetRecord {
 
 // What this app actually submits -- AssetSystemInfo's hardware fields (forwarded verbatim)
 // plus the person-level fields _resolve_employee() reads and the StockOnly flag _submit()
-// branches on. CurrentUser is dropped -- legacy.py's FIELD_MAP has no such key.
-export type AssetSubmitData = Omit<AssetSystemInfo, 'CurrentUser'> & {
+// branches on. CurrentUser is dropped -- legacy.py's FIELD_MAP has no such key. DetectedAssetType
+// is dropped too -- it's a local suggestion only; AssetType below is the technician-confirmed
+// value that actually gets submitted (and only actually applied server-side when this is a
+// brand-new asset -- see legacy.py's _submit(), it never overwrites an existing asset's type).
+export type AssetSubmitData = Omit<AssetSystemInfo, 'CurrentUser' | 'DetectedAssetType'> & {
   User: string
   Department: string
   Branch: string
@@ -83,6 +96,7 @@ export type AssetSubmitData = Omit<AssetSystemInfo, 'CurrentUser'> & {
   Antivirus: string
   AVExpireDate: string
   StockOnly: boolean
+  AssetType: string
 }
 
 export interface OwnershipConflict {

@@ -16,7 +16,10 @@ from .. import runtime_config
 from ..assignment import eligible_admins, web_notify
 from ..config import get_settings
 from ..database import get_db
-from ..models import Antivirus, Asset, AssetStatus, AssetType, Branch, Department, Employee, WebNotificationKind
+from ..models import (
+    Antivirus, Asset, AssetStatus, AssetType, AssetTypeOption, Branch, Department, Employee,
+    WebNotificationKind,
+)
 from ..util import asset_snapshot, log_asset_changes, parse_date, parse_dt, parse_storage
 
 router = APIRouter()
@@ -213,6 +216,15 @@ def _get_options(db: Session) -> dict:
         .order_by(Employee.name)
         .all()
     ]
+    # Enabled-only, admin-managed asset-type list (Settings -> ตัวเลือก -> ประเภทอุปกรณ์) -- feeds
+    # Endpoint Smart Guard's System Info asset-type picker. See _submit()'s own AssetType handling
+    # below, which re-validates against this exact same live list server-side.
+    asset_types = [
+        t.name for t in db.query(AssetTypeOption)
+        .filter(AssetTypeOption.enabled == True)
+        .order_by(AssetTypeOption.sort_order, AssetTypeOption.name)
+        .all()
+    ]
     return {
         "ok": True,
         "departments": depts,
@@ -220,6 +232,7 @@ def _get_options(db: Session) -> dict:
         "antiviruses": avs,
         "emails": emails,
         "employees": employees,
+        "asset_types": asset_types,
     }
 
 
@@ -323,6 +336,23 @@ def _submit(db: Session, data, actor: str = "collector") -> dict:
                 a.status = AssetStatus.ACTIVE
         if not a.status:
             a.status = AssetStatus.ACTIVE
+
+    # Asset type: only ever honored on a brand-new asset, and only when it matches a currently
+    # enabled AssetTypeOption -- never trust the posted value blindly, and never let a resync
+    # silently overwrite an admin's later correction (asset_type isn't in FIELD_MAP for exactly
+    # this reason -- that loop's unconditional setattr has no "only if new" gate). Endpoint Smart
+    # Guard sends its WMI-detected-then-technician-confirmed value here; the old collector .exe and
+    # any client that omits this key fall straight through to the "if not a.asset_type" PC default
+    # below, unchanged.
+    if is_new:
+        posted_type = str(data.get("AssetType") or "").strip()
+        if posted_type:
+            valid_types = {
+                t.name for t in db.query(AssetTypeOption)
+                .filter(AssetTypeOption.enabled == True).all()
+            }
+            if posted_type in valid_types:
+                a.asset_type = posted_type
 
     # Derive storage_type / storage_capacity from the raw "Storage" string
     # when the inventory fields are empty (so the FIX-2025 view stays tidy).

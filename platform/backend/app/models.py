@@ -91,6 +91,12 @@ class ConsumableCategory:
 
 
 class AssetType:
+    """Kept as plain string constants for internal fallback defaults only
+    (the Asset.asset_type column default, the "OTHER if empty" fallback in
+    asset_new_submit(), the Excel-import alias table) -- the admin-facing
+    list of types is now the AssetTypeOption table below. Same pattern as
+    TicketResult being kept as bare constants after TicketResultOption
+    replaced it as the live, editable source of truth."""
     PC = "PC"
     NOTEBOOK = "Notebook"
     MONITOR = "Monitor"
@@ -100,6 +106,27 @@ class AssetType:
     SERVER = "Server"
     OTHER = "Other"
     ALL = (PC, NOTEBOOK, MONITOR, PRINTER, UPS, NETWORK, SERVER, OTHER)
+
+
+class AssetTypeOption(Base):
+    """Admin-managed asset type list (Settings -> ตัวเลือก). Replaces the old
+    hardcoded AssetType.ALL as the source of truth for what appears in the
+    "ประเภทอุปกรณ์" pickers -- same "one small dedicated table per concept"
+    convention as Department/Branch/Antivirus, not one shared/polymorphic
+    table. `enabled` is a soft-disable (like Branch) rather than a hard
+    delete, so historical assets keep a readable type even after an admin
+    retires it from new-asset pickers. `is_system` protects the seeded
+    "Other" row specifically -- application code (asset_new_submit()'s
+    empty-value fallback, legacy.py's collector-submit fallback) depends on
+    a row named "Other" always existing, so it can never be disabled or
+    deleted."""
+    __tablename__ = "asset_type_options"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(50), unique=True, nullable=False)
+    enabled = Column(Boolean, default=True, nullable=False)
+    is_system = Column(Boolean, default=False, nullable=False)
+    sort_order = Column(Integer, default=0, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
 
 
 class TicketStatus:

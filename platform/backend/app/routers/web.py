@@ -57,6 +57,7 @@ from ..models import (
     AssetHistory,
     AssetStatus,
     AssetType,
+    AssetTypeOption,
     Branch,
     Consumable,
     ConsumableCategory,
@@ -142,7 +143,19 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
         "user_role": request.session.get("role"),
         "is_supervisor": request.session.get("role") == UserRole.SUPERVISOR,
         "now": datetime.now(),
-        "ASSET_TYPES": AssetType.ALL,
+        # Enabled asset types only -- the picker used when creating/editing
+        # an asset (asset_form.html). Falls back to the old hardcoded 8 when
+        # no db is available (guest pages never actually render this).
+        # /assets' own filter dropdown wants the FULL list (including
+        # disabled types, so old assets stay filterable) -- that's computed
+        # per-route (assets_list()), not here, same split as
+        # branches/active_branches.
+        "ASSET_TYPES": (
+            [t.name for t in db.query(AssetTypeOption)
+             .filter(AssetTypeOption.enabled == True)
+             .order_by(AssetTypeOption.sort_order, AssetTypeOption.name).all()]
+            if db is not None else list(AssetType.ALL)
+        ),
         "ASSET_STATUSES": AssetStatus.ALL,
         "TICKET_STATUSES": TicketStatus.ALL,
         "TICKET_OPEN_STATES": TicketStatus.OPEN_STATES,
@@ -2706,6 +2719,54 @@ def api_ticket_field_suggest(field: str = "", q: str = "", db: Session = Depends
     return [v for v, _ in rows]
 
 
+# Allow-listed field -> Column map for /api/assets/field-suggest -- same
+# boundary as _TICKET_TEXT_SUGGEST_FIELDS above. Deliberately excludes
+# serial_number and pc_name: those are meant to be unique per machine, so
+# suggesting a previously-typed value would be actively misleading, not
+# helpful. asset_type/status have their own dedicated pickers (see the
+# AssetTypeOption / AssetStatus dropdowns) and don't belong here either.
+_ASSET_TEXT_SUGGEST_FIELDS = {
+    "brand": Asset.brand,
+    "model": Asset.model,
+    "cpu": Asset.cpu,
+    "cpu_gen": Asset.cpu_gen,
+    "ram": Asset.ram,
+    "storage_type": Asset.storage_type,
+    "storage_capacity": Asset.storage_capacity,
+    "os": Asset.os,
+}
+
+
+@router.get("/api/assets/field-suggest")
+def api_asset_field_suggest(field: str = "", q: str = "", db: Session = Depends(get_db)):
+    """Live search-as-you-type suggestions for the manually-typed hardware
+    fields on /assets/new (see asset_form.html's collector_touched flag --
+    these fields are only ever free-text when creating a brand-new asset by
+    hand, e.g. a printer/monitor/phone the collector can never sync).
+
+    Same shape as api_ticket_field_suggest() above, on purpose -- this is
+    the one scalable search pattern this app standardizes on: a debounced,
+    server-side ILIKE scan over the FULL column history (never a fixed
+    preloaded list, which is what makes it stay fast as the table grows --
+    each request only ever touches rows matching what's currently typed),
+    ranked by how often that exact value recurs, capped at 100 results.
+    Free typing something that matches nothing is always still accepted;
+    this only ever suggests, never locks the field to a picked value. The
+    goal is the same as the ticket root-cause version: catch two techs
+    typing the same hardware detail with slightly different spelling
+    (e.g. "SSD" vs "ssd" vs "M.2 SSD") before it becomes two separate,
+    hard-to-reconcile strings in the inventory."""
+    col = _ASSET_TEXT_SUGGEST_FIELDS.get(field)
+    if col is None:
+        return []
+    q = (q or "").strip()
+    query = db.query(col, func.count(Asset.id)).filter(col.isnot(None), col != "")
+    if q:
+        query = query.filter(col.ilike(f"%{_like_escape(q)}%", escape="\\"))
+    rows = query.group_by(col).order_by(func.count(Asset.id).desc()).limit(100).all()
+    return [v for v, _ in rows]
+
+
 @router.get("/tickets/{ticket_id}", response_class=HTMLResponse)
 def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db),
                   view: str = ""):
@@ -4754,13 +4815,19 @@ def assets_list(
     departments = [d.name for d in db.query(Department).order_by(Department.name).all()]
     branches = [b.name for b in db.query(Branch).order_by(Branch.name).all()]
     antiviruses = [a.name for a in db.query(Antivirus).order_by(Antivirus.name).all()]
+    # ALL types (including disabled), same "filter bar shows everything so
+    # old rows stay filterable" rule branches/departments already use --
+    # ctx()'s own ASSET_TYPES is enabled-only (the asset-form picker), which
+    # would silently hide a since-disabled type from this filter dropdown.
+    all_asset_types = [t.name for t in db.query(AssetTypeOption)
+                        .order_by(AssetTypeOption.sort_order, AssetTypeOption.name).all()]
     filters = {"type": type, "status": status, "department": department,
                "branch": branch, "q": q, "av": av, "warranty": warranty,
                "stale": stale}
     return templates.TemplateResponse(
         "assets_list.html",
         ctx(request, db, rows=rows, departments=departments, branches=branches,
-            antiviruses=antiviruses,
+            antiviruses=antiviruses, all_asset_types=all_asset_types,
             filters=filters,
             pagination=pagination,
             page_query=build_query_string(filters),
@@ -5448,6 +5515,10 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
     branches = db.query(Branch).order_by(Branch.name).all()
     active_branches = [b for b in branches if b.enabled]
     antiviruses = db.query(Antivirus).order_by(Antivirus.name).all()
+    asset_types = (
+        db.query(AssetTypeOption)
+        .order_by(AssetTypeOption.sort_order, AssetTypeOption.name).all()
+    )
     topics = (db.query(TicketTopic)
               .order_by(TicketTopic.is_active.desc(),
                         TicketTopic.sort_order, TicketTopic.id).all())
@@ -5590,6 +5661,7 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
         branches=branches,
         active_branches=active_branches,
         antiviruses=antiviruses,
+        asset_types=asset_types,
         topics=topics,
         ticket_result_options=ticket_result_options,
         ROLES=UserRole.SELECTABLE,
@@ -6495,6 +6567,79 @@ def options_av_delete(aid: int, db: Session = Depends(get_db)):
     db.delete(av)
     db.commit()
     return flash(_OPTIONS_FLASH_URL, f"ลบ '{av.name}' แล้ว")
+
+
+# === Asset type options (Settings → ตัวเลือก → ประเภทอุปกรณ์) ==============
+# Replaces the old hardcoded AssetType.ALL tuple -- same soft-disable
+# (`enabled`) pattern as Branch, plus an `is_system` guard (like
+# TicketResultOption's seeded DONE row) protecting the seeded "Other" row,
+# since asset_new_submit()'s empty-value fallback and legacy.py's collector
+# fallback both depend on a row named "Other" always existing.
+@router.post("/options/asset_type/new")
+def options_asset_type_new(request: Request, db: Session = Depends(get_db), name: str = Form("")):
+    n = name.strip()
+    if not n:
+        return _settings_error(request, db, "options", open_modal="assetTypeNewForm",
+                               errors={"name": "ใส่ชื่อประเภทอุปกรณ์ก่อน"}, values={"name": name})
+    if db.query(AssetTypeOption).filter(func.lower(AssetTypeOption.name) == n.lower()).first():
+        return _settings_error(request, db, "options", open_modal="assetTypeNewForm",
+                               errors={"name": f"มี '{n}' อยู่แล้ว"}, values={"name": name})
+    db.add(AssetTypeOption(name=n))
+    db.commit()
+    return flash(_OPTIONS_FLASH_URL, f"เพิ่มประเภทอุปกรณ์ '{n}' แล้ว")
+
+
+@router.post("/options/asset_type/{tid}/edit")
+def options_asset_type_edit(tid: int, request: Request, name: str = Form(""), db: Session = Depends(get_db)):
+    t = db.get(AssetTypeOption, tid)
+    if not t:
+        return flash(_OPTIONS_FLASH_URL, "ไม่พบประเภทอุปกรณ์นี้", "danger")
+    values = {"name": name, "opt_type": "asset_type", "opt_id": tid, "opt_label": "ประเภทอุปกรณ์"}
+    new_name = name.strip()
+    if not new_name:
+        return _settings_error(request, db, "options", open_modal="renameOptionModal",
+                               errors={"name": "ชื่อต้องไม่ว่าง"}, values=values)
+    if new_name == t.name:
+        return flash(_OPTIONS_FLASH_URL, "ไม่มีการเปลี่ยนแปลง", "warning")
+    if db.query(AssetTypeOption).filter(func.lower(AssetTypeOption.name) == new_name.lower(), AssetTypeOption.id != tid).first():
+        return _settings_error(request, db, "options", open_modal="renameOptionModal",
+                               errors={"name": f"มี '{new_name}' อยู่แล้ว"}, values=values)
+    old_name = t.name
+    t.name = new_name
+    affected = db.query(Asset).filter(Asset.asset_type == old_name).update({"asset_type": new_name})
+    db.commit()
+    msg = f"เปลี่ยนชื่อประเภทอุปกรณ์เป็น '{new_name}' แล้ว"
+    if affected:
+        msg += f" (อัปเดตเครื่อง {affected} เครื่อง)"
+    return flash(_OPTIONS_FLASH_URL, msg)
+
+
+@router.post("/options/asset_type/{tid}/delete")
+def options_asset_type_delete(tid: int, db: Session = Depends(get_db)):
+    t = db.get(AssetTypeOption, tid)
+    if not t:
+        return flash(_OPTIONS_FLASH_URL, "ไม่พบประเภทอุปกรณ์นี้", "danger")
+    if t.is_system:
+        return flash(_OPTIONS_FLASH_URL, f"ลบ '{t.name}' ไม่ได้ — เป็นตัวเลือกหลักของระบบ", "danger")
+    in_use = db.query(func.count(Asset.id)).filter(Asset.asset_type == t.name).scalar()
+    if in_use:
+        return flash(_OPTIONS_FLASH_URL, f"ลบไม่ได้ — มีเครื่อง {in_use} เครื่องเป็นประเภทนี้อยู่", "danger")
+    db.delete(t)
+    db.commit()
+    return flash(_OPTIONS_FLASH_URL, f"ลบประเภทอุปกรณ์ '{t.name}' แล้ว")
+
+
+@router.post("/options/asset_type/{tid}/toggle")
+def options_asset_type_toggle(tid: int, db: Session = Depends(get_db)):
+    t = db.get(AssetTypeOption, tid)
+    if not t:
+        return flash(_OPTIONS_FLASH_URL, "ไม่พบประเภทอุปกรณ์นี้", "danger")
+    if t.is_system:
+        return flash(_OPTIONS_FLASH_URL, f"'{t.name}' เป็นตัวเลือกหลักของระบบ ปิดใช้งานไม่ได้", "danger")
+    t.enabled = not t.enabled
+    db.commit()
+    state = "เปิดใช้งาน" if t.enabled else "ปิดใช้งาน"
+    return flash(_OPTIONS_FLASH_URL, f"{state}ประเภทอุปกรณ์ '{t.name}' แล้ว")
 
 
 # === Ticket result options (Settings → ตัวเลือก → ผลการดำเนินการ) ==========

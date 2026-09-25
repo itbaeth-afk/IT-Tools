@@ -1,11 +1,17 @@
 {% extends "base.html" %}
 {% block content %}
 {% set a = asset %}
-{# Hardware fields are *always* read-only on the web -- the collector is the
-   single source of truth (run the .exe on the physical machine and it'll
-   refresh the row). Same rule in both new and edit modes so admins don't
-   accidentally drift the inventory by typing free-form. #}
-{% set collector_touched = true %}
+{# Hardware fields are read-only on the web for an EXISTING asset -- the
+   collector is the single source of truth for a machine it can actually
+   reach (run the .exe on the physical machine and it'll refresh the row).
+   That rule only makes sense once there's real collector-owned data to
+   protect, though -- a brand-new asset being entered by hand (mode=='new')
+   has none yet, and for equipment the collector can never sync at all
+   (a monitor, printer, UPS, or a phone) there is no other way to record
+   brand/model/serial at all otherwise. So hardware stays free-text only
+   on the creation form; editing an already-saved asset is unaffected and
+   stays locked exactly as before. #}
+{% set collector_touched = mode != 'new' %}
 <div class="page-header">
   <h1>
     <i class="bi bi-pencil"></i>
@@ -36,8 +42,15 @@
       </div>
       <div class="col-md-3">
         <label class="form-label">ประเภทอุปกรณ์ *</label>
+        {# Keep the asset's current type selectable even if an admin has
+           since disabled it from the picker -- otherwise saving this form
+           without touching this field would silently drop it. #}
+        {% set type_list = ASSET_TYPES %}
+        {% if a and a.asset_type and a.asset_type not in type_list %}
+          {% set type_list = type_list + [a.asset_type] %}
+        {% endif %}
         <select class="form-select" name="asset_type" required>
-          {% for t in ASSET_TYPES %}
+          {% for t in type_list %}
           <option value="{{ t }}"
                   {% if (a and a.asset_type==t) or (not a and default_asset_type==t) %}selected{% endif %}>{{ t }}</option>
           {% endfor %}
@@ -118,25 +131,47 @@
           <input class="form-control" value="{{ a.os or '—' }}" readonly>
           <input type="hidden" name="os" value="{{ a.os or '' }}"></div>
       {% else %}
-        {# Editable: this branch handles manually-added non-PC assets (Monitor / Printer / UPS / etc.) #}
+        {# Editable: manually-added assets (the collector never touched this
+           row yet). serial_number has no suggest datalist -- it's meant to
+           be unique per machine, so past values would actively mislead.
+           Every other field below gets a live search-suggest datalist (see
+           the #assetHwSuggest script at the bottom of this file) fed by
+           GET /api/assets/field-suggest -- type freely and ignore every
+           suggestion, or pick one, either way works. #}
         <div class="col-md-3"><label class="form-label">ยี่ห้อ</label>
-          <input class="form-control" name="brand" value="{{ a.brand or '' if a else '' }}"></div>
+          <input class="form-control" name="brand" list="brandSuggest" autocomplete="off"
+                 value="{{ a.brand or '' if a else '' }}">
+          <datalist id="brandSuggest"></datalist></div>
         <div class="col-md-3"><label class="form-label">รุ่น</label>
-          <input class="form-control" name="model" value="{{ a.model or '' if a else '' }}"></div>
+          <input class="form-control" name="model" list="modelSuggest" autocomplete="off"
+                 value="{{ a.model or '' if a else '' }}">
+          <datalist id="modelSuggest"></datalist></div>
         <div class="col-md-3"><label class="form-label">เลขเครื่อง (Serial)</label>
           <input class="form-control" name="serial_number" value="{{ a.serial_number or '' if a else '' }}"></div>
         <div class="col-md-3"><label class="form-label">CPU Gen</label>
-          <input class="form-control" name="cpu_gen" value="{{ a.cpu_gen or '' if a else '' }}"></div>
+          <input class="form-control" name="cpu_gen" list="cpuGenSuggest" autocomplete="off"
+                 value="{{ a.cpu_gen or '' if a else '' }}">
+          <datalist id="cpuGenSuggest"></datalist></div>
         <div class="col-md-6"><label class="form-label">CPU</label>
-          <input class="form-control" name="cpu" value="{{ a.cpu or '' if a else '' }}"></div>
+          <input class="form-control" name="cpu" list="cpuSuggest" autocomplete="off"
+                 value="{{ a.cpu or '' if a else '' }}">
+          <datalist id="cpuSuggest"></datalist></div>
         <div class="col-md-2"><label class="form-label">RAM</label>
-          <input class="form-control" name="ram" value="{{ a.ram or '' if a else '' }}"></div>
+          <input class="form-control" name="ram" list="ramSuggest" autocomplete="off"
+                 value="{{ a.ram or '' if a else '' }}">
+          <datalist id="ramSuggest"></datalist></div>
         <div class="col-md-2"><label class="form-label">ชนิดดิสก์</label>
-          <input class="form-control" name="storage_type" value="{{ a.storage_type or '' if a else '' }}" placeholder="SSD / HDD"></div>
+          <input class="form-control" name="storage_type" list="storageTypeSuggest" autocomplete="off"
+                 value="{{ a.storage_type or '' if a else '' }}" placeholder="SSD / HDD">
+          <datalist id="storageTypeSuggest"></datalist></div>
         <div class="col-md-2"><label class="form-label">ความจุดิสก์</label>
-          <input class="form-control" name="storage_capacity" value="{{ a.storage_capacity or '' if a else '' }}" placeholder="512 GB"></div>
+          <input class="form-control" name="storage_capacity" list="storageCapacitySuggest" autocomplete="off"
+                 value="{{ a.storage_capacity or '' if a else '' }}" placeholder="512 GB">
+          <datalist id="storageCapacitySuggest"></datalist></div>
         <div class="col-md-6"><label class="form-label">OS</label>
-          <input class="form-control" name="os" value="{{ a.os or '' if a else '' }}"></div>
+          <input class="form-control" name="os" list="osSuggest" autocomplete="off"
+                 value="{{ a.os or '' if a else '' }}">
+          <datalist id="osSuggest"></datalist></div>
       {% endif %}
     </div>
   </div>
@@ -347,6 +382,57 @@
     input.select();
     editBtn.classList.add('d-none');
     saveBtn.classList.remove('d-none');
+  });
+})();
+</script>
+
+<script>
+(function () {
+  // Live search-as-you-type suggestions for the free-text hardware fields
+  // on a brand-new asset (see collector_touched above) -- same debounced-
+  // fetch pattern as ticket_detail.html's root-cause suggest box, but fed
+  // into a native <datalist> instead of a custom dropdown, since these are
+  // plain <input>s (not <textarea>s, which is the only reason that page
+  // needed a custom dropdown at all). A native datalist already gives
+  // "type freely and ignore every suggestion" for free -- this only makes
+  // its options live/scalable instead of a one-time full preload.
+  var fields = [
+    ['brand', 'brandSuggest'], ['model', 'modelSuggest'], ['cpu', 'cpuSuggest'],
+    ['cpu_gen', 'cpuGenSuggest'], ['ram', 'ramSuggest'],
+    ['storage_type', 'storageTypeSuggest'], ['storage_capacity', 'storageCapacitySuggest'],
+    ['os', 'osSuggest'],
+  ];
+  fields.forEach(function (pair) {
+    var fieldName = pair[0], listId = pair[1];
+    var input = document.querySelector('input[name="' + fieldName + '"]');
+    var datalist = document.getElementById(listId);
+    if (!input || !datalist) return;
+    var debounceTimer = null;
+    var requestSeq = 0;
+    function refresh() {
+      var q = input.value.trim();
+      var seq = ++requestSeq;
+      fetch('/api/assets/field-suggest?field=' + encodeURIComponent(fieldName)
+            + '&q=' + encodeURIComponent(q))
+        .then(function (r) { return r.ok ? r.json() : []; })
+        .then(function (items) {
+          // A slower earlier request landing after a newer one must never
+          // overwrite it with stale options.
+          if (seq !== requestSeq) return;
+          datalist.innerHTML = '';
+          (items || []).forEach(function (v) {
+            var opt = document.createElement('option');
+            opt.value = v;
+            datalist.appendChild(opt);
+          });
+        })
+        .catch(function () { /* network hiccup -- leave existing options as-is */ });
+    }
+    input.addEventListener('focus', refresh);
+    input.addEventListener('input', function () {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(refresh, 250);
+    });
   });
 })();
 </script>

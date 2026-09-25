@@ -127,6 +127,30 @@ try {
   } catch {}
 }
 
+$detectedType = ''
+try {
+  $chassis = (Get-CimInstance Win32_SystemEnclosure -ErrorAction Stop | Select-Object -First 1).ChassisTypes
+  # Standard SMBIOS chassis-type codes (see CLAUDE.md "Feature 3" -- WMI auto-detect):
+  # portable-family (laptop/notebook/subnotebook/tablet/convertible/detachable) vs.
+  # desktop-family (desktop/tower/mini-tower/all-in-one/mini-PC/etc). A code outside both lists
+  # (rare/unknown chassis) falls through to the battery-presence tie-breaker below.
+  $portableCodes = @(8, 9, 10, 11, 14, 30, 31, 32)
+  $desktopCodes = @(3, 4, 5, 6, 7, 13, 15, 16, 17, 23, 24, 34, 35, 36)
+  if ($chassis) {
+    if (@($chassis | Where-Object { $portableCodes -contains $_ }).Count -gt 0) {
+      $detectedType = 'Notebook'
+    } elseif (@($chassis | Where-Object { $desktopCodes -contains $_ }).Count -gt 0) {
+      $detectedType = 'PC'
+    }
+  }
+} catch {}
+if (-not $detectedType) {
+  try {
+    $hasBattery = @(Get-CimInstance Win32_Battery -ErrorAction Stop).Count -gt 0
+    $detectedType = if ($hasBattery) { 'Notebook' } else { 'PC' }
+  } catch {}
+}
+
 $serial = if ($bios.SerialNumber) { ($bios.SerialNumber).Trim() } else { '' }
 if (-not $serial -or $serial -match '^(To be filled|Default string|System Serial Number|None)$') {
   $cs2 = Get-CimInstance Win32_ComputerSystemProduct
@@ -157,6 +181,7 @@ $result = [PSCustomObject]@{
   WindowsActivation = $windowsActivation
   MacAddress        = $macStr
   CurrentUser       = $env:USERNAME
+  DetectedAssetType = $detectedType
 }
 ConvertTo-Json -InputObject $result -Compress
 `
@@ -237,7 +262,8 @@ function fallbackInfoOnReadFailure(): AssetSystemInfo {
     OSBuild: '',
     WindowsActivation: '',
     MacAddress: '',
-    CurrentUser: getFallbackCurrentUser()
+    CurrentUser: getFallbackCurrentUser(),
+    DetectedAssetType: ''
   }
 }
 

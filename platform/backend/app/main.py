@@ -30,6 +30,7 @@ from .config import get_settings
 from .database import Base, SessionLocal, engine
 from .models import (
     Antivirus,
+    AssetTypeOption,
     AssignmentMode,
     Department,
     Priority,
@@ -229,6 +230,17 @@ _DEFAULT_TICKET_RESULT_OPTIONS = (
     ("รออะไหล่", TicketResult.WAITING_PARTS, False, True, True, True, True, 2),
 )
 
+# The 8 asset types this app has always hardcoded (see models.py's AssetType
+# class) -- seeded once as real, admin-editable AssetTypeOption rows so a
+# fresh install (and every existing one, on next boot after upgrading) keeps
+# working identically with zero manual setup. "Other" is the one row code
+# depends on always existing (see AssetTypeOption's own docstring), so it's
+# the only one seeded with is_system=True.
+_DEFAULT_ASSET_TYPES = (
+    ("PC", False), ("Notebook", False), ("Monitor", False), ("Printer", False),
+    ("UPS", False), ("Network", False), ("Server", False), ("Other", True),
+)
+
 settings = get_settings()
 
 # Resolve paths relative to the backend/ directory (works in both `uvicorn
@@ -284,6 +296,12 @@ def _create_schema_and_seed() -> None:
                         is_system=True, sort_order=order,
                     ))
             db.add(Setting(key="ticket_result_options_seeded", value="1"))
+        if not db.get(Setting, "asset_types_seeded"):
+            existing = {t.name.lower() for t in db.query(AssetTypeOption).all()}
+            for i, (name, is_system) in enumerate(_DEFAULT_ASSET_TYPES):
+                if name.lower() not in existing:
+                    db.add(AssetTypeOption(name=name, is_system=is_system, sort_order=i))
+            db.add(Setting(key="asset_types_seeded", value="1"))
         # Bootstrap the first admin so a fresh database has someone to log in
         # as. Uses ADMIN_USERNAME / ADMIN_PASSWORD from .env (defaults
         # admin/admin) but marks must_change_password=true so the first login

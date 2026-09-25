@@ -62,6 +62,10 @@ interface FormState {
   avExpireDate: string
   noExpiry: boolean
   stockOnly: boolean
+  // Only meaningful (and only shown/submitted) for a brand-new asset -- see the picker's own
+  // render-gate below and legacy.py's _submit(), which only ever applies this on a first-ever
+  // registration. Pre-filled from systemInfo.DetectedAssetType, always technician-editable.
+  assetType: string
 }
 
 const EMPTY_FORM: FormState = {
@@ -74,7 +78,8 @@ const EMPTY_FORM: FormState = {
   antivirus: '',
   avExpireDate: '',
   noExpiry: false,
-  stockOnly: false
+  stockOnly: false,
+  assetType: ''
 }
 
 type SubmitState =
@@ -167,7 +172,7 @@ export default function AssetSyncPage(): JSX.Element {
   // owner getting released back to available (existingAsset.User goes from set to empty, which
   // un-locks the page via hasOwner/isLocked below), and antivirus name/expiry being edited on an
   // asset that still has an owner (picked up by the locked view's own read of existingAsset).
-  const applyAssetResult = (asset: ExistingAssetRecord | null): void => {
+  const applyAssetResult = (asset: ExistingAssetRecord | null, detectedType?: string): void => {
     setExistingAsset(asset)
     setForm(
       asset
@@ -183,7 +188,7 @@ export default function AssetSyncPage(): JSX.Element {
             avExpireDate: asset.AVExpireDate,
             noExpiry: !asset.AVExpireDate && !!asset.Antivirus
           }
-        : EMPTY_FORM
+        : { ...EMPTY_FORM, assetType: detectedType || '' }
     )
   }
 
@@ -203,7 +208,7 @@ export default function AssetSyncPage(): JSX.Element {
     if (!assetResult.ok) {
       return { phase: 'error', message: resolveErrorMessage(assetResult.error, assetResult.message) }
     }
-    applyAssetResult(assetResult.asset)
+    applyAssetResult(assetResult.asset, info.DetectedAssetType)
     return { phase: 'ok' }
   }
 
@@ -357,7 +362,11 @@ export default function AssetSyncPage(): JSX.Element {
       TelegramChatId: form.stockOnly ? '' : form.telegramChatId,
       Antivirus: form.antivirus,
       AVExpireDate: form.noExpiry ? '' : form.avExpireDate,
-      StockOnly: form.stockOnly
+      StockOnly: form.stockOnly,
+      // Only actually applied server-side for a brand-new asset (legacy.py's _submit()) -- always
+      // sent, harmless either way once existingAsset is set (the field's own picker is hidden by
+      // then too, so form.assetType just holds whatever it was pre-filled with).
+      AssetType: form.assetType
     })
     if (result.ok) {
       setSubmitState({ phase: 'success' })
@@ -570,6 +579,29 @@ export default function AssetSyncPage(): JSX.Element {
             />
             {t('assetSync.stockOnly')}
           </label>
+
+          {/* Only meaningful for a brand-new asset -- an already-registered machine's type is
+              fixed by whoever approved/edited it via the web dashboard, and this app has no way
+              to know if changing it here would even be a correction or a mistake. Pre-filled from
+              systemInfo.DetectedAssetType (WMI chassis-type + battery heuristic), always
+              technician-editable before submit -- see CLAUDE.md "Feature 3". */}
+          {!existingAsset && (
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-ink-500">{t('assetSync.fields.assetType')}</span>
+              <select
+                value={form.assetType}
+                onChange={(e) => setForm((prev) => ({ ...prev, assetType: e.target.value }))}
+                className="rounded-2xl border border-white/50 bg-white/60 px-4 py-2 text-sm text-ink-900 focus:outline-none"
+              >
+                <option value=""></option>
+                {options?.asset_types.map((at) => (
+                  <option key={at} value={at}>
+                    {at}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1">

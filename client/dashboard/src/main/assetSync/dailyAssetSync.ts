@@ -65,7 +65,7 @@ export async function runDailyAssetSyncIfDue(client: AssetSyncClient): Promise<v
     return
   }
 
-  const { CurrentUser: _currentUser, ...hardware } = info
+  const { CurrentUser: _currentUser, DetectedAssetType: _detectedType, ...hardware } = info
   const data: AssetSubmitData = {
     ...hardware,
     User: existing.asset.User,
@@ -76,7 +76,11 @@ export async function runDailyAssetSyncIfDue(client: AssetSyncClient): Promise<v
     TelegramChatId: existing.asset.TelegramChatId,
     Antivirus: existing.asset.Antivirus,
     AVExpireDate: existing.asset.AVExpireDate,
-    StockOnly: false
+    StockOnly: false,
+    // Never applied server-side for a resubmit of an already-registered asset (see legacy.py's
+    // _submit() -- AssetType is only ever honored for a brand-new row) -- sent empty on purpose,
+    // this path must never be able to change an admin-set asset type.
+    AssetType: ''
   }
 
   const result = await client.submit(data)
