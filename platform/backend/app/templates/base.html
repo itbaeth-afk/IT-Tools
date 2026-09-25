@@ -1,6 +1,13 @@
 {% from "_branding.html" import brand_logo, brand_name with context %}
 <!doctype html>
-<html lang="th">
+{# data-bs-theme="dark" makes Bootstrap's own untouched components (modals,
+   dropdowns, offcanvas, alerts, table -- anything app.css doesn't
+   explicitly re-skin) inherit Bootstrap 5.3's own built-in dark-mode
+   colors automatically, instead of staying white. app.css then layers a
+   handful of --bs-* variable overrides on top so Bootstrap's own generic
+   dark gray matches this app's specific near-black + cyan identity exactly
+   -- see app.css's "Bootstrap dark-mode variable overrides" block. #}
+<html lang="th" data-bs-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">

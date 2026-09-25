@@ -570,8 +570,10 @@ const trendOpts = (range) => {
   const d = CHART.trend[range];
   const isMonthly = range === '12m';
   return {
+    theme: { mode: 'dark' },
     chart: {
       type: 'area', height: 270,
+      background: 'transparent',
       toolbar: {
         show: true,
         autoSelected: 'zoom',
@@ -631,7 +633,8 @@ const STATUS_COLORS = {
 };
 const statusData = CHART.asset_status.filter(d => d.value > 0);
 new ApexCharts(document.getElementById('chart-asset-status'), {
-  chart: { type: 'donut', height: 320, fontFamily: 'Sarabun, system-ui, sans-serif' },
+  theme: { mode: 'dark' },
+  chart: { type: 'donut', height: 320, background: 'transparent', fontFamily: 'Sarabun, system-ui, sans-serif' },
   series: statusData.map(d => d.value),
   labels: statusData.map(d => d.name),
   colors: statusData.map(d => STATUS_COLORS[d.name] || '#94a3b8'),
@@ -664,7 +667,8 @@ const TYPE_COLORS = {
 };
 const typeData = CHART.asset_type.filter(d => d.value > 0);
 new ApexCharts(document.getElementById('chart-asset-type'), {
-  chart: { type: 'bar', height: 320, toolbar: { show: false },
+  theme: { mode: 'dark' },
+  chart: { type: 'bar', height: 320, toolbar: { show: false }, background: 'transparent',
            fontFamily: 'Sarabun, system-ui, sans-serif',
            animations: { speed: 500 },
            events: {
@@ -718,8 +722,9 @@ function showDrilldown(title, unit, breakdown) {
   } else {
     el.innerHTML = '';
     drilldownChart = new ApexCharts(el, {
+      theme: { mode: 'dark' },
       chart: { type: 'bar', height: Math.max(240, breakdown.length * 46), toolbar: { show: false },
-               fontFamily: 'Sarabun, system-ui, sans-serif' },
+               background: 'transparent', fontFamily: 'Sarabun, system-ui, sans-serif' },
       series: [{ name: 'จำนวน', data: breakdown.map(d => d.value) }],
       xaxis: { categories: breakdown.map(d => d.name),
                labels: { style: { colors: TOK.muted } } },
@@ -739,7 +744,8 @@ function showDrilldown(title, unit, breakdown) {
 const branchData = CHART.by_branch.filter(d => d.value > 0);
 if (branchData.length) {
   new ApexCharts(document.getElementById('chart-branch'), {
-    chart: { type: 'bar', height: 320, toolbar: { show: false },
+    theme: { mode: 'dark' },
+    chart: { type: 'bar', height: 320, toolbar: { show: false }, background: 'transparent',
              fontFamily: 'Sarabun, system-ui, sans-serif',
              animations: { speed: 500 },
              events: {
@@ -777,8 +783,9 @@ if (branchData.length) {
 const claimData = CHART.claim_time_by_staff;
 if (claimData.length) {
   new ApexCharts(document.getElementById('chart-claim-time'), {
+    theme: { mode: 'dark' },
     chart: { type: 'bar', height: Math.max(280, claimData.length * 50), toolbar: { show: false },
-             fontFamily: 'Sarabun, system-ui, sans-serif', animations: { speed: 500 } },
+             background: 'transparent', fontFamily: 'Sarabun, system-ui, sans-serif', animations: { speed: 500 } },
     series: [{ name: 'ชั่วโมง', data: claimData.map(d => d.value) }],
     xaxis: { categories: claimData.map(d => d.name),
              labels: { style: { colors: TOK.muted }, formatter: (v) => Math.round(v * 10) / 10 },

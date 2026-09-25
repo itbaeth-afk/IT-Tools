@@ -9094,6 +9094,186 @@ Real user concern: worried that a page with a lot of real data (a busy month of 
 
 **Dashboard's "ไม่อัปเดตข้อมูลเกิน 60 วัน" chip also got a `ⓘ` tooltip** (same `data-bs-toggle="tooltip"` pattern as the data-purge IATF hint) explaining what it actually means, per a real user question: it counts assets whose `Asset.last_sync` (last time that machine's data was submitted back to the server) is more than 60 days old — the underlying hardware/owner data on file for those machines may no longer reflect reality. Purely explanatory; doesn't change what counts as "stale" or the `stale_cutoff` logic itself.
 
+## Dark "futuristic" theme reskin (2026-09-25, later the same day)
+
+**Real, explicit user request, with reference material**: after the P0-P2
+critique fix pass below shipped (light theme, still the app's original
+identity), the user dropped a reference design bundle — "Lindgo – Futuristic
+Fintech SaaS Dashboard Design (Community)", a Figma-community React/Tailwind
+export — into the repo root and asked for the app to be restyled to match it,
+**"ทุกหน้า ทั้งหมดต้องออกมาโทนเดียวกัน"** (every single page must come out in
+the same tone).
+
+**A real design concern was raised and explicitly overridden by the user,
+not silently skipped.** Before implementing, the actual visual language was
+checked against the reference's own source (`App.tsx`/`SummaryCards.tsx` —
+near-black gradient bg, animated blurred glow orbs, glassmorphic cards,
+neon-glow borders) and against real screenshots the user then shared
+(confirming: near-black bg, glass cards with a thin cyan border, filled
+colored icon tiles, soft colored status pills, a bright cyan-gradient active
+sidebar item). This is the same "dark mode + glassmorphism + glow" pattern
+this session's own design tooling had already flagged, elsewhere, as a
+saturated, generic AI-generated-UI tell — and it's a real tension with the
+P0/P1 legibility work that had *just* shipped for this app's 40+ audience
+(light-on-dark small text is harder to parse at a glance than dark-on-light,
+and this app's own DESIGN.md commits to a light "Quiet by default" identity
+for exactly that audience). This was raised explicitly via `AskUserQuestion`
+before touching any code — the user's answer was **"มืดจริงตาม Lindgo
+(เข้ม+เรืองแสง)"** (go fully dark/glowing, as shown), a real, informed choice
+after the tradeoff was explained, not a default assumed on the user's
+behalf. Implemented as asked, with contrast handled carefully throughout
+(every new color pairing below was computed, not eyeballed) so the dark
+theme doesn't reopen the exact legibility problems the earlier fix pass
+just closed.
+
+### Why this reskin could cascade to every page from one file
+
+This app's CSS (`app.css`) was already strictly token-based — "Source of
+truth for every color the system uses... templates never inline hex" was
+already the stated design (see the top of `app.css`) *before* this reskin,
+not something built for it. That discipline is what made "every page, same
+tone" tractable in one pass: flipping the `:root` token block's *values*
+(same variable *names* — `--ink`, `--muted`, `--surface`, `--content-bg`,
+`--hairline`, `--sidebar-*`, `--accent-sky*`, `--state-*`) cascades to
+every rule in the file that reads them, and every one of this app's ~40
+Jinja templates already extends `base.html` and uses the same shared
+`.card`/`.table`/`.badge`/`.kpi`/Bootstrap-class vocabulary — so no
+template-by-template rewrite was needed for the vast majority of the app.
+A full audit (below) confirmed the few places that genuinely needed direct
+edits.
+
+### What changed
+
+- **Core tokens** (`app.css` `:root`): near-black `--content-bg`
+  (`#070a10`)/`--surface` (`#0d111a`, one step lighter for card
+  separation)/`--surface-hover`/`--surface-soft`; near-white `--ink`
+  (`#f8fafc`)/`--body-text` (`#e2e8f0`); `--muted` → `#94a3b8` (slate-400 —
+  computed ~7.4:1 against both the new page and card backgrounds, a much
+  easier fix than the light-theme's own `--muted` computation earlier the
+  same day, since a dark background has far more luminance headroom below
+  "white" than a light background has above "black"); `--hairline` →
+  `rgba(255,255,255,.10)`; sidebar → near-black, blending into the page
+  (matches the reference: no visible seam); accent brightened from the old
+  light-theme sky tones to `#22d3ee`/`#06b6d4` (cyan-400/600) so it pops
+  against near-black instead of white.
+- **State-color band redesigned as "soft pill on dark"** — every badge
+  family (`bg-status-*`/`bg-prio-*`/`bg-type-*`/`bg-asset-*`, 20 variants
+  total) went from the light theme's solid-700-fill-plus-white-text to a
+  translucent ~16%-opacity tint of the hue as background + the same hue at
+  bright 400-tier as text + a faint matching border — the exact
+  "Success/Pending/Failed" pill treatment the reference screenshots show.
+  Verified by computing two representative pairs by hand (not just
+  assumed to generalize): amber ink-on-soft-bg composited over the card
+  surface came out ~8.7:1, slate ink-on-soft-bg ~5.7:1 — both comfortably
+  clear AA, and the 16%-opacity choice is what makes every other hue in
+  the family safe too (a 16% tint over near-black stays overwhelmingly
+  dark regardless of which hue is tinted in).
+- **KPI tiles**: the `border-left` "coded stripe" — flagged repeatedly,
+  by this session's own design-quality tooling, as *the* most recognizable
+  AI-generated-UI tell — was removed outright rather than kept as the
+  previously-documented "permitted, DESIGN.md §4" exception. Replaced with
+  what the reference actually uses for the same per-KPI color signal: the
+  existing `.icon` element (same DOM, no template change) restyled as a
+  solid-filled, rounded colored tile with a white glyph, instead of a bare
+  colored icon floating on the card.
+- **`.inbox-banner`** (the pending-asset-approval banner) had the *other*
+  real side-stripe in the file (`.inbox-banner { border-left: 4px solid
+  ...}`, previously left alone as out-of-scope during the earlier critique
+  pass) — fully retokenized off its hardcoded light-blue palette *and* had
+  its border-left removed in the same pass, since a full-app dark reskin
+  was already touching every hardcoded light color in this file anyway.
+- **Sidebar active nav item**: the reference shows a solid cyan-gradient
+  fill for the active row. First pass used white text on it (matching the
+  file's existing `.nav-link:hover`'s white-on-transparent pattern) —
+  computed contrast for white against the gradient's lighter stop came out
+  ~1.8:1, a real, caught-before-shipping failure. Fixed to near-black text
+  (`#04141c`) instead, which clears AA across the whole gradient (~5.4:1
+  at the darker stop, ~11:1 at the lighter stop) — same reasoning as why
+  the KPI icon tiles stay white-on-*saturated*-500 rather than
+  white-on-a-lighter-tint.
+- **Bootstrap dark mode**: `base.html` now sets `data-bs-theme="dark"` on
+  `<html>`, so every Bootstrap component this app doesn't explicitly
+  re-skin (modals, dropdowns, offcanvas, alerts, the default table) picks
+  up Bootstrap 5.3's own built-in dark palette automatically instead of
+  staying white. `app.css` layers a `[data-bs-theme="dark"] { --bs-*: ...
+  }` block on top mapping Bootstrap's own variables to this app's tokens,
+  so Bootstrap's generic dark gray becomes this app's specific near-black
+  + cyan identity everywhere Bootstrap itself renders something. Added an
+  explicit `.form-control`/`.form-select`/`.input-group-text`/
+  `.form-check-input` skin on top of that — left to Bootstrap's own
+  default, a form control's background would have resolved to the *page*
+  background (`--bs-body-bg`), making an input sitting inside a card blend
+  into the page behind the card instead of reading as its own field;
+  `--surface-soft` (one step lighter than the page) is used instead, plus
+  a cyan focus ring matching the rest of the page's one accent color.
+- **Login/error card**: `.login-card`/(the shared `.error-card` shell)
+  gained an explicit border (previously relied on a plain drop shadow for
+  definition, which reads as nothing against an already-near-black shell)
+  and a soft cyan glow alongside the shadow, so the card still visibly
+  "floats" above the page the way DESIGN.md's original single-dramatic-
+  shadow intent described, just carried by a glow instead of a shadow
+  (shadows have nothing to contrast against on a page that's already dark).
+- **ApexCharts** (`dashboard.html`, all 6 chart instances — trend,
+  asset-status donut, asset-type bar, the drill-down modal's bar, branch
+  bar, claim-time bar): added `theme: { mode: 'dark' }` + `chart.background:
+  'transparent'` to each. Axis labels/gridlines/data-label colors were
+  *already* reading from a `TOK` object that resolves live CSS custom
+  property values at runtime (`getComputedStyle(...).getPropertyValue(...)`)
+  — this is what let those flip to the new dark tokens with **zero** JS
+  changes, the same token-driven payoff as the rest of the reskin. Only
+  ApexCharts' own internal defaults (tooltip/legend chrome, which aren't
+  driven by CSS variables at all) needed the explicit `theme.mode` opt-in,
+  or they'd have kept rendering as stray white popups against the new dark
+  cards. Series fill colors (`STATUS_COLORS`/`TYPE_COLORS`/`PALETTE`) are
+  untouched — colored chart fills don't need to invert for a dark theme,
+  only text/chrome does.
+- **Carousel controls**: the old `filter: invert(35%)` on Bootstrap's
+  built-in prev/next arrow icons (tuned to darken them for the light
+  theme) was removed — Bootstrap's own `data-bs-theme="dark"` already
+  swaps those SVGs to a white-stroke variant, so the old filter would now
+  actively work against the theme instead of for it. Indicator dots:
+  inactive → translucent white, active → `var(--accent-sky)` (was a
+  hardcoded `#3b82f6`/`#cbd5e1` pair unrelated to the rest of the page's
+  one-accent system).
+
+### Deliberately left alone
+
+A full audit for hardcoded light colors that would break under the new
+tokens found exactly 5 templates with inline `style="...#hex..."`, and all
+5 are legitimate, functional exceptions — not leftover light-theme drift:
+`ticket_print.html`/`print_template_render.html` (the printed F-IT-01 paper
+form replica — printed on real paper, has to stay white regardless of the
+on-screen theme, same as before this reskin), the digital-signature drawing
+`<canvas>` in `settings.html` (a signature is drawn in ink on a white
+surface, matching what it looks like once actually printed), the TOTP QR
+code container in `totp_setup.html` (QR scanners rely on high light/dark
+module contrast — a dark-background QR code risks failing to scan on real
+phone cameras), and one uploaded-logo preview swatch in `settings.html`
+(shown on a neutral white patch on purpose, so an admin can judge a logo
+that might have transparency or be designed for a light background,
+regardless of the app's own current theme). None of these were touched.
+
+### Tested / not tested
+
+**Tested**: `app.css` braces remain balanced after every edit; a full
+`TestClient` smoke run across 18 different pages/tabs (dashboard, tickets,
+assets, asset-new, employees, consumables, every settings tab, both report
+pages, endpoint-control, login, login-qr) all return 200 with
+`data-bs-theme="dark"` present on the rendered `<html>` tag; all 6
+dashboard chart configs confirmed to carry `theme: { mode: 'dark' }`;
+several representative color pairings (soft-pill badges, the sidebar active
+item, `--muted` against both new backgrounds) were computed by hand (WCAG
+relative luminance), not eyeballed, the same discipline as the earlier P0
+contrast fix pass. **Not tested, the same limitation flagged on every UI
+change this session**: the actual rendered look in a live browser — no
+browser/screenshot tool was available in this environment at any point
+during this reskin. Everything above was verified by reading the rendered
+HTML/CSS and computing contrast math, never by looking at it. Confirm on a
+real machine, ideally with a real screenshot shared back, before
+considering this visually final — a token-driven reskin this size can
+still have a spacing/sizing/readability issue that only shows up by eye,
+not by grep.
+
 ## UI critique fix pass (2026-09-25) — typography floor, contrast, layout, raw-enum leaks
 
 Real user request: "รีวิว หน้าเว็ปหน่อยว่า ควรแก้ไขอะไรเพิ่มเติมไหม แล้วเรื่อง ui พอจะปรับให้มันดูทันสมัยเหมาะกับคนวัย 40+ ได้ไหม" —
@@ -10369,12 +10549,39 @@ installer, just repointed at `{app}\Dashboard\...`).
   removed for the same reason (a purely decorative entrance across
   several equal-weight tiles reading as an "animated stat wall," against
   this app's own "Quiet by default" principle).
-- Don't darken `--muted` back to its original `#64748b`, and don't shrink
-  any of the typography-floor bumps in `app.css` back down (badges,
-  `.status-toggle-btn`, `.days-badge`, table headers, dates/times, etc.)
-  — see "UI critique fix pass (2026-09-25)". Both were computed, real
-  WCAG AA / 14px-Thai-floor failures, not stylistic guesses; reverting
-  either reopens a confirmed contrast/legibility failure.
+- Don't shrink any of the typography-floor bumps in `app.css` back down
+  (badges, `.status-toggle-btn`, `.days-badge`, table headers, dates/times,
+  etc.) — see "UI critique fix pass (2026-09-25)". These were computed,
+  real 14px-Thai-floor failures, not stylistic guesses; reverting reopens
+  a confirmed legibility failure. `--muted`'s own *value* has since changed
+  twice more (light-theme contrast fix, then the dark reskin) — see the
+  next bullet — but the "don't shrink the floor" rule itself still holds
+  regardless of which theme's value is currently in the token.
+- **Don't silently revert the dark "futuristic" theme back to the original
+  light theme** (or vice versa) — see "Dark 'futuristic' theme reskin
+  (2026-09-25, later the same day)". This was a real, explicit,
+  informed user decision (`AskUserQuestion`, after the tradeoff against
+  this app's own 40+-audience/"Quiet by default" identity was raised
+  directly) reached from a reference design (Lindgo) + real screenshots,
+  not a default either direction was chosen on the user's behalf. If the
+  look needs to change again, that's a new decision to make *with* the
+  user, not a reversion to "restore the old design" — the old light-theme
+  token values are still visible in git history if ever needed as a
+  starting point, but don't assume the light theme was the "correct"
+  baseline this was a detour from.
+- Don't reintroduce the `.kpi`/`.inbox-banner` `border-left` "coded
+  stripe" pattern — removed in the same dark-theme reskin, specifically
+  because this session's own design-quality tooling flagged it repeatedly,
+  across multiple edits, as the single most recognizable AI-generated-UI
+  tell. The KPI tiles now carry their per-state color via a filled icon
+  tile instead; don't add a side-stripe border back to either component,
+  or to any new component, as a shortcut for "this card means X."
+- Don't add a new ApexCharts instance to `dashboard.html` (or anywhere
+  else) without `theme: { mode: 'dark' }` — see the dark-theme reskin
+  section. Without it, ApexCharts' own tooltip/legend chrome renders with
+  its light-theme defaults (a stray white popup against the rest of the
+  now-dark page) since none of that chrome reads from this app's own CSS
+  custom properties the way axis labels/gridlines do via the `TOK` object.
 - **This one reversed on 2026-09-10 — read the current text, not an old
   memory of this rule**: "ผู้ตรวจสอบ" is no longer a free-typed field with
   a `localStorage`-backed autocomplete history at all — see "'ผู้ตรวจสอบ'
