@@ -7681,6 +7681,155 @@ sidebar order (for reference, unaffected by this Phase 2 work):
 `Dashboard → System Info → App & Web Tracking → Process Control → USB
 Control → Logs → Settings`.
 
+### Three Phase 2 deep-link items replaced with direct classic-applet launches, plus a real `launchDetached()` elevation bug fixed (2026-10-07)
+
+**Real on-machine re-verification, prompted by the user asking to re-test
+item 5 (Input Hotkey) and re-check items 1/6 (Rename/Time Zone) for the
+same "lands on the general page, one extra click away" gap** — using the
+exact same EnumWindows-before/after-diff methodology this file's own
+Phase 2 design table was originally built from (not trusted from memory):
+
+- **Item 5 (Input Hotkey)**: `ms-settings:typing` (the then-current fix,
+  see "Don't use `ms-settings:typing-advanced`..." under "Things to NOT
+  do") still lands on the general Typing page, one "Advanced keyboard
+  settings" click away from the real control. Tested
+  `control.exe input.dll,,{C07337D3-DB2C-4D0B-9A93-B722A6C106E2}{HOTKEYS}`
+  (the classic CLSID-addressed Control Panel applet, same `{GUID}{HOTKEYS}`
+  CLSID the old `rundll32 shell32.dll,Control_RunDLL input.dll,,...` route
+  already used — see "PowerShell quirks") — confirmed via EnumWindows
+  diff to open "Text Services and Input Languages" **directly**, no extra
+  click. The `rundll32`-fronted version of the same CLSID was re-tested
+  too and confirmed still broken (no window appears) — `control.exe`
+  itself is the part that matters, not the CLSID.
+- **Item 1 (Rename)**: `ms-settings:about` lands on the general About
+  page, "Rename this PC" further down. `SystemPropertiesComputerName.exe`
+  (no arguments) confirmed via the same diff to open System Properties
+  **directly** on the Computer Name tab, "Change..." button right there.
+- **Item 6 (Time Zone)**: `ms-settings:dateandtime` lands on the general
+  Date & time page. `control.exe timedate.cpl` confirmed via the same
+  diff to open the classic Date and Time dialog **directly**, "Change
+  time zone..." right on its first tab.
+- **Items 2/4 (Delivery Optimization, Display Language) are unchanged** —
+  re-confirmed no classic Control Panel applet exists for either (both
+  are Windows 10/11-era Settings-only features), so both still go through
+  `shell.openExternal()`. `WindowsSettingDeepLink` (`shared/windowsSetting.ts`)
+  narrowed from 5 members to just these 2; `DEEP_LINK_URIS` in
+  `windowsSettingService.ts` dropped the other 3 entries. Three new
+  dedicated methods — `openInputHotkeys()`, `openRenamePc()`,
+  `openTimeZone()` — were added to `WindowsSettingApi`/the service/
+  preload/`main/index.ts`'s IPC handlers instead, mirroring the existing
+  `openSystemLocale()`/`openLocalAccountPassword()` shape (non-ms-settings
+  classic-applet launches already had their own dedicated methods, not
+  `openDeepLink()`). `WindowsSettingTab.tsx`'s `DEEP_LINK_ITEMS` for
+  `rename`/`inputHotkey`/`timeZone` now call these new methods instead of
+  `openDeepLink('rename'|'input-hotkey'|'time-zone')`; both locale files'
+  descriptions for these three items were rewritten to say "opens X
+  directly" instead of "click Y there" (there's no second click anymore).
+
+**A real, separate bug was found and fixed while re-testing, not by
+inspection alone**: `launchDetached()` (used by every non-ms-settings
+item: `openSystemLocale`/`openLocalAccountPassword`/the three new
+methods) built on `execFile()` + a non-zero-exit-code-means-error
+callback — but `control.exe`/`netplwiz.exe`/`SystemPropertiesComputerName.exe`
+routinely exit non-zero even after opening a real window successfully
+(confirmed directly: both plain Node `execFile` and `spawn()` reproduced
+this against `intl.cpl`, already in production use, not just the new
+targets), so **every click through this path was reporting a false
+"ไม่สามารถเปิดได้" error** regardless of whether the tool actually opened.
+First fix attempt switched to `spawn()` + `'spawn'`/`'error'` events
+instead of the exit code (a GUI tool's own exit code has no meaning to
+whoever launched it) — this is correct and necessary, but **testing it
+for real surfaced a second, more serious bug underneath**: `spawn()`
+reported `ok:false` with `spawn SystemPropertiesComputerName.exe EACCES`
+and the identical error for `netplwiz.exe`, on every attempt, on this
+real dev machine. Chased down to the actual Win32 error via .NET's
+`[System.Diagnostics.Process]::Start()` with `UseShellExecute=$false`
+(the same `CreateProcess` path `spawn()`/`execFile()` use) against both
+targets directly — both threw **Win32 error 740,
+`ERROR_ELEVATION_REQUIRED`**, not a generic permissions problem.
+`SystemPropertiesComputerName.exe` and `netplwiz.exe` **both carry a
+manifest that requires administrator privileges merely to start**, not
+just to make a change inside them — confirmed this isn't new to the
+`openRenamePc()` addition, `netplwiz.exe` via `openLocalAccountPassword()`
+had silently had this exact same bug since that method was first added
+(it has always used `execFile()`/plain `CreateProcess`, which categorically
+cannot honor an elevation-required manifest at all, regardless of exit-code
+vs. event-based error detection — fixing the exit-code bug alone would
+still have left this path broken, just with a different, equally-wrong
+error).
+
+**The actual fix**: `launchDetached()` was replaced with
+`launchViaShellExecute()` — a hidden `powershell.exe -WindowStyle Hidden
+-Command "Start-Process -FilePath '<path>' -ArgumentList '<arg>'"` shim,
+the same mechanism `runSmartClean()` already uses one method below it in
+the same file, minus `-Verb RunAs` (deliberately — letting the target's
+own manifest decide whether elevation is needed, rather than forcing it
+unconditionally the way SmartCleanAI's confirm-gated admin action does).
+`Start-Process` performs a real `ShellExecute`, which is what actually
+honors a `requireAdministrator` manifest (showing the normal Windows UAC
+consent prompt, or silently auto-approving it on a machine whose UAC
+policy is configured that way — confirmed directly: `Start-Process`
+against both targets from this exact non-elevated shell succeeded where
+plain `CreateProcess` failed with 740) — `CreateProcess` (what `spawn()`/
+`execFile()` always call, with or without `shell: true`) has no mechanism
+to request or honor this at all. Applied uniformly to **every** item that
+goes through this helper, including `control.exe` targets that don't need
+elevation and already worked fine via plain `CreateProcess` — so a future
+admin-only classic applet added to this tab can never silently
+reintroduce this same failure. Same `WINDOWS_POWERSHELL_EXE` absolute-path
+constant `runSmartClean()` already uses (never the bare `powershell` name
+— see that method's own comment for why), and the same "no `detached:
+true` on this shim" rule (confirmed by that method's own prior testing
+to silently break a nested `Start-Process` call).
+
+**Tested, for real, not just compiled**: `npm run typecheck`/`npm run
+build` both pass clean. The actual compiled behavior was verified end to
+end on this real machine via the exact EnumWindows-before/after-diff
+methodology this whole feature was designed against — not just "the
+promise resolved `ok:true`":
+- The original `launchDetached()` (`execFile`, exit-code-based) was
+  confirmed to report a false error for `intl.cpl` despite a real window
+  opening.
+- The intermediate `spawn()`+event version was confirmed to correctly
+  report `ok:true` for `control.exe` targets (`intl.cpl`/`timedate.cpl`/
+  the input-hotkeys CLSID — all three opened real, confirmed-via-diff
+  windows) but to report `ok:false` with a real, reproducible `EACCES`
+  for `SystemPropertiesComputerName.exe`/`netplwiz.exe` specifically.
+- `[System.Diagnostics.Process]::Start(UseShellExecute:$false)` against
+  both failing targets directly reproduced the same failure with the
+  real Win32 error code exposed: 740 (`ERROR_ELEVATION_REQUIRED`).
+- The final `launchViaShellExecute()` design was run against all 5
+  targets (`openSystemLocale`/`openTimeZone`/`openInputHotkeys`/
+  `openRenamePc`/`openLocalAccountPassword`) in one pass: all 5 reported
+  `ok:true`, and an EnumWindows diff confirmed 4 genuinely new windows
+  appeared ("Region", "Date and Time", "Text Services and Input
+  Languages", "User Accounts"); the 5th (`SystemPropertiesComputerName.exe`
+  → "System Properties") reused an already-open instance from an earlier
+  manual test in the same session rather than opening a second window —
+  confirmed via `Win32_Process.CreationDate` that this is this specific
+  classic dialog's own singleton behavior (it activates an existing
+  instance instead of spawning a duplicate), not a failure of the new
+  launch path — and separately confirmed that instance really was
+  running elevated (a non-elevated `Stop-Process`/`taskkill` against it
+  was refused with "Access is denied"), which is itself further
+  confirmation that a `ShellExecute`-based launch really did trigger (or
+  silently auto-approve) the manifest's elevation requirement, exactly as
+  intended.
+- The `netplwiz.exe` ("User Accounts") and `SystemPropertiesComputerName.exe`
+  ("System Properties") windows opened during this verification are both
+  still running elevated and were left open on this dev machine (neither
+  could be closed from this non-elevated session) — same "harmless
+  leftover elevated test window, close by hand later" precedent already
+  documented elsewhere in this file for SmartCleanAI testing.
+**Not tested**: an actual click-through inside the running Electron app
+itself (no GUI display available this session) — the service-level logic
+was exercised directly via equivalent standalone Node scripts against the
+real compiled command strings, not by clicking the real buttons in a
+live window. Confirm on a real machine that each button's click still
+feels instant and that a genuine (non-silently-auto-approved) UAC prompt
+appears correctly for Rename/Local account password on a normally-
+configured machine.
+
 ### Device Information moved off Dashboard onto System Info (2026-08-29, later)
 
 Real user feedback: the Dashboard page's "Device Information" card
@@ -12010,16 +12159,52 @@ installer, just repointed at `{app}\Dashboard\...`).
   user on a *different* real Windows 11 machine reported the item 5
   button doing nothing, and both `shell.openExternal()` in the app and a
   raw Win+R of the exact same URI fell back to the Settings Home page —
-  not an Electron bug, the page ID itself isn't valid on that build. Use
-  **`ms-settings:typing`** instead (Settings → Time & language → Typing
-  — confirmed opening the correct page on that same real machine), then
-  the admin clicks "Advanced keyboard settings" from there themselves —
-  same one-extra-click shape as the System Locale item. This is the same
-  "verify by actually running it on a real machine, don't assume a
-  remembered command/URI still works" lesson as the `Set-DOConfig` bug
-  under "PowerShell quirks" — twice over now for this exact item, since
-  the first fix attempt turned out to be version/build-dependent and
-  wasn't actually universally verified the first time either.
+  not an Electron bug, the page ID itself isn't valid on that build. This
+  is the same "verify by actually running it on a real machine, don't
+  assume a remembered command/URI still works" lesson as the
+  `Set-DOConfig` bug under "PowerShell quirks" — twice over now for this
+  exact item, since the first fix attempt turned out to be version/
+  build-dependent and wasn't actually universally verified the first
+  time either. **`ms-settings:typing` (the fix this bullet originally
+  described) is itself now superseded too** — see "Three Phase 2
+  deep-link items replaced with direct classic-applet launches" above —
+  it still only reached the general Typing page, one "Advanced keyboard
+  settings" click away; item 5 now calls `openInputHotkeys()`
+  (`control.exe input.dll,,{GUID}{HOTKEYS}`), which opens the real dialog
+  directly, no `ms-settings:` URI involved at all anymore. Don't revert
+  item 5 back to any `ms-settings:` deep link, and don't drop the
+  `{GUID}{HOTKEYS}` CLSID argument from that call — `control.exe` alone
+  with no argument just opens the generic Region/Language control panel
+  index, not this specific applet.
+- **Don't launch `netplwiz.exe`, `SystemPropertiesComputerName.exe`, or
+  any other classic Control Panel applet via a plain `spawn()`/
+  `execFile()` call (`launchDetached()`'s old design) — route every one
+  of them through `launchViaShellExecute()`** — see "Three Phase 2
+  deep-link items replaced..." above for the full chase. Confirmed via
+  the real Win32 error code (740, `ERROR_ELEVATION_REQUIRED`, via .NET's
+  `Process.Start(UseShellExecute:$false)`, the same `CreateProcess` path
+  `spawn()`/`execFile()` use): both of these specific executables carry a
+  manifest requiring administrator privileges just to *start*, which
+  plain `CreateProcess` can never honor — only a real `ShellExecute`
+  (what `Start-Process`, Explorer double-click, and Electron's own
+  `shell.openExternal()`/`shell.openPath()` all use) can trigger or
+  silently satisfy that requirement. This was a real, pre-existing bug
+  in `openLocalAccountPassword()` (shipped from this feature's very
+  first version), not something introduced by adding `openRenamePc()` —
+  both were silently broken the same way the whole time.
+- **Don't judge a `launchDetached()`/`launchViaShellExecute()`-style
+  launcher's success by the launched GUI tool's own exit code** — see
+  the same section. `control.exe`/`netplwiz.exe`/
+  `SystemPropertiesComputerName.exe` all routinely exit non-zero even
+  after opening a real window successfully (confirmed directly, both via
+  Node and via a real user-facing false error), so an exit-code check
+  reports a false failure on every single click regardless of whether
+  the tool actually opened. Check the `spawn`/`error` *events* instead
+  (did the OS even manage to create the process), and for anything that
+  might carry an elevation-required manifest, go through
+  `launchViaShellExecute()`'s hidden `Start-Process` shim rather than a
+  direct `spawn()`/`execFile()` call in the first place — the event-based
+  check alone fixes the false-error problem but not the elevation one.
 - Don't bring the AI Mode "แผงเคสที่คล้ายกัน" panel back to `ticket_new.html`
   — see "Staff-note rename, AI panel relocation...". It lives on
   `ticket_detail.html` now (auto-fetches once from `ticket.description`

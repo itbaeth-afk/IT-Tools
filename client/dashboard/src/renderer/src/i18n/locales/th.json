@@ -370,7 +370,7 @@
     "items": {
       "rename": {
         "title": "เปลี่ยนชื่อเครื่อง",
-        "description": "เปิดหน้า Settings > System > About"
+        "description": "เปิดหน้าต่าง System Properties ตรงแท็บ Computer Name - กดปุ่ม Change... ได้เลย"
       },
       "deliveryOptimization": {
         "title": "Delivery Optimization",
@@ -386,11 +386,11 @@
       },
       "inputHotkey": {
         "title": "คีย์ลัดสลับภาษา",
-        "description": "เปิดหน้า Settings > Time & language > Typing - กดลิงก์ \"Advanced keyboard settings\" ต่อ"
+        "description": "เปิดหน้าต่าง Text Services and Input Languages ตรงแท็บคีย์ลัดเลย"
       },
       "timeZone": {
         "title": "เขตเวลา",
-        "description": "เปิดหน้า Settings > Time & language > Date & time"
+        "description": "เปิดหน้าต่าง Date and Time - กดปุ่ม Change time zone... ได้จากหน้าแรกเลย"
       },
       "localAccountPassword": {
         "title": "รหัสผ่านบัญชี Windows",

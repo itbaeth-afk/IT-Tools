@@ -28,7 +28,7 @@ interface DeepLinkItem {
 // registry/WMI-writing code, no elevation handling, and no restart tracking left in this app for
 // any of these -- Windows' own Settings/Control Panel UI owns all of that itself now.
 const DEEP_LINK_ITEMS: DeepLinkItem[] = [
-  { key: 'rename', icon: <Globe size={18} />, action: () => window.api.windowsSetting.openDeepLink('rename') },
+  { key: 'rename', icon: <Globe size={18} />, action: () => window.api.windowsSetting.openRenamePc() },
   {
     key: 'deliveryOptimization',
     icon: <Download size={18} />,
@@ -43,9 +43,9 @@ const DEEP_LINK_ITEMS: DeepLinkItem[] = [
   {
     key: 'inputHotkey',
     icon: <Keyboard size={18} />,
-    action: () => window.api.windowsSetting.openDeepLink('input-hotkey')
+    action: () => window.api.windowsSetting.openInputHotkeys()
   },
-  { key: 'timeZone', icon: <Clock size={18} />, action: () => window.api.windowsSetting.openDeepLink('time-zone') },
+  { key: 'timeZone', icon: <Clock size={18} />, action: () => window.api.windowsSetting.openTimeZone() },
   {
     key: 'localAccountPassword',
     icon: <UserCog size={18} />,

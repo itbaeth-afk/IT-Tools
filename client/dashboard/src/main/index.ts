@@ -741,6 +741,9 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('windowsSetting:open-local-account-password', () =>
       windowsSettingService.openLocalAccountPassword()
     )
+    ipcMain.handle('windowsSetting:open-input-hotkeys', () => windowsSettingService.openInputHotkeys())
+    ipcMain.handle('windowsSetting:open-rename-pc', () => windowsSettingService.openRenamePc())
+    ipcMain.handle('windowsSetting:open-time-zone', () => windowsSettingService.openTimeZone())
     ipcMain.handle('windowsSetting:is-winget-available', () => windowsSettingService.isWingetAvailable())
     ipcMain.handle('windowsSetting:run-winget-upgrade', () => windowsSettingService.runWingetUpgrade())
     ipcMain.handle('windowsSetting:run-smart-clean', () => windowsSettingService.runSmartClean())

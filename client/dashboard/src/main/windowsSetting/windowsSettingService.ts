@@ -23,19 +23,16 @@ const WINDOWS_POWERSHELL_EXE = join(
 )
 
 const DEEP_LINK_URIS: Record<WindowsSettingDeepLink, string> = {
-  rename: 'ms-settings:about',
   'delivery-optimization': 'ms-settings:delivery-optimization',
-  'display-language': 'ms-settings:regionlanguage',
-  // ms-settings:typing-advanced (the original Phase 2 design pick) was tested for real on a
-  // second machine and confirmed to fall back to the Settings Home page -- not a valid page ID
-  // on that Windows build. ms-settings:typing (the general Typing page, which has an "Advanced
-  // keyboard settings" link at the bottom -- one extra click, same shape as the System Locale
-  // item's own "opens Region, admin clicks through" design) was confirmed working there instead.
-  // The classic rundll32 shell32.dll,Control_RunDLL input.dll route was ruled out earlier still
-  // (confirmed broken -- process launches, no window ever appears -- on a different machine).
-  'input-hotkey': 'ms-settings:typing',
-  'time-zone': 'ms-settings:dateandtime'
+  'display-language': 'ms-settings:regionlanguage'
 }
+
+// control.exe input.dll,,{GUID}{HOTKEYS} opens the classic "Text Services and Input Languages"
+// dialog straight to its Advanced Key Settings tab -- confirmed on a real machine via an
+// EnumWindows before/after check (a genuinely new window appears), unlike the rundll32-based
+// classic route (rundll32.exe shell32.dll,Control_RunDLL input.dll,,{GUID}{HOTKEYS} -- no window
+// ever appears) or ms-settings:typing (opens the general Typing page, one extra click away).
+const INPUT_HOTKEYS_CPL_ARG = 'input.dll,,{C07337D3-DB2C-4D0B-9A93-B722A6C106E2}{HOTKEYS}'
 
 const WINGET_UPGRADE_ARGS = [
   'upgrade',
@@ -76,21 +73,92 @@ export class WindowsSettingService {
     }
   }
 
-  // intl.cpl / netplwiz.exe aren't ms-settings: URIs, so shell.openExternal() doesn't apply --
-  // launch them directly, same as any other Windows executable already on PATH.
+  // intl.cpl / netplwiz.exe / SystemPropertiesComputerName.exe / timedate.cpl aren't ms-settings:
+  // URIs, so shell.openExternal() doesn't apply -- launch them via launchViaShellExecute() instead
+  // of a plain spawn()/execFile() call, see that method's own comment for why.
   openSystemLocale(): Promise<WindowsSettingResult> {
-    return this.launchDetached('control.exe', ['intl.cpl'])
+    return this.launchViaShellExecute('control.exe', 'intl.cpl')
   }
 
   openLocalAccountPassword(): Promise<WindowsSettingResult> {
-    return this.launchDetached('netplwiz.exe', [])
+    return this.launchViaShellExecute('netplwiz.exe')
   }
 
-  private launchDetached(command: string, args: string[]): Promise<WindowsSettingResult> {
+  // See INPUT_HOTKEYS_CPL_ARG's own comment -- opens straight to the Advanced Key Settings tab,
+  // not the general Typing page a deep link would land on.
+  openInputHotkeys(): Promise<WindowsSettingResult> {
+    return this.launchViaShellExecute('control.exe', INPUT_HOTKEYS_CPL_ARG)
+  }
+
+  // SystemPropertiesComputerName.exe opens System Properties straight to the Computer Name tab
+  // (its "Change..." button is right there) -- confirmed on a real machine via an EnumWindows
+  // before/after check; no argument needed, unlike ms-settings:about's general About page.
+  openRenamePc(): Promise<WindowsSettingResult> {
+    return this.launchViaShellExecute('SystemPropertiesComputerName.exe')
+  }
+
+  // control.exe timedate.cpl opens the classic Date and Time dialog, which has "Change time
+  // zone..." right on its first tab -- confirmed the same way, unlike ms-settings:dateandtime's
+  // general Date & time page.
+  openTimeZone(): Promise<WindowsSettingResult> {
+    return this.launchViaShellExecute('control.exe', 'timedate.cpl')
+  }
+
+  // Launches via a hidden `Start-Process` PowerShell shim (ShellExecute semantics), NOT a direct
+  // spawn()/execFile() call (plain CreateProcess) -- confirmed by direct testing on a real machine
+  // that this is a real correctness requirement, not a style choice. `SystemPropertiesComputerName
+  // .exe` and `netplwiz.exe` both carry a manifest that requires administrator privileges merely
+  // to START, not just to make a change -- confirmed via .NET's Process.Start(UseShellExecute:
+  // $false) (the same CreateProcess path spawn()/execFile() use) against both, which threw the
+  // real Win32 error **740, ERROR_ELEVATION_REQUIRED** (Node reports this as a vague "spawn ...
+  // EACCES", not as elevation-specific). CreateProcess has no way to honor that manifest at all --
+  // only ShellExecute (what double-clicking in Explorer, PowerShell's `Start-Process`, and
+  // Electron's own `shell.openExternal()`/`shell.openPath()` all use for local targets) does,
+  // which is what actually shows the real UAC consent prompt (or silently auto-approves it, on a
+  // machine whose UAC policy is configured that way, confirmed on this dev box) instead of just
+  // failing outright with no window and no visible reason. Applied uniformly to every item on
+  // this tab -- including the control.exe targets that don't need elevation at all and already
+  // worked fine via plain CreateProcess -- so a future admin-only applet added here can never
+  // silently reintroduce this exact failure.
+  //
+  // No `detached: true` on this shim -- same hard-won lesson as runSmartClean()'s own shim just
+  // above it in this file (confirmed there by direct, repeated testing): `detached: true` on a
+  // shim whose only job is calling `Start-Process` and returning can silently break that nested
+  // call, with no error and no visible symptom beyond "nothing happened." The shim is naturally
+  // short-lived (it only ever runs `Start-Process` and exits) and doesn't need to survive this
+  // app's own lifetime independently -- whatever it launches (elevated or not) is already its own
+  // separate process tree the instant `Start-Process` hands it off, regardless of the shim's own
+  // `detached` state.
+  //
+  // This still only ever reports whether the *shim itself* spawned, not whether the real target
+  // actually opened or whether a UAC prompt was accepted -- the same accepted "fire-and-forget"
+  // limitation runSmartClean() already has, for the same reason (there is no synchronous result to
+  // wait for or report back from a detached GUI tool's own eventual outcome).
+  private launchViaShellExecute(filePath: string, arg?: string): Promise<WindowsSettingResult> {
     return new Promise((resolve) => {
-      execFile(command, args, (error) => {
-        resolve(error ? { ok: false, error: error.message } : { ok: true })
-      })
+      try {
+        const psSingleQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`
+        const argList = arg !== undefined ? ` -ArgumentList ${psSingleQuote(arg)}` : ''
+        const command = `Start-Process -FilePath ${psSingleQuote(filePath)}${argList}`
+        const child = spawn(
+          WINDOWS_POWERSHELL_EXE,
+          ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', command],
+          { stdio: 'ignore', windowsHide: true }
+        )
+        let settled = false
+        child.once('spawn', () => {
+          if (settled) return
+          settled = true
+          resolve({ ok: true })
+        })
+        child.once('error', (err) => {
+          if (settled) return
+          settled = true
+          resolve({ ok: false, error: toErrorMessage(err) })
+        })
+      } catch (err) {
+        resolve({ ok: false, error: toErrorMessage(err) })
+      }
     })
   }
 

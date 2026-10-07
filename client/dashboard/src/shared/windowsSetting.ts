@@ -4,12 +4,14 @@
 // restart UI for those, so this app has no registry/WMI-writing code left for them at all.
 // Item 9 (Windows Update on/off) was dropped entirely, confirmed with the user, not ported.
 
-export type WindowsSettingDeepLink =
-  | 'rename'
-  | 'delivery-optimization'
-  | 'display-language'
-  | 'input-hotkey'
-  | 'time-zone'
+// 'rename' / 'input-hotkey' / 'time-zone' were dropped from this union -- real on-machine testing
+// (EnumWindows-based "did a new window actually appear" checks, not just "did the command error")
+// found their ms-settings: pages each needed one extra manual click to reach the control that
+// actually matters (About -> scroll to Rename this PC; Typing -> Advanced keyboard settings; Date
+// & time -> Change time zone), while a classic Control Panel applet opens straight to it in one
+// step. Delivery Optimization and display language have no such classic applet (pure Windows
+// 10/11 features), so those two keep using shell.openExternal() here.
+export type WindowsSettingDeepLink = 'delivery-optimization' | 'display-language'
 
 export interface WindowsSettingResult {
   ok: boolean
@@ -30,6 +32,18 @@ export interface WindowsSettingApi {
   /** Opens netplwiz.exe -- lists every local account (not just the current user), matching this
    * feature's original requirement to target any account on a shared machine. */
   openLocalAccountPassword: () => Promise<WindowsSettingResult>
+  /** Opens the classic "Text Services and Input Languages" dialog straight to its Advanced Key
+   * Settings tab (control.exe input.dll,,{GUID}{HOTKEYS}) -- confirmed on a real machine to open
+   * directly, unlike ms-settings:typing which lands on the general Typing page one click away. */
+  openInputHotkeys: () => Promise<WindowsSettingResult>
+  /** Opens System Properties straight to the Computer Name tab (SystemPropertiesComputerName.exe)
+   * -- confirmed on a real machine to open directly, unlike ms-settings:about which lands on the
+   * general About page with "Rename this PC" further down. */
+  openRenamePc: () => Promise<WindowsSettingResult>
+  /** Opens the classic Date and Time dialog (control.exe timedate.cpl), which has "Change time
+   * zone..." right on its first tab -- confirmed on a real machine to open directly, unlike
+   * ms-settings:dateandtime which lands on the general Date & time page. */
+  openTimeZone: () => Promise<WindowsSettingResult>
   isWingetAvailable: () => Promise<boolean>
   runWingetUpgrade: () => Promise<WindowsSettingResult>
   onWingetOutput: (cb: (chunk: string) => void) => () => void

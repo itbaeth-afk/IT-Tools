@@ -168,6 +168,9 @@ const api: AppApi = {
     openDeepLink: (target: WindowsSettingDeepLink) => ipcRenderer.invoke('windowsSetting:open-deep-link', target),
     openSystemLocale: () => ipcRenderer.invoke('windowsSetting:open-system-locale'),
     openLocalAccountPassword: () => ipcRenderer.invoke('windowsSetting:open-local-account-password'),
+    openInputHotkeys: () => ipcRenderer.invoke('windowsSetting:open-input-hotkeys'),
+    openRenamePc: () => ipcRenderer.invoke('windowsSetting:open-rename-pc'),
+    openTimeZone: () => ipcRenderer.invoke('windowsSetting:open-time-zone'),
     isWingetAvailable: () => ipcRenderer.invoke('windowsSetting:is-winget-available'),
     runWingetUpgrade: () => ipcRenderer.invoke('windowsSetting:run-winget-upgrade'),
     onWingetOutput: (cb: (chunk: string) => void) => {

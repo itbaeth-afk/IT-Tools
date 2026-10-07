@@ -370,7 +370,7 @@
     "items": {
       "rename": {
         "title": "Rename this PC",
-        "description": "Opens Settings > System > About."
+        "description": "Opens System Properties straight to the Computer Name tab - click Change... right there."
       },
       "deliveryOptimization": {
         "title": "Delivery Optimization",
@@ -386,11 +386,11 @@
       },
       "inputHotkey": {
         "title": "Switch input language hotkey",
-        "description": "Opens Settings > Time & language > Typing - click \"Advanced keyboard settings\" there."
+        "description": "Opens the Text Services and Input Languages dialog straight to its hotkey tab."
       },
       "timeZone": {
         "title": "Time zone",
-        "description": "Opens Settings > Time & language > Date & time."
+        "description": "Opens the Date and Time dialog - click Change time zone... right on the first tab."
       },
       "localAccountPassword": {
         "title": "Local account password",
