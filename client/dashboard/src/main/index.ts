@@ -284,7 +284,7 @@ if (!gotSingleInstanceLock) {
   // unconditionally the next time the app actually starts (a manual double-click), so normal
   // auto-start-at-login behavior resumes from that point on with no extra step needed.
   function disableAutoLaunchOnQuit(): void {
-    app.setLoginItemSettings({ openAtLogin: false })
+    if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: false })
   }
 
   function requestQuit(): void {
@@ -757,7 +757,12 @@ if (!gotSingleInstanceLock) {
     // across a reboot, not just "runs until the machine restarts and nobody remembers to reopen
     // it." `args` carries the flag isAutoLaunch checks above, so this specific launch knows to
     // stay hidden in the tray instead of showing the window - see createWindow().
-    app.setLoginItemSettings({ openAtLogin: true, args: ['--auto-launch'] })
+    // Packaged builds only: in dev, process.execPath is node_modules\electron\dist\electron.exe,
+    // so this would register a Startup entry that launches bare Electron (its default welcome
+    // window) at every login, with no app path attached.
+    if (app.isPackaged) {
+      app.setLoginItemSettings({ openAtLogin: true, args: ['--auto-launch'] })
+    }
 
     lockManager = new LockManager()
     appSettingsService = new AppSettingsService()

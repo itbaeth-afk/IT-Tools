@@ -11924,6 +11924,14 @@ installer, just repointed at `{app}\Dashboard\...`).
   for as long as it stays unopened — confirmed as a real, previously
   unnoticed gap (this app had no auto-start mechanism at all before
   this).
+- Don't drop the `app.isPackaged` guard around both `setLoginItemSettings()`
+  calls in `main/index.ts` (2026-10-08). In dev, `process.execPath` is
+  `node_modules\electron\dist\electron.exe`, so an unguarded call registers
+  a Windows Startup entry (`electron.app.Electron`) that launches bare
+  Electron's default welcome window at every login. A real user hit this
+  after a reboot, following a dev-mode CDP test run. If a stale entry
+  already exists, remove it from
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 - Don't detect an auto-launched instance via Electron's own
   `app.getLoginItemSettings().wasOpenedAtLogin` — see the same section.
   It has real platform-specific quirks; the custom `--auto-launch` CLI
