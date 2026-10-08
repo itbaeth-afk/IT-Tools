@@ -11784,6 +11784,14 @@ installer, just repointed at `{app}\Dashboard\...`).
   might run on is an avoidable risk for a real, confirmed user report
   matching this exact failure shape ("console flashes and closes
   immediately").
+- Don't pass `runSmartClean()`'s elevated `Start-Process -ArgumentList` as
+  an array (2026-10-08). Windows PowerShell joins array elements with plain
+  spaces and does not quote them, so the installed path (`C:\Program Files\...`)
+  splits at the space. The elevated console then errors and closes instantly,
+  which was a real user report. Reproduced with a spaced test path: the array
+  form never ran, while one pre-quoted string (`-File "<path>"`) did. Keep the
+  single quoted string and its `-NoExit`, so any future script error stays
+  readable.
 - Don't call `disableAutoLaunchOnQuit()` (or any equivalent
   `setLoginItemSettings({ openAtLogin: false })` call) from
   `performCloseToTray()` or from the generic `app.on('before-quit', ...)`

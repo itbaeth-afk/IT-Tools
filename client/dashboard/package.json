@@ -1,6 +1,6 @@
 {
   "name": "endpoint-smart-guard-dashboard",
-  "version": "2.0.7",
+  "version": "2.0.8",
   "description": "Endpoint Monitoring & Control - Master Dashboard",
   "main": "./out/main/index.js",
   "author": "Bitsoft",

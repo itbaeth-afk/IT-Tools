@@ -244,10 +244,14 @@ export class WindowsSettingService {
     }
     try {
       const psSingleQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`
-      const elevatedArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.smartCleanScriptPath]
-        .map(psSingleQuote)
-        .join(',')
-      const elevateCommand = `Start-Process ${psSingleQuote(WINDOWS_POWERSHELL_EXE)} -Verb RunAs -ArgumentList ${elevatedArgs}`
+      // One pre-quoted string, never an array: Windows PowerShell's Start-Process joins an
+      // -ArgumentList array with plain spaces and does NOT quote elements, so the installed path
+      // (C:\Program Files\...) got split at the space and `-File` pointed at a nonexistent
+      // "C:\Program" -- the elevated console printed an error and closed instantly (real user
+      // report; reproduced with a spaced test path: array form never ran, quoted string did).
+      // -NoExit keeps the console open if the script ever fails, so the error stays readable.
+      const elevatedArgs = `-NoProfile -ExecutionPolicy Bypass -NoExit -File "${this.smartCleanScriptPath}"`
+      const elevateCommand = `Start-Process ${psSingleQuote(WINDOWS_POWERSHELL_EXE)} -Verb RunAs -ArgumentList ${psSingleQuote(elevatedArgs)}`
       const child = spawn(
         WINDOWS_POWERSHELL_EXE,
         ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', elevateCommand],
