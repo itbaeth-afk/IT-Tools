@@ -8,12 +8,14 @@
 <style>
   /* Mimics the original F-IT-01 paper form so the printed page can be
      filed alongside legacy paper tickets without anyone noticing the
-     swap. Margins are tight by design -- the original is dense. */
-  @page { size: A4; margin: 14mm 14mm 12mm 14mm; }
+     swap. Margins are tight by design -- the original is dense. Must fit
+     one A4 page: text stays at a readable 14px and the whitespace (box
+     min-heights, signature gaps) is what was trimmed to make room. */
+  @page { size: A4; margin: 10mm 12mm 10mm 12mm; }
   html, body { margin: 0; padding: 0; }
   body {
     font-family: 'Sarabun', 'Tahoma', sans-serif;
-    font-size: 13px; line-height: 1.45; color: #000;
+    font-size: 14px; line-height: 1.4; color: #000;
     background: #f0f2f5;
   }
   .page {
@@ -51,11 +53,11 @@
     display: flex; flex-direction: column; justify-content: center;
   }
   .form-title h1 {
-    margin: 0; font-size: 19px; font-weight: 700;
+    margin: 0; font-size: 20px; font-weight: 700;
     text-align: center;
   }
   .form-doc {
-    padding: 6px 10px; font-size: 12px;
+    padding: 5px 10px; font-size: 13px;
     display: flex; flex-direction: column; justify-content: space-between;
   }
   .form-doc div { border-bottom: 1px dotted #999; padding: 1px 0; }
@@ -64,26 +66,26 @@
   /* Section header bands */
   .section-band {
     background: #e2e8f0; border: 1.5px solid #000; border-top: none;
-    padding: 4px 10px; font-weight: 700; font-size: 13px;
+    padding: 3px 10px; font-weight: 700; font-size: 14px;
   }
   .form-section {
     border: 1.5px solid #000; border-top: none;
-    padding: 8px 12px;
+    padding: 6px 12px;
   }
 
   /* Two-column rows */
   .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
   .row-3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 0 18px; }
-  .field { padding: 3px 0; }
+  .field { padding: 2px 0; }
   .field .lbl { color: #000; }
   .field .val {
-    display: inline-block; min-width: 60mm;
+    display: block; min-height: 1.4em;
     border-bottom: 1px dotted #555;
     padding: 0 4px; font-weight: 500;
   }
 
   /* Checkbox group */
-  .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; margin-top: 4px; }
+  .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 18px; margin-top: 2px; }
   .chk { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
   .chk .box {
     display: inline-block; width: 14px; height: 14px;
@@ -95,21 +97,21 @@
   /* Multi-line text area mimic */
   .multiline {
     border-bottom: 1px dotted #555;
-    min-height: 16mm; padding: 4px 6px;
+    min-height: 12mm; padding: 3px 6px;
     white-space: pre-wrap;
   }
-  .multiline.lines-3 { min-height: 22mm; }
-  .multiline.lines-4 { min-height: 28mm; }
+  .multiline.lines-3 { min-height: 15mm; }
+  .multiline.lines-4 { min-height: 20mm; }
 
   /* Signature row */
   .sigs {
     display: grid; grid-template-columns: 1fr 1fr; gap: 18px;
-    margin-top: 18mm;
+    margin-top: 6mm;
   }
   .sig {
     text-align: center; padding: 0 8mm;
   }
-  .sig .line { border-bottom: 1px dotted #555; min-height: 14mm; }
+  .sig .line { border-bottom: 1px dotted #555; min-height: 10mm; }
   .sig .role { margin-top: 4px; font-weight: 500; }
   /* Fixed-size box both signature blocks (ผู้ซ่อม/ผู้ตรวจสอบ) share, so an
      uploaded-image signature and a hand-drawn digital one render at the
@@ -121,7 +123,7 @@
      (a hand-drawn canvas signature is cropped tighter than most uploaded
      photos of a signature on paper) -- see CLAUDE.md for that caveat. */
   .sig-img-box {
-    height: 16mm;
+    height: 13mm;
     display: flex;
     align-items: flex-end;
     justify-content: flex-end;
@@ -129,12 +131,12 @@
   }
   .sig-img-box img { max-height: 100%; max-width: 100%; }
 
-  .small { font-size: 11px; color: #444; }
+  .small { font-size: 12px; color: #444; }
   .meta-strip {
-    margin-top: 6mm;
+    margin-top: 3mm;
     display: flex; justify-content: space-between;
     border-top: 1px dashed #888; padding-top: 4px;
-    font-size: 10.5px; color: #555;
+    font-size: 11px; color: #555;
   }
 </style>
 </head>
@@ -190,7 +192,7 @@
       </div>
     </div>
 
-    <div class="field" style="margin-top:6px"><strong>ลักษณะปัญหา</strong></div>
+    <div class="field" style="margin-top:4px"><strong>ลักษณะปัญหา</strong></div>
     <div class="checks">
       <div class="chk {% if ticket.category == 'network' %}checked{% endif %}">
         <span class="box"></span>Internet หรือ Network down
@@ -209,7 +211,7 @@
       </div>
     </div>
 
-    <div class="field" style="margin-top:6px"><strong>ความจำเป็น</strong></div>
+    <div class="field" style="margin-top:4px"><strong>ความจำเป็น</strong></div>
     <div class="checks">
       <div class="chk {% if ticket.priority in ['normal', 'low'] %}checked{% endif %}">
         <span class="box"></span>ปกติ
@@ -222,7 +224,7 @@
       </div>
     </div>
 
-    <div class="field" style="margin-top:8px">
+    <div class="field" style="margin-top:4px">
       <strong>รายละเอียดหรือลักษณะปัญหาที่ขัดข้อง:</strong>
     </div>
     <div class="multiline lines-4">{{ ticket.description or ticket.title }}</div>
@@ -269,7 +271,7 @@
       </div>
     </div>
 
-    <div class="sigs" style="margin-top:14mm; grid-template-columns: 1fr 1fr">
+    <div class="sigs" style="margin-top:4mm; grid-template-columns: 1fr 1fr">
       <div class="sig">
         <div class="sig-img-box">
           {% if ticket.assignee and ticket.assignee.signature %}
@@ -306,7 +308,7 @@
   <div class="meta-strip">
     <div>
       สถานะ: <strong>{{ STATUS_LABELS.get(ticket.status, ticket.status) }}</strong>
-      &nbsp;·&nbsp; ความสำคัญ: {{ ticket.priority }}
+      &nbsp;·&nbsp; ความสำคัญ: {{ PRIORITY_LABELS.get(ticket.priority, ticket.priority) }}
       {% if ticket.assignee %}&nbsp;·&nbsp; ผู้รับผิดชอบ: {{ ticket.assignee.full_name or ticket.assignee.username }}{% endif %}
     </div>
     <div>พิมพ์เมื่อ {{ now.strftime('%Y-%m-%d %H:%M') }}</div>

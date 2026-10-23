@@ -1,424 +1,311 @@
 {% extends "base.html" %}
+{% from "_stock_ui.html" import status_badge, pager, thumb with context %}
+{% block title %}รายการอุปกรณ์ไอที · {{ app_name }}{% endblock %}
 {% block content %}
-<div class="page-header">
-  <h1><i class="bi bi-box-seam"></i> วัสดุสิ้นเปลือง</h1>
-  <div class="actions">
-    <a class="btn btn-outline-secondary" href="/reports/consumables">
-      <i class="bi bi-bar-chart-line"></i> รายงานการเบิก
-    </a>
-    <a class="btn btn-outline-secondary" href="/consumables/import/template.xlsx"
-       title="ดาวน์โหลดไฟล์ตัวอย่างสำหรับนำเข้ารายการ">
-      <i class="bi bi-download"></i> ดาวน์โหลด template
-    </a>
-    <a class="btn btn-outline-secondary" href="/consumables/export.xlsx">
-      <i class="bi bi-file-earmark-arrow-down"></i> ส่งออก Excel
-    </a>
-    <button class="btn btn-outline-primary" data-bs-toggle="modal" data-bs-target="#importItemModal">
-      <i class="bi bi-file-earmark-excel"></i> นำเข้าจาก Excel
-    </button>
-    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#newItemModal">
-      <i class="bi bi-plus-lg"></i> เพิ่มรายการ
+{% set fv = form_values or {} %}
+{% set fe = form_errors or {} %}
+{% set back = '/consumables' ~ ('?' ~ filter_qs if filter_qs else '') %}
+
+<div class="page-hero hero-plum">
+  <span class="hero-icon" aria-hidden="true"><i class="bi bi-boxes"></i></span>
+  <div>
+    <h1>รายการอุปกรณ์ไอที</h1>
+    <p>เพิ่ม แก้ไข และดูยอดคงเหลือของอุปกรณ์ที่ให้พนักงานเบิกหรือยืม</p>
+  </div>
+  <div class="hero-actions">
+    <div class="dropdown">
+      <button class="btn btn-hero dropdown-toggle" data-bs-toggle="dropdown"><i class="bi bi-file-earmark-excel"></i> Excel</button>
+      <ul class="dropdown-menu dropdown-menu-end">
+        <li><a class="dropdown-item" href="/consumables/export.xlsx"><i class="bi bi-download"></i> ส่งออกรายการทั้งหมด</a></li>
+        <li><button class="dropdown-item" data-bs-toggle="modal" data-bs-target="#importItemModal"><i class="bi bi-upload"></i> นำเข้าจากไฟล์</button></li>
+        <li><a class="dropdown-item" href="/consumables/import/template.xlsx"><i class="bi bi-filetype-xlsx"></i> ดาวน์โหลด template</a></li>
+      </ul>
+    </div>
+    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#itemModal" data-item-new>
+      <i class="bi bi-plus-lg"></i> เพิ่มอุปกรณ์
     </button>
   </div>
 </div>
 
-<form class="filter-row row g-2" method="get">
-  <div class="col-12 col-md-5">
-    <div class="input-group">
-      <input class="form-control" name="q" value="{{ filters.q or '' }}"
-             placeholder="ค้นหา ชื่อ / ยี่ห้อ / รุ่น">
-      <button class="btn btn-primary" type="submit"><i class="bi bi-search" aria-hidden="true"></i> ค้นหา</button>
+<form method="get" class="filter-row">
+  <div class="row g-2 align-items-center">
+    <div class="col-12 col-lg-4">
+      <div class="input-group">
+        <span class="input-group-text"><i class="bi bi-search" aria-hidden="true"></i></span>
+        <input type="search" name="q" value="{{ filters.q }}" class="form-control" placeholder="ค้นหารหัส / ชื่อ / ยี่ห้อ / รุ่น" aria-label="ค้นหา">
+      </div>
+    </div>
+    <div class="col-6 col-lg-2">
+      <select name="category" class="form-select" data-auto-submit aria-label="หมวดหมู่">
+        <option value="">ทุกหมวดหมู่</option>
+        {% for n in m_category %}<option value="{{ n }}" {% if filters.category == n %}selected{% endif %}>{{ n }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-lg-2">
+      <select name="status" class="form-select" data-auto-submit aria-label="สถานะสต็อก">
+        <option value="">ทุกสถานะสต็อก</option>
+        {% for k, label in STATUS_LABELS.items() %}<option value="{{ k }}" {% if filters.status == k %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-lg-2">
+      <select name="active" class="form-select" data-auto-submit aria-label="สถานะใช้งาน">
+        <option value="active" {% if filters.active == 'active' %}selected{% endif %}>ใช้งานอยู่</option>
+        <option value="inactive" {% if filters.active == 'inactive' %}selected{% endif %}>ปิดใช้งาน</option>
+        <option value="all" {% if filters.active == 'all' %}selected{% endif %}>ทั้งหมด</option>
+      </select>
+    </div>
+    <div class="col-6 col-lg-2 d-grid">
+      <button class="btn btn-primary"><i class="bi bi-search"></i> ค้นหา</button>
     </div>
   </div>
-  <div class="col-6 col-md-3">
-    <select class="form-select" name="category" data-auto-submit>
-      <option value="">-- หมวด --</option>
-      {% for c in CATEGORIES %}
-      <option value="{{ c }}" {% if filters.category==c %}selected{% endif %}>{{ c }}</option>
-      {% endfor %}
-    </select>
-  </div>
-  <div class="col-6 col-md-2">
-    <select class="form-select" name="low" data-auto-submit>
-      <option value="">-- ทั้งหมด --</option>
-      <option value="1" {% if filters.low=='1' %}selected{% endif %}>เฉพาะที่ใกล้หมด</option>
-    </select>
+  <div class="status-chips mt-2">
+    <a class="quick-chip {% if not filters.status %}active{% endif %}" href="?q={{ filters.q|urlencode }}&category={{ filters.category|urlencode }}&active={{ filters.active }}">ทั้งหมด {{ counts.all }}</a>
+    <a class="quick-chip chip-critical {% if filters.status == 'critical' %}active{% endif %}" href="?q={{ filters.q|urlencode }}&category={{ filters.category|urlencode }}&active={{ filters.active }}&status=critical">วิกฤต {{ counts.critical }}</a>
+    <a class="quick-chip chip-low {% if filters.status == 'low' %}active{% endif %}" href="?q={{ filters.q|urlencode }}&category={{ filters.category|urlencode }}&active={{ filters.active }}&status=low">น้อย {{ counts.low }}</a>
+    <a class="quick-chip chip-normal {% if filters.status == 'normal' %}active{% endif %}" href="?q={{ filters.q|urlencode }}&category={{ filters.category|urlencode }}&active={{ filters.active }}&status=normal">ปกติ {{ counts.normal }}</a>
   </div>
 </form>
 
-<div class="row g-3">
-  {# Left: inventory table #}
-  <div class="col-12 col-xl-8">
-    <div class="table-wrap scrollable">
-      <div class="table-responsive">
-        <table class="table align-middle mb-0">
-          <thead>
-            <tr>
-              <th>ชื่อรายการ</th>
-              <th class="d-none d-md-table-cell">หมวด</th>
-              <th class="text-center">สต็อก</th>
-              <th class="d-none d-lg-table-cell">เกณฑ์เตือน</th>
-              <th class="text-end" style="min-width: 200px">การกระทำ</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for it in items %}
-            <tr class="{% if it.stock_qty <= it.low_stock_threshold %}table-warning{% endif %}">
-              <td>
-                <a href="/consumables/{{ it.id }}" class="text-decoration-none fw-semibold">{{ it.name }}</a>
-                {% if it.brand or it.model %}
-                <small class="text-muted d-block">{{ it.brand or '' }} {{ it.model or '' }}</small>
-                {% endif %}
-              </td>
-              <td class="d-none d-md-table-cell"><span class="badge bg-secondary">{{ it.category }}</span></td>
-              <td class="text-center">
-                <strong>{{ it.stock_qty }}</strong>
-                <small class="text-muted">{{ it.unit }}</small>
-                {% if it.stock_qty <= it.low_stock_threshold %}
-                <span class="badge bg-warning text-dark d-block mt-1">ใกล้หมด</span>
-                {% endif %}
-              </td>
-              <td class="d-none d-lg-table-cell"><small class="text-muted">{{ it.low_stock_threshold }}</small></td>
-              <td class="text-end">
-                <div class="btn-group btn-group-sm">
-                  <button class="btn btn-success" data-bs-toggle="modal"
-                          data-bs-target="#issueModal-{{ it.id }}" aria-label="เบิก {{ it.name }}">
-                    <i class="bi bi-box-arrow-right" aria-hidden="true"></i> เบิก
-                  </button>
-                  <button class="btn btn-outline-primary" data-bs-toggle="modal"
-                          data-bs-target="#restockModal-{{ it.id }}" aria-label="เพิ่มสต็อก {{ it.name }}">
-                    <i class="bi bi-plus-circle" aria-hidden="true"></i>
-                    <span class="visually-hidden">เพิ่มสต็อก</span>
-                  </button>
-                  <a href="/consumables/{{ it.id }}" class="btn btn-outline-secondary"
-                     aria-label="ดูประวัติ {{ it.name }}" title="ประวัติ">
-                    <i class="bi bi-clock-history" aria-hidden="true"></i>
-                  </a>
-                  <button class="btn btn-outline-danger" aria-label="ลบ {{ it.name }}" type="button"
-                          data-bs-toggle="modal" data-bs-target="#deleteConsumableModal"
-                          data-cons-action="/consumables/{{ it.id }}/delete" data-cons-name="{{ it.name }}">
-                    <i class="bi bi-trash" aria-hidden="true"></i>
-                  </button>
-                </div>
-              </td>
-            </tr>
-
-            {# Issue (เบิก) modal #}
-            {% set issue_open = (open_modal == 'issueModal-' ~ it.id) %}
-            <div class="modal fade" id="issueModal-{{ it.id }}" tabindex="-1"
-                 data-reopen="{% if issue_open %}true{% endif %}">
-              <div class="modal-dialog">
-                <div class="modal-content">
-                  <form method="post" action="/consumables/{{ it.id }}/issue">
-                    <input type="hidden" name="filter_category" value="{{ filters.category or '' }}">
-                    <input type="hidden" name="filter_q" value="{{ filters.q or '' }}">
-                    <input type="hidden" name="filter_low" value="{{ filters.low or '' }}">
-                    <div class="modal-header">
-                      <h2 class="modal-title">เบิก: {{ it.name }}</h2>
-                      <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                    </div>
-                    <div class="modal-body">
-                      <p class="small text-muted">สต็อกปัจจุบัน: <strong>{{ it.stock_qty }} {{ it.unit }}</strong></p>
-                      <div class="row g-2">
-                        <div class="col-12">
-                          <label class="form-label">ผู้รับ (ชื่อพนักงาน) *</label>
-                          <input class="form-control {% if issue_open and 'issued_to' in form_errors %}is-invalid{% endif %}"
-                                 name="issued_to" required
-                                 value="{{ form_values.issued_to if (issue_open and form_values) else '' }}">
-                          {% if issue_open and 'issued_to' in form_errors %}<div class="invalid-feedback">{{ form_errors.issued_to }}</div>{% endif %}
-                        </div>
-                        <div class="col-md-7">
-                          <label class="form-label">แผนก</label>
-                          <input class="form-control" name="department"
-                                 value="{{ form_values.department if (issue_open and form_values) else '' }}">
-                        </div>
-                        <div class="col-md-5">
-                          <label class="form-label">จำนวน *</label>
-                          <input class="form-control {% if issue_open and 'qty' in form_errors %}is-invalid{% endif %}"
-                                 type="number" name="qty"
-                                 value="{{ form_values.qty if (issue_open and form_values) else 1 }}" min="1"
-                                 max="{{ it.stock_qty }}" required>
-                          {% if issue_open and 'qty' in form_errors %}<div class="invalid-feedback">{{ form_errors.qty }}</div>{% endif %}
-                        </div>
-                        <div class="col-12">
-                          <label class="form-label">หมายเหตุ</label>
-                          <input class="form-control" name="note" placeholder="เช่น ทดแทนของเสีย"
-                                 value="{{ form_values.note if (issue_open and form_values) else '' }}">
-                        </div>
-                      </div>
-                    </div>
-                    <div class="modal-footer">
-                      <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
-                      <button type="submit" class="btn btn-success" {% if it.stock_qty <= 0 %}disabled{% endif %}>
-                        <i class="bi bi-box-arrow-right"></i> เบิก
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              </div>
+<form method="post" action="/consumables/bulk-delete" id="bulkForm">
+  <input type="hidden" name="back" value="{{ back }}">
+  <div class="bulk-bar" id="bulkBar" hidden>
+    <span><strong id="bulkCount">0</strong> รายการที่เลือก</span>
+    <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('ลบอุปกรณ์ที่เลือก? (รายการที่มีประวัติเอกสารจะลบไม่ได้)')">
+      <i class="bi bi-trash"></i> ลบที่เลือก
+    </button>
+  </div>
+  <div class="table-wrap scrollable">
+    <div class="table-responsive">
+      <table class="table table-nowrap align-middle mb-0">
+        <thead>
+          <tr>
+            <th class="text-center"><input type="checkbox" class="form-check-input" id="checkAll" aria-label="เลือกทั้งหมด"></th>
+            <th>รูป</th><th>รหัส</th><th>ชื่ออุปกรณ์</th><th>หมวดหมู่</th><th>การเบิก</th>
+            <th class="text-end">จำนวนขั้นต่ำ</th><th class="text-end">คงเหลือ</th>
+            <th>สถานะสต็อก</th><th class="text-end">จัดการ</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for it in items %}
+          <tr class="{% if not it.is_active %}row-inactive{% endif %}">
+            <td class="text-center"><input type="checkbox" class="form-check-input row-check" name="ids" value="{{ it.id }}" aria-label="เลือก {{ it.name }}"></td>
+            <td>{{ thumb(it) }}</td>
+            <td><a href="/consumables/{{ it.id }}" class="code-link">{{ it.control_code or '—' }}</a></td>
+            <td class="wrap">{{ it.name }}{% if it.brand or it.model %} <small class="text-muted">{{ it.brand or '' }} {{ it.model or '' }}</small>{% endif %}{% if not it.is_active %} <span class="badge bg-asset-Inactive">ปิดใช้งาน</span>{% endif %}</td>
+            <td>{{ it.category }}</td>
+            <td>{% if it.requires_return %}<span class="badge doc-return">ยืม-คืน</span>{% else %}<span class="badge bg-soft">เบิกใช้</span>{% endif %}</td>
+            <td class="text-end">{{ it.low_stock_threshold }}</td>
+            <td class="text-end fw-bold">{{ it.stock_qty }} <small class="text-muted fw-normal">{{ it.unit }}</small></td>
+            <td>{{ status_badge(it.status) }}</td>
+            <td class="text-end text-nowrap">
+              <button type="button" class="btn btn-sm btn-outline-primary" title="แก้ไข" aria-label="แก้ไข {{ it.name }}"
+                      data-bs-toggle="modal" data-bs-target="#itemModal"
+                      data-item='{{ {"id": it.id, "control_code": it.control_code or "", "name": it.name, "category": it.category or "",
+                        "requires_return": it.requires_return, "brand": it.brand or "", "model": it.model or "", "unit": it.unit,
+                        "stock_qty": it.stock_qty, "low_stock_threshold": it.low_stock_threshold, "note": it.note or "",
+                        "is_active": it.is_active, "has_image": it.image_mime is not none} | tojson | forceescape }}'>
+                <i class="bi bi-pencil"></i>
+              </button>
+              <button type="button" class="btn btn-sm btn-light text-danger" title="ลบ" aria-label="ลบ {{ it.name }}"
+                      onclick="deleteItem({{ it.id }}, '{{ (it.control_code or it.name)|e }}')"><i class="bi bi-trash"></i></button>
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="10">
+            <div class="empty-state">
+              <i class="bi bi-box-seam empty-icon" aria-hidden="true"></i>
+              <p class="empty-title">ไม่พบอุปกรณ์</p>
+              <p class="empty-hint">ลองเปลี่ยนตัวกรอง หรือกด "เพิ่มอุปกรณ์" เพื่อสร้างรายการแรก</p>
             </div>
-
-            {# Restock modal #}
-            <div class="modal fade" id="restockModal-{{ it.id }}" tabindex="-1">
-              <div class="modal-dialog">
-                <div class="modal-content">
-                  <form method="post" action="/consumables/{{ it.id }}/restock">
-                    <input type="hidden" name="filter_category" value="{{ filters.category or '' }}">
-                    <input type="hidden" name="filter_q" value="{{ filters.q or '' }}">
-                    <input type="hidden" name="filter_low" value="{{ filters.low or '' }}">
-                    <div class="modal-header">
-                      <h2 class="modal-title">เพิ่มสต็อก: {{ it.name }}</h2>
-                      <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                    </div>
-                    <div class="modal-body">
-                      <p class="small text-muted">สต็อกปัจจุบัน: <strong>{{ it.stock_qty }} {{ it.unit }}</strong></p>
-                      <label class="form-label">เพิ่มอีก *</label>
-                      <input class="form-control" type="number" name="qty" value="10" min="1" required>
-                    </div>
-                    <div class="modal-footer">
-                      <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
-                      <button type="submit" class="btn btn-primary"><i class="bi bi-plus-circle"></i> เพิ่ม</button>
-                    </div>
-                  </form>
-                </div>
-              </div>
-            </div>
-            {% else %}
-            <tr><td colspan="5" class="text-center text-muted py-4">
-              ยังไม่มีรายการ — กด "เพิ่มรายการ" เพื่อเริ่ม
-            </td></tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
+          </td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
     </div>
   </div>
+</form>
+{{ pager(pagination, filter_qs | replace('per_page=' ~ filters.per_page, ''), filters.per_page) }}
 
-  {# Right: top-issued-to-whom panel #}
-  <div class="col-12 col-xl-4">
-    <div class="card">
-      <div class="card-body">
-        <h2 class="card-title"><i class="bi bi-people"></i> เบิกบ่อยที่สุด (20 อันดับแรก)</h2>
-        {% if by_user %}
-        <table class="table table-sm align-middle mb-0">
-          <thead><tr><th>ผู้รับ</th><th class="text-end">รวม</th></tr></thead>
-          <tbody>
-            {% for name, total in by_user %}
-            <tr>
-              <td>{{ name }}</td>
-              <td class="text-end fw-semibold">{{ total }}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-        {% else %}
-        <p class="text-muted mb-0">ยังไม่มีการเบิก</p>
-        {% endif %}
-      </div>
-    </div>
-  </div>
-</div>
+<form method="post" id="rowActionForm" hidden><input type="hidden" name="back" value="{{ back }}"></form>
 
-{# Add new item modal #}
-{% set new_item_open = (open_modal == 'newItemModal') %}
-<div class="modal fade" id="newItemModal" tabindex="-1" data-reopen="{% if new_item_open %}true{% endif %}">
-  <div class="modal-dialog modal-lg">
-    <div class="modal-content">
-      <form method="post" action="/consumables/new">
-        <input type="hidden" name="filter_category" value="{{ filters.category or '' }}">
-        <input type="hidden" name="filter_q" value="{{ filters.q or '' }}">
-        <input type="hidden" name="filter_low" value="{{ filters.low or '' }}">
-        <div class="modal-header">
-          <h2 class="modal-title">เพิ่มรายการวัสดุสิ้นเปลือง</h2>
-          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-        </div>
-        <div class="modal-body">
-          <div class="row g-2">
-            <div class="col-md-7">
-              <label class="form-label">ชื่อรายการ *</label>
-              <input class="form-control {% if new_item_open and 'name' in form_errors %}is-invalid{% endif %}"
-                     name="name" required placeholder="เช่น เมาส์ หรือคีย์บอร์ด"
-                     list="nameHistoryList" autocomplete="off"
-                     value="{{ form_values.name if (new_item_open and form_values) else '' }}">
-              {% if new_item_open and 'name' in form_errors %}<div class="invalid-feedback">{{ form_errors.name }}</div>{% endif %}
-              <datalist id="nameHistoryList"></datalist>
-            </div>
-            <div class="col-md-5">
-              <label class="form-label">หมวด</label>
-              {% set cur_cat = form_values.category if (new_item_open and form_values) else '' %}
-              <select class="form-select" name="category">
-                {% for c in CATEGORIES %}<option value="{{ c }}" {% if cur_cat == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
-              </select>
-            </div>
-            <div class="col-md-6"><label class="form-label">ยี่ห้อ</label>
-              <input class="form-control" name="brand" list="brandHistoryList" autocomplete="off"
-                     value="{{ form_values.brand if (new_item_open and form_values) else '' }}">
-              <datalist id="brandHistoryList"></datalist>
-            </div>
-            <div class="col-md-6"><label class="form-label">รุ่น</label>
-              <input class="form-control" name="model" list="modelHistoryList" autocomplete="off"
-                     value="{{ form_values.model if (new_item_open and form_values) else '' }}">
-              <datalist id="modelHistoryList"></datalist>
-            </div>
-            <div class="col-md-4"><label class="form-label">หน่วย</label>
-              <input class="form-control" name="unit" list="unitHistoryList" autocomplete="off"
-                     value="{{ form_values.unit if (new_item_open and form_values) else 'ชิ้น' }}">
-              <datalist id="unitHistoryList"></datalist>
-            </div>
-            <div class="col-md-4"><label class="form-label">สต็อกตั้งต้น</label>
-              <input class="form-control" type="number" name="stock_qty" min="0"
-                     value="{{ form_values.stock_qty if (new_item_open and form_values) else 0 }}"></div>
-            <div class="col-md-4"><label class="form-label">เกณฑ์เตือนใกล้หมด</label>
-              <input class="form-control" type="number" name="low_stock_threshold" min="0"
-                     value="{{ form_values.low_stock_threshold if (new_item_open and form_values) else 5 }}"></div>
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">ยกเลิก</button>
-          <button type="submit" class="btn btn-primary"><i class="bi bi-plus-lg"></i> เพิ่ม</button>
-        </div>
-      </form>
-    </div>
-  </div>
-</div>
-
-{# Import modal — POST multipart/form-data to /consumables/import #}
-{% set import_item_open = (open_modal == 'importItemModal') %}
-<div class="modal fade" id="importItemModal" tabindex="-1" aria-hidden="true"
-     data-reopen="{% if import_item_open %}true{% endif %}">
-  <div class="modal-dialog modal-dialog-centered">
-    <div class="modal-content">
-      <form method="post" action="/consumables/import" enctype="multipart/form-data">
-        <div class="modal-header">
-          <h5 class="modal-title"><i class="bi bi-file-earmark-excel"></i> นำเข้ารายการจาก Excel</h5>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
-        </div>
-        <div class="modal-body">
-          {% if import_item_open and 'file' in form_errors %}
-          <div class="alert alert-danger">{{ form_errors.file }}</div>
-          {% endif %}
-          <div class="mb-3">
-            <label class="form-label" for="cons-import-file">เลือกไฟล์ .xlsx</label>
-            <input class="form-control" type="file" name="file" id="cons-import-file"
-                   accept=".xlsx" required>
-            <small class="form-text text-muted d-block mt-2">
-              ไฟล์ต้องมีคอลัมน์ <strong>ชื่อรายการ</strong> (จำเป็น), หมวด, ยี่ห้อ, รุ่น, หน่วย,
-              สต็อกตั้งต้น, เกณฑ์เตือนใกล้หมด — รองรับชื่อคอลัมน์ภาษาอังกฤษด้วย
-            </small>
-            <small class="form-text text-muted d-block mt-2">
-              <i class="bi bi-info-circle"></i> รายการที่ชื่อ/ยี่ห้อ/รุ่นตรงกับของเดิมทุกอย่างจะถูก
-              <strong>ข้าม</strong> ไป (ไม่ทับสต็อกที่มีอยู่)
-            </small>
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
-          <button type="submit" class="btn btn-primary">
-            <i class="bi bi-cloud-upload"></i> เริ่มนำเข้า
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
-</div>
-
-{# === Delete confirm modal — shared across rows. Deleting a catalog item
-     also deletes its issue ("เบิก") history (see Consumable.issues cascade
-     in models.py), so a stray click here is real data loss, not just a
-     re-addable catalog row. #}
-<div class="modal fade" id="deleteConsumableModal" tabindex="-1" aria-hidden="true">
-  <div class="modal-dialog modal-dialog-centered">
-    <div class="modal-content">
+{# ---- Add / edit item modal ---- #}
+{% set m_open = open_modal == 'itemModal' %}
+<div class="modal fade" id="itemModal" tabindex="-1" aria-labelledby="itemModalTitle" aria-hidden="true" data-reopen="{% if m_open %}true{% endif %}">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <form class="modal-content" method="post" action="/consumables/save" enctype="multipart/form-data">
       <div class="modal-header">
-        <h5 class="modal-title text-danger"><i class="bi bi-exclamation-triangle"></i> ลบรายการออกถาวร?</h5>
+        <h2 class="modal-title" id="itemModalTitle">{{ 'แก้ไขอุปกรณ์' if (m_open and fv.id) else 'เพิ่มอุปกรณ์' }}</h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
       </div>
-      <form method="post" id="deleteConsumableForm">
-        <input type="hidden" name="filter_category" value="{{ filters.category or '' }}">
-        <input type="hidden" name="filter_q" value="{{ filters.q or '' }}">
-        <input type="hidden" name="filter_low" value="{{ filters.low or '' }}">
-        <div class="modal-body">
-          <p>กำลังจะลบ <strong id="delete-cons-name"></strong></p>
-          <p class="text-muted small">
-            การลบเป็นการ <strong>ดำเนินการถาวร</strong> รวมถึงประวัติการเบิกของรายการนี้ทั้งหมด
-            ไม่สามารถกู้คืนข้อมูลได้ กรุณาตรวจสอบให้แน่ใจก่อนยืนยัน
-          </p>
-          <div class="mt-3">
-            <label for="delete-cons-confirm" class="form-label small">
-              พิมพ์ <code>DELETE</code> เพื่อยืนยัน
-            </label>
-            <input type="text" class="form-control" id="delete-cons-confirm" autocomplete="off">
+      <div class="modal-body">
+        <input type="hidden" name="id" id="f_id" value="{{ fv.id if m_open else '' }}">
+        <input type="hidden" name="back" value="{{ back }}">
+        <div class="row g-3">
+          <div class="col-md-8">
+            <div class="row g-3">
+              <div class="col-sm-6">
+                <label class="form-label" for="f_control_code">รหัสอุปกรณ์</label>
+                <input class="form-control {% if m_open and fe.control_code %}is-invalid{% endif %}" id="f_control_code" name="control_code" value="{{ fv.control_code if m_open else '' }}" maxlength="50">
+                <div class="invalid-feedback">{{ fe.control_code if m_open else '' }}</div>
+              </div>
+              <div class="col-sm-6">
+                <label class="form-label" for="f_name">ชื่ออุปกรณ์ <span class="text-danger">*</span></label>
+                <input class="form-control {% if m_open and fe.name %}is-invalid{% endif %}" id="f_name" name="name" value="{{ fv.name if m_open else '' }}" required maxlength="200">
+                <div class="invalid-feedback">{{ fe.name if m_open else 'ต้องระบุชื่ออุปกรณ์' }}</div>
+              </div>
+              {% macro master_select(field, label, options, m_open, fv) %}
+              <div class="col-sm-6">
+                <label class="form-label" for="f_{{ field }}">{{ label }}</label>
+                <select class="form-select" id="f_{{ field }}" name="{{ field }}" data-master="{{ field }}">
+                  <option value="">— เลือก —</option>
+                  {% for n in options %}<option value="{{ n }}" {% if m_open and fv[field] == n %}selected{% endif %}>{{ n }}</option>{% endfor %}
+                  {% if m_open and fv[field] and fv[field] not in options %}<option value="{{ fv[field] }}" selected>{{ fv[field] }}</option>{% endif %}
+                </select>
+              </div>
+              {% endmacro %}
+              {{ master_select('category', 'หมวดหมู่', m_category, m_open, fv) }}
+              {{ master_select('unit', 'หน่วยนับ', m_unit, m_open, fv) }}
+              <div class="col-sm-6">
+                <label class="form-label" for="f_brand">ยี่ห้อ</label>
+                <input class="form-control" id="f_brand" name="brand" value="{{ fv.brand if m_open else '' }}" maxlength="100">
+              </div>
+              <div class="col-sm-6">
+                <label class="form-label" for="f_model">รุ่น</label>
+                <input class="form-control" id="f_model" name="model" value="{{ fv.model if m_open else '' }}" maxlength="200">
+              </div>
+              <div class="col-sm-6">
+                <label class="form-label" for="f_low_stock_threshold">จำนวนขั้นต่ำ (เตือนเมื่อเหลือน้อย)</label>
+                <input type="number" min="0" class="form-control {% if m_open and fe.low_stock_threshold %}is-invalid{% endif %}" id="f_low_stock_threshold" name="low_stock_threshold" value="{{ fv.low_stock_threshold if m_open else 5 }}">
+                <div class="invalid-feedback">{{ fe.low_stock_threshold if m_open else '' }}</div>
+              </div>
+              <div class="col-sm-6" id="openingWrap">
+                <label class="form-label" for="f_stock_qty">จำนวนตั้งต้น</label>
+                <input type="number" min="0" class="form-control {% if m_open and fe.stock_qty %}is-invalid{% endif %}" id="f_stock_qty" name="stock_qty" value="{{ fv.stock_qty if m_open else 0 }}">
+                <div class="form-help">หลังจากนี้ยอดสต็อกจะเปลี่ยนผ่านเอกสารรับเข้า / เบิก / คืน เท่านั้น</div>
+                <div class="invalid-feedback">{{ fe.stock_qty if m_open else '' }}</div>
+              </div>
+              <div class="col-12">
+                <label class="form-label" for="f_note">หมายเหตุ</label>
+                <textarea class="form-control" id="f_note" name="note" rows="2">{{ fv.note if m_open else '' }}</textarea>
+              </div>
+              <div class="col-12">
+                <div class="form-check form-switch">
+                  <input class="form-check-input" type="checkbox" role="switch" id="f_requires_return" name="requires_return" value="1" {% if m_open and fv.requires_return %}checked{% endif %}>
+                  <label class="form-check-label" for="f_requires_return">ต้องคืน (ยืม-คืน)</label>
+                </div>
+                <div class="form-help">เปิดไว้สำหรับอุปกรณ์ที่ยืมแล้วต้องนำมาคืน เช่น จอมอนิเตอร์ ปิดไว้สำหรับอุปกรณ์ที่เบิกไปใช้เลย เช่น เมาส์ คีย์บอร์ด</div>
+              </div>
+              <div class="col-12">
+                <div class="form-check form-switch">
+                  <input class="form-check-input" type="checkbox" role="switch" id="f_is_active" name="is_active" value="1" {% if not m_open or fv.is_active %}checked{% endif %}>
+                  <label class="form-check-label" for="f_is_active">ใช้งานอยู่ (แสดงในหน้ารับเข้า / เบิก)</label>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label" for="f_image">รูปอุปกรณ์</label>
+            <div class="visual-box" id="visualBox"><i class="bi bi-image" aria-hidden="true"></i><span>ยังไม่มีรูป</span></div>
+            <input type="file" class="form-control mt-2 {% if m_open and fe.image %}is-invalid{% endif %}" id="f_image" name="image" accept="image/png,image/jpeg,image/webp,image/gif">
+            <div class="invalid-feedback">{{ fe.image if m_open else '' }}</div>
+            <div class="form-help">PNG / JPG / WEBP ไม่เกิน 1 MB</div>
+            <div class="form-check mt-2" id="removeImageWrap" hidden>
+              <input class="form-check-input" type="checkbox" id="f_remove_image" name="remove_image" value="1">
+              <label class="form-check-label" for="f_remove_image">ลบรูปเดิม</label>
+            </div>
           </div>
         </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">ยกเลิก</button>
-          <button type="submit" class="btn btn-danger" id="delete-cons-btn" disabled>
-            <i class="bi bi-trash"></i> ลบถาวร
-          </button>
-        </div>
-      </form>
-    </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-light" data-bs-dismiss="modal">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary"><i class="bi bi-save"></i> บันทึก</button>
+      </div>
+    </form>
   </div>
 </div>
+
+{# ---- Import modal ---- #}
+<div class="modal fade" id="importItemModal" tabindex="-1" aria-labelledby="importTitle" aria-hidden="true" data-reopen="{% if open_modal == 'importItemModal' %}true{% endif %}">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" action="/consumables/import" enctype="multipart/form-data">
+      <div class="modal-header">
+        <h2 class="modal-title" id="importTitle">นำเข้าอุปกรณ์จาก Excel</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+      </div>
+      <div class="modal-body">
+        <p class="text-muted">ใช้ไฟล์ตาม <a href="/consumables/import/template.xlsx">template</a> รายการที่มีรหัสซ้ำจะถูกข้าม ไม่เขียนทับยอดเดิม</p>
+        <input type="file" name="file" accept=".xlsx" required class="form-control {% if open_modal == 'importItemModal' and fe.file %}is-invalid{% endif %}" aria-label="ไฟล์ Excel">
+        <div class="invalid-feedback">{{ fe.file if open_modal == 'importItemModal' else '' }}</div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-light" data-bs-dismiss="modal">ยกเลิก</button>
+        <button class="btn btn-primary"><i class="bi bi-upload"></i> นำเข้า</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
 <script>
 (function () {
-  var modalEl = document.getElementById('deleteConsumableModal');
-  var form = document.getElementById('deleteConsumableForm');
-  var nameEl = document.getElementById('delete-cons-name');
-  var input = document.getElementById('delete-cons-confirm');
-  var btn = document.getElementById('delete-cons-btn');
-  if (!modalEl || !form || !nameEl || !input || !btn) return;
-  modalEl.addEventListener('show.bs.modal', function (e) {
-    var trigger = e.relatedTarget;
-    form.action = trigger.dataset.consAction;
-    nameEl.textContent = trigger.dataset.consName;
-    input.value = '';
-    btn.disabled = true;
-  });
-  input.addEventListener('input', function () {
-    btn.disabled = (input.value !== 'DELETE');
-  });
-})();
-
-// Live search-as-you-type for the "เพิ่มรายการวัสดุสิ้นเปลือง" modal's name/brand/model/unit
-// fields -- same debounced GET /api/*/field-suggest pattern as asset_form.html's hardware fields
-// (see CLAUDE.md's search-unification write-up). Scoped to #newItemModal so this never touches a
-// same-named input in another modal on this page.
-(function () {
-  var fields = [
-    ['name', 'nameHistoryList'],
-    ['brand', 'brandHistoryList'],
-    ['model', 'modelHistoryList'],
-    ['unit', 'unitHistoryList']
-  ];
-  fields.forEach(function (pair) {
-    var fieldName = pair[0], listId = pair[1];
-    var input = document.querySelector('#newItemModal input[name="' + fieldName + '"]');
-    var datalist = document.getElementById(listId);
-    if (!input || !datalist) return;
-    var debounceTimer = null, requestSeq = 0;
-    function refresh() {
-      var q = input.value.trim();
-      var seq = ++requestSeq;
-      fetch('/api/consumables/field-suggest?field=' + encodeURIComponent(fieldName) + '&q=' + encodeURIComponent(q))
-        .then(function (r) { return r.ok ? r.json() : []; })
-        .then(function (items) {
-          if (seq !== requestSeq) return;
-          datalist.innerHTML = '';
-          (items || []).forEach(function (v) {
-            var opt = document.createElement('option');
-            opt.value = v;
-            datalist.appendChild(opt);
-          });
-        })
-        .catch(function () {});
-    }
-    input.addEventListener('focus', refresh);
-    input.addEventListener('input', function () {
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(refresh, 250);
+  const modal = document.getElementById('itemModal');
+  const fields = ['id', 'control_code', 'name', 'category', 'unit', 'brand', 'model',
+                  'low_stock_threshold', 'stock_qty', 'note'];
+  const visual = document.getElementById('visualBox');
+  const emptyVisual = visual.innerHTML;
+  function setSelect(el, value) {
+    if (value && ![...el.options].some(o => o.value === value)) el.add(new Option(value, value));
+    el.value = value;
+  }
+  modal.addEventListener('show.bs.modal', (e) => {
+    const btn = e.relatedTarget;
+    if (!btn) return;  // server reopen keeps its own values
+    const data = btn.dataset.item ? JSON.parse(btn.dataset.item) : null;
+    document.getElementById('itemModalTitle').textContent = data ? 'แก้ไขอุปกรณ์' : 'เพิ่มอุปกรณ์';
+    modal.querySelectorAll('.is-invalid').forEach(el => el.classList.remove('is-invalid'));
+    fields.forEach(f => {
+      const el = document.getElementById('f_' + f);
+      if (!el) return;
+      const def = { low_stock_threshold: 5, stock_qty: 0, unit: 'ชิ้น' }[f] ?? '';
+      const v = data ? (data[f] ?? '') : def;
+      el.tagName === 'SELECT' ? setSelect(el, String(v)) : (el.value = v);
     });
+    document.getElementById('f_is_active').checked = data ? data.is_active : true;
+    document.getElementById('f_requires_return').checked = data ? data.requires_return : false;
+    document.getElementById('openingWrap').hidden = !!data;
+    document.getElementById('f_image').value = '';
+    document.getElementById('f_remove_image').checked = false;
+    document.getElementById('removeImageWrap').hidden = !(data && data.has_image);
+    visual.innerHTML = (data && data.has_image)
+      ? `<img src="/consumables/${data.id}/image?t=${Date.now()}" alt="">` : emptyVisual;
   });
+  document.getElementById('f_image').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    visual.innerHTML = `<img src="${url}" alt="">`;
+  });
+  if ({{ 'true' if (open_modal == 'itemModal' and (form_values or {}).get('id')) else 'false' }}) document.getElementById('openingWrap').hidden = true;
+
+  const checks = () => [...document.querySelectorAll('.row-check')];
+  const bar = document.getElementById('bulkBar');
+  function refresh() {
+    const n = checks().filter(c => c.checked).length;
+    bar.hidden = n === 0;
+    document.getElementById('bulkCount').textContent = n;
+  }
+  document.getElementById('checkAll').addEventListener('change', (e) => {
+    checks().forEach(c => { c.checked = e.target.checked; });
+    refresh();
+  });
+  document.addEventListener('change', (e) => { if (e.target.classList.contains('row-check')) refresh(); });
+
+  const rowForm = document.getElementById('rowActionForm');
+  window.deleteItem = (id, label) => {
+    if (!confirm(`ลบอุปกรณ์ ${label}?\nรายการที่มีประวัติเอกสารจะลบไม่ได้ (ให้ปิดใช้งานแทน)`)) return;
+    rowForm.action = `/consumables/${id}/delete`; rowForm.requestSubmit();
+  };
 })();
 </script>
 {% endblock %}

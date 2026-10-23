@@ -1,58 +1,59 @@
 {% extends "base.html" %}
+{% from "_stock_ui.html" import status_badge, doc_badge, thumb with context %}
+{% block title %}{{ item.name }} · {{ app_name }}{% endblock %}
 {% block content %}
-<div class="page-header">
-  <h1><i class="bi bi-box-seam"></i> {{ item.name }}</h1>
-  <div class="actions">
-    <a href="/consumables" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> กลับ</a>
+<div class="page-hero hero-plum">
+  <span class="hero-icon" aria-hidden="true"><i class="bi bi-box-seam"></i></span>
+  <div>
+    <h1>{{ item.control_code or '' }} {{ item.name }}</h1>
+    <p>{{ item.category }}{% if item.brand or item.model %} · {{ item.brand or '' }} {{ item.model or '' }}{% endif %}</p>
+  </div>
+  <div class="hero-actions">
+    <a href="/consumables" class="btn btn-hero"><i class="bi bi-arrow-left"></i> กลับ</a>
   </div>
 </div>
 
 <div class="row g-3">
-  <div class="col-12 col-md-4">
+  <div class="col-12 col-lg-4">
     <div class="card">
       <div class="card-body">
-        <h2 class="card-title">{{ item.brand or '' }} {{ item.model or '' }}</h2>
+        <div class="visual-box mb-3">{% if item.image_mime %}<img src="/consumables/{{ item.id }}/image" alt="{{ item.name }}">{% else %}<i class="bi bi-image" aria-hidden="true"></i><span>ยังไม่มีรูป</span>{% endif %}</div>
         <div class="kv">
-          <div class="k">หมวด</div><div class="v"><span class="badge bg-secondary">{{ item.category }}</span></div>
-          <div class="k">สต็อก</div><div class="v"><strong>{{ item.stock_qty }} {{ item.unit }}</strong>
-            {% if item.stock_qty <= item.low_stock_threshold %}
-              <span class="badge bg-warning text-dark ms-1">ใกล้หมด</span>
-            {% endif %}
-          </div>
-          <div class="k">เกณฑ์เตือน</div><div class="v">{{ item.low_stock_threshold }}</div>
-          <div class="k">สร้างเมื่อ</div><div class="v"><small class="text-muted">{{ item.created_at.strftime('%Y-%m-%d') if item.created_at else '' }}</small></div>
+          <div class="k">สต็อกคงเหลือ</div><div class="v"><strong class="fs-5">{{ item.stock_qty }}</strong> {{ item.unit }} {{ status_badge(status) }}</div>
+          <div class="k">จำนวนขั้นต่ำ</div><div class="v">{{ item.low_stock_threshold }}</div>
+          <div class="k">หมวดหมู่</div><div class="v">{{ item.category }}</div>
+          <div class="k">การเบิก</div><div class="v">{{ 'ยืม-คืน (ต้องคืน)' if item.requires_return else 'เบิกใช้ (ไม่ต้องคืน)' }}</div>
+          <div class="k">ยี่ห้อ / รุ่น</div><div class="v">{{ item.brand or '-' }} {{ item.model or '' }}</div>
+          <div class="k">สถานะ</div><div class="v">{{ 'ใช้งานอยู่' if item.is_active else 'ปิดใช้งาน' }}</div>
+          {% if item.note %}<div class="k">หมายเหตุ</div><div class="v">{{ item.note }}</div>{% endif %}
         </div>
       </div>
     </div>
   </div>
-
-  <div class="col-12 col-md-8">
+  <div class="col-12 col-lg-8">
     <div class="card">
       <div class="card-body">
-        <h2 class="card-title"><i class="bi bi-clock-history"></i> ประวัติการเบิก ({{ issues|length }} รายการ)</h2>
-        {% if issues %}
+        <h2 class="card-title"><i class="bi bi-clock-history" aria-hidden="true"></i> ความเคลื่อนไหวสต็อก</h2>
+        {% if moves %}
         <div class="table-responsive">
           <table class="table table-sm align-middle">
-            <thead>
-              <tr><th>เมื่อ</th><th>ผู้รับ</th><th class="d-none d-md-table-cell">แผนก</th>
-                  <th class="text-end">จำนวน</th><th>หมายเหตุ</th><th class="d-none d-md-table-cell">โดย</th></tr>
-            </thead>
+            <thead><tr><th>วันที่</th><th>เอกสาร</th><th>ประเภท</th><th>ผู้ทำรายการ</th><th class="text-end">จำนวน</th><th>หมายเหตุ</th></tr></thead>
             <tbody>
-              {% for i in issues %}
+              {% for m in moves %}
               <tr>
-                <td><small>{{ i.issued_at.strftime('%Y-%m-%d %H:%M') if i.issued_at else '' }}</small></td>
-                <td class="fw-semibold">{{ i.issued_to }}</td>
-                <td class="d-none d-md-table-cell">{{ i.department or '—' }}</td>
-                <td class="text-end fw-semibold">{{ i.qty }}</td>
-                <td><small>{{ i.note or '' }}</small></td>
-                <td class="d-none d-md-table-cell"><small class="text-muted">{{ i.issued_by or '—' }}</small></td>
+                <td class="text-nowrap">{{ m.issued_at | thdate }}</td>
+                <td>{% if m.document %}<a href="/stock/documents/{{ m.document_id }}/print" target="_blank" rel="noopener">{{ m.document.doc_no }}</a>{% else %}<span class="text-muted">-</span>{% endif %}</td>
+                <td>{{ doc_badge(m.movement) }}{% if m.is_borrow %} <span class="badge bg-soft">ยืม{% if m.returned_qty %} · คืนแล้ว {{ m.returned_qty }}{% endif %}</span>{% endif %}</td>
+                <td>{{ m.issued_to }}{% if m.department %} <small class="text-muted">· {{ m.department }}</small>{% endif %}</td>
+                <td class="text-end fw-semibold {{ 'text-danger' if m.movement == 'out' else 'text-success' }}">{{ '-' if m.movement == 'out' else '+' }}{{ m.qty }}</td>
+                <td><small>{{ m.note or '' }}</small></td>
               </tr>
               {% endfor %}
             </tbody>
           </table>
         </div>
         {% else %}
-        <p class="text-muted mb-0">ยังไม่มีการเบิก</p>
+        <div class="empty-state"><i class="bi bi-inbox empty-icon" aria-hidden="true"></i><p class="empty-title">ยังไม่มีความเคลื่อนไหว</p></div>
         {% endif %}
       </div>
     </div>

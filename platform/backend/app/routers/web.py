@@ -24,7 +24,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import case, func, or_, text
 from sqlalchemy.orm import Session
 
-from .. import ai_providers, assignment, endpoint_control, knowledge, print_templates, runtime_config, telegram_bot
+from .. import ai_providers, assignment, endpoint_control, knowledge, print_templates, runtime_config, stock_service, telegram_bot
 from ..auth import (
     authenticate,
     authenticate_recovery_code,
@@ -60,8 +60,9 @@ from ..models import (
     AssetTypeOption,
     Branch,
     Consumable,
-    ConsumableCategory,
     ConsumableIssue,
+    StockDocType,
+    StockDocument,
     Department,
     Employee,
     Branding,
@@ -1908,7 +1909,7 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
         for cid, name, unit, qty in
         db.query(Consumable.id, Consumable.name, Consumable.unit, func.sum(ConsumableIssue.qty))
           .join(ConsumableIssue, ConsumableIssue.consumable_id == Consumable.id)
-          .filter(ConsumableIssue.issued_at >= month_start)
+          .filter(ConsumableIssue.issued_at >= month_start, ConsumableIssue.movement == StockDocType.OUT)
           .group_by(Consumable.id, Consumable.name, Consumable.unit)
           .order_by(func.sum(ConsumableIssue.qty).desc())
           .limit(10).all()
@@ -3578,7 +3579,8 @@ def report_consumables(
 
     def _period_filter(q):
         q = q.filter(ConsumableIssue.issued_at >= period_start,
-                     ConsumableIssue.issued_at < period_end)
+                     ConsumableIssue.issued_at < period_end,
+                     ConsumableIssue.movement == StockDocType.OUT)
         if selected_department:
             q = q.filter(ConsumableIssue.department == selected_department)
         if consumable_id:
@@ -4474,6 +4476,7 @@ def data_purge_execute(
         deleted["consumables"] = db.query(Consumable).filter(Consumable.id.in_(plan["consumable_ids"])).delete(
             synchronize_session=False
         )
+        db.query(StockDocument).filter(~StockDocument.lines.any()).delete(synchronize_session=False)
 
     if plan["asset_ids"]:
         db.query(AssetHistory).filter(AssetHistory.asset_id.in_(plan["asset_ids"])).delete(
@@ -4760,6 +4763,7 @@ def settings_full_reset(
     db.query(TicketResolutionLog).delete(synchronize_session=False)
     db.query(Ticket).delete(synchronize_session=False)
     db.query(ConsumableIssue).delete(synchronize_session=False)
+    db.query(StockDocument).delete(synchronize_session=False)
     db.query(Consumable).delete(synchronize_session=False)
     db.query(AssetHistory).delete(synchronize_session=False)
     db.query(Asset).delete(synchronize_session=False)
@@ -5116,10 +5120,11 @@ def _asset_detail_ctx(db: Session, asset: Asset) -> dict:
         .all()
     )
     active_branches = db.query(Branch).filter(Branch.enabled == True).order_by(Branch.name).all()
-    consumables = db.query(Consumable).order_by(Consumable.category, Consumable.name).all()
+    consumables = (db.query(Consumable).filter(Consumable.is_active.is_(True))
+                   .order_by(Consumable.control_code, Consumable.name).all())
     consumable_issues = (
         db.query(ConsumableIssue)
-        .filter(ConsumableIssue.asset_id == asset.id)
+        .filter(ConsumableIssue.asset_id == asset.id, ConsumableIssue.movement == StockDocType.OUT)
         .order_by(ConsumableIssue.issued_at.desc())
         .all()
     )
@@ -5434,45 +5439,30 @@ async def asset_issue_consumable(asset_id: int, request: Request, db: Session = 
     issued_to = asset.employee.name
     department = asset.employee.department
 
-    issued_items = []
-    errors = []
+    lines = []
     for cid_raw, qty_raw in zip(consumable_ids, qtys):
-        cid_raw = (cid_raw or "").strip()
-        if not cid_raw:
-            continue  # blank row left over from a removed line
         try:
-            cid, qty = int(cid_raw), int(qty_raw)
+            cid, qty = int((cid_raw or "").strip()), int(qty_raw)
         except ValueError:
-            continue
-        if qty <= 0:
-            continue
-        item = db.get(Consumable, cid)
-        if not item:
-            continue
-        if item.stock_qty < qty:
-            errors.append(f"{item.name}: สต็อกไม่พอ (เหลือ {item.stock_qty})")
-            continue
-        item.stock_qty -= qty
-        db.add(ConsumableIssue(
-            consumable_id=item.id, asset_id=asset.id,
-            issued_to=issued_to, department=department,
-            qty=qty, note=note,
-            issued_by=request.session.get("user", "web"),
-        ))
-        issued_items.append(f"{item.name} × {qty}")
-
-    if not issued_items and not errors:
+            continue  # blank row left over from a removed line
+        if qty > 0:
+            lines.append({"consumable_id": cid, "qty": qty, "note": note or "", "asset_id": asset.id})
+    if not lines:
         return form_error(request, db, "asset_detail.html", _asset_detail_ctx(db, asset),
                           open_modal="issueConsumableModal", warning="กรุณาเลือกอย่างน้อย 1 รายการ")
-
-    db.commit()
-    parts = []
-    if issued_items:
-        parts.append(f"เบิก {', '.join(issued_items)} ให้ {issued_to} แล้ว")
-    if errors:
-        parts.append("ข้าม: " + "; ".join(errors))
-    return flash(f"/assets/{asset_id}", " — ".join(parts),
-                 "success" if issued_items else "warning")
+    me = db.get(User, request.session.get("user_id")) if request.session.get("user_id") else None
+    try:
+        doc = stock_service.save_document(
+            db, doc=None, doc_type=StockDocType.OUT, doc_date=date.today(), department=department or "",
+            person=issued_to, note=f"เบิกให้เครื่อง {asset.device_code or asset.pc_name or asset.serial_number or asset.id}"
+                                   + (f" — {note}" if note else ""),
+            lines=lines, actor=(me.full_name or me.username) if me else request.session.get("user", "web"))
+        db.commit()
+    except stock_service.StockError as e:
+        db.rollback()
+        return flash(f"/assets/{asset_id}", str(e), "danger")
+    items = ", ".join(f"{l.consumable.name} × {l.qty}" for l in doc.lines)
+    return flash(f"/assets/{asset_id}", f"เบิก {items} ให้ {issued_to} แล้ว (เอกสาร {doc.doc_no})")
 
 
 @router.post("/assets/{asset_id}/delete")
@@ -6911,355 +6901,3 @@ def topics_delete(tid: int, db: Session = Depends(get_db)):
     return flash(_TOPICS_FLASH_URL, msg)
 
 
-# === Consumables (mice, keyboards, ...) ====================================
-def _consumables_page_ctx(db: Session, category: str | None = None,
-                          q: str | None = None, low: str | None = None) -> dict:
-    query = db.query(Consumable)
-    if category:
-        query = query.filter(Consumable.category == category)
-    if q:
-        like = f"%{q}%"
-        query = query.filter(or_(
-            Consumable.name.ilike(like),
-            Consumable.brand.ilike(like),
-            Consumable.model.ilike(like),
-        ))
-    if low == "1":
-        query = query.filter(Consumable.stock_qty <= Consumable.low_stock_threshold)
-    items = query.order_by(Consumable.category, Consumable.name).all()
-
-    # Per-user totals across the whole inventory (for the right-side panel)
-    by_user = (
-        db.query(ConsumableIssue.issued_to, func.sum(ConsumableIssue.qty))
-        .group_by(ConsumableIssue.issued_to)
-        .order_by(func.sum(ConsumableIssue.qty).desc())
-        .limit(20)
-        .all()
-    )
-
-    # Name/brand/model/unit autocomplete on the "new item" form is now live
-    # search-as-you-type against GET /api/consumables/field-suggest (see
-    # that route's own doc comment) -- no preloaded option list needed here
-    # anymore, migrated 2026-09-25 off the old full-SELECT-DISTINCT version.
-    return dict(items=items, by_user=by_user,
-                CATEGORIES=ConsumableCategory.ALL,
-                filters={"category": category, "q": q, "low": low})
-
-
-def _consumables_list_url(filter_category: str, filter_q: str, filter_low: str) -> str:
-    """Rebuild the /consumables list URL with whatever filter was active when
-    an action (เบิก/เพิ่มสต็อก/ลบ/เพิ่มรายการ) was triggered, so saving doesn't
-    dump the admin back to the unfiltered list -- same convention as
-    _employees_list_url."""
-    params = {k: v for k, v in {
-        "category": filter_category.strip(), "q": filter_q.strip(), "low": filter_low.strip(),
-    }.items() if v}
-    if not params:
-        return "/consumables"
-    return f"/consumables?{urllib.parse.urlencode(params)}"
-
-
-@router.get("/consumables", response_class=HTMLResponse)
-def consumables_list(request: Request, db: Session = Depends(get_db),
-                     category: str | None = None, q: str | None = None,
-                     low: str | None = None):
-    return templates.TemplateResponse(
-        "consumables.html",
-        ctx(request, db, **_consumables_page_ctx(db, category, q, low)),
-    )
-
-
-@router.get("/consumables/export.xlsx")
-def consumables_export(db: Session = Depends(get_db)):
-    """Current inventory as xlsx — same columns as the import template, so
-    an exported file can be edited and re-imported directly.
-
-    Must stay registered before `/consumables/{cid}` -- Starlette matches
-    routes in registration order, and `{cid}: int` would otherwise catch
-    "export.xlsx" first and fail its int conversion with a 422.
-    """
-    from io import BytesIO
-    from fastapi.responses import StreamingResponse
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Consumables"
-    ws.append(_CONSUMABLE_EXPORT_HEADERS)
-    for it in db.query(Consumable).order_by(Consumable.category, Consumable.name).all():
-        ws.append([_xlsx_safe(v) for v in [
-            it.name, it.category, it.brand or "", it.model or "",
-            it.unit, it.stock_qty, it.low_stock_threshold,
-        ]])
-    for col, width in zip("ABCDEFG", (28, 14, 16, 18, 10, 12, 18)):
-        ws.column_dimensions[col].width = width
-    ws.freeze_panes = "A2"
-    buf = BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    return StreamingResponse(
-        buf,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition":
-                 'attachment; filename="consumables_export.xlsx"'},
-    )
-
-
-@router.get("/consumables/{cid}", response_class=HTMLResponse)
-def consumable_detail(cid: int, request: Request, db: Session = Depends(get_db)):
-    item = db.get(Consumable, cid)
-    if not item:
-        return RedirectResponse("/consumables?msg=ไม่พบรายการ&kind=danger", status_code=303)
-    issues = (
-        db.query(ConsumableIssue)
-        .filter(ConsumableIssue.consumable_id == cid)
-        .order_by(ConsumableIssue.issued_at.desc())
-        .all()
-    )
-    return templates.TemplateResponse(
-        "consumable_detail.html",
-        ctx(request, db, item=item, issues=issues),
-    )
-
-
-@router.post("/consumables/new")
-def consumables_new(
-    request: Request, db: Session = Depends(get_db),
-    name: str = Form(""),
-    category: str = Form(ConsumableCategory.OTHER),
-    brand: str = Form(""), model: str = Form(""),
-    unit: str = Form("ชิ้น"),
-    stock_qty: int = Form(0),
-    low_stock_threshold: int = Form(5),
-    filter_category: str = Form(""),
-    filter_q: str = Form(""),
-    filter_low: str = Form(""),
-):
-    values = dict(name=name, category=category, brand=brand, model=model, unit=unit,
-                  stock_qty=stock_qty, low_stock_threshold=low_stock_threshold)
-    list_url = _consumables_list_url(filter_category, filter_q, filter_low)
-    page_ctx = _consumables_page_ctx(db, category=filter_category or None,
-                                     q=filter_q or None, low=filter_low or None)
-    if not name.strip():
-        return form_error(request, db, "consumables.html", page_ctx,
-                          open_modal="newItemModal",
-                          errors={"name": "ต้องมีชื่อรายการ"}, values=values)
-    if category not in ConsumableCategory.ALL:
-        category = ConsumableCategory.OTHER
-    db.add(Consumable(
-        name=name.strip(),
-        category=category,
-        brand=brand.strip() or None,
-        model=model.strip() or None,
-        unit=unit.strip() or "ชิ้น",
-        stock_qty=max(0, stock_qty),
-        low_stock_threshold=max(0, low_stock_threshold),
-    ))
-    db.commit()
-    return flash(list_url, f"เพิ่ม '{name}' แล้ว")
-
-
-@router.post("/consumables/{cid}/issue")
-def consumables_issue(
-    cid: int, request: Request, db: Session = Depends(get_db),
-    issued_to: str = Form(""),
-    department: str = Form(""),
-    qty: int = Form(1),
-    note: str = Form(""),
-    filter_category: str = Form(""),
-    filter_q: str = Form(""),
-    filter_low: str = Form(""),
-):
-    list_url = _consumables_list_url(filter_category, filter_q, filter_low)
-    item = db.get(Consumable, cid)
-    if not item:
-        return flash(list_url, "ไม่พบรายการ", "danger")
-    values = dict(issued_to=issued_to, department=department, qty=qty, note=note)
-    page_ctx = _consumables_page_ctx(db, category=filter_category or None,
-                                     q=filter_q or None, low=filter_low or None)
-    to = issued_to.strip()
-    if not to:
-        return form_error(request, db, "consumables.html", page_ctx,
-                          open_modal=f"issueModal-{cid}",
-                          errors={"issued_to": "ต้องระบุผู้รับ"}, values=values)
-    q = max(1, qty)
-    if item.stock_qty < q:
-        return form_error(request, db, "consumables.html", page_ctx,
-                          open_modal=f"issueModal-{cid}",
-                          errors={"qty": f"สต็อกไม่พอ (เหลือ {item.stock_qty} {item.unit})"},
-                          values=values)
-    item.stock_qty -= q
-    db.add(ConsumableIssue(
-        consumable_id=item.id,
-        issued_to=to,
-        department=department.strip() or None,
-        qty=q,
-        note=note.strip() or None,
-        issued_by=request.session.get("user", "web"),
-    ))
-    db.commit()
-    return flash(list_url, f"เบิก '{item.name}' × {q} ให้ {to} แล้ว")
-
-
-@router.post("/consumables/{cid}/restock")
-def consumables_restock(
-    cid: int, db: Session = Depends(get_db),
-    qty: int = Form(...),
-    filter_category: str = Form(""),
-    filter_q: str = Form(""),
-    filter_low: str = Form(""),
-):
-    list_url = _consumables_list_url(filter_category, filter_q, filter_low)
-    item = db.get(Consumable, cid)
-    if not item:
-        return flash(list_url, "ไม่พบรายการ", "danger")
-    q = max(1, qty)
-    item.stock_qty += q
-    db.commit()
-    return flash(list_url, f"เพิ่มสต็อก '{item.name}' อีก {q} {item.unit}")
-
-
-@router.post("/consumables/{cid}/delete")
-def consumables_delete(
-    cid: int, db: Session = Depends(get_db),
-    filter_category: str = Form(""),
-    filter_q: str = Form(""),
-    filter_low: str = Form(""),
-):
-    list_url = _consumables_list_url(filter_category, filter_q, filter_low)
-    item = db.get(Consumable, cid)
-    if item:
-        db.delete(item)
-        db.commit()
-    return flash(list_url, "ลบรายการแล้ว")
-
-
-# === Consumables bulk import / export ======================================
-_CONSUMABLE_IMPORT_HEADERS = {
-    "name":                ("name", "ชื่อ", "ชื่อรายการ"),
-    "category":            ("category", "หมวด", "ประเภท"),
-    "brand":               ("brand", "ยี่ห้อ"),
-    "model":               ("model", "รุ่น"),
-    "unit":                ("unit", "หน่วย"),
-    "stock_qty":           ("stock_qty", "stock", "สต็อก", "สต็อกตั้งต้น", "จำนวน"),
-    "low_stock_threshold": ("low_stock_threshold", "threshold", "เกณฑ์เตือน", "เกณฑ์เตือนใกล้หมด"),
-}
-_CONSUMABLE_EXPORT_HEADERS = [
-    "name", "category", "brand", "model", "unit", "stock_qty", "low_stock_threshold",
-]
-
-
-@router.get("/consumables/import/template.xlsx")
-def consumables_import_template():
-    """Empty xlsx template with the expected columns + one example row."""
-    from io import BytesIO
-    from openpyxl import Workbook
-    from fastapi.responses import StreamingResponse
-
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Consumables"
-    ws.append(_CONSUMABLE_EXPORT_HEADERS)
-    ws.append(["เมาส์ Logitech", ConsumableCategory.MOUSE, "Logitech", "M185", "ชิ้น", 10, 5])
-    for col, width in zip("ABCDEFG", (28, 14, 16, 18, 10, 12, 18)):
-        ws.column_dimensions[col].width = width
-    buf = BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    return StreamingResponse(
-        buf,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition":
-                 'attachment; filename="consumables_template.xlsx"'},
-    )
-
-
-@router.post("/consumables/import")
-async def consumables_import(request: Request, db: Session = Depends(get_db)):
-    """Bulk-create from xlsx. Matches existing rows by name+brand+model
-    (case-insensitive) and skips them untouched -- re-importing a file never
-    silently changes stock counts that are already tracked in the system."""
-    from openpyxl import load_workbook
-    form = await request.form()
-    upload = form.get("file")
-    if not upload or not hasattr(upload, "file"):
-        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
-                          open_modal="importItemModal", errors={"file": "ไม่ได้แนบไฟล์"})
-    try:
-        wb = load_workbook(upload.file, read_only=True, data_only=True)
-    except Exception as e:
-        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
-                          open_modal="importItemModal", errors={"file": f"อ่านไฟล์ไม่ได้: {e}"})
-    ws = wb.active
-
-    rows = ws.iter_rows(values_only=True)
-    try:
-        header_row = next(rows)
-    except StopIteration:
-        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
-                          open_modal="importItemModal", errors={"file": "ไฟล์ว่างเปล่า"})
-    col_map: dict[str, int] = {}
-    for idx, h in enumerate(header_row):
-        canon = _resolve_header(h, _CONSUMABLE_IMPORT_HEADERS)
-        if canon:
-            col_map[canon] = idx
-    if "name" not in col_map:
-        return form_error(request, db, "consumables.html", _consumables_page_ctx(db),
-                          open_modal="importItemModal",
-                          errors={"file": "ไม่พบคอลัมน์ 'name' — ดาวน์โหลด template ก่อน"})
-
-    def cell(row, key):
-        idx = col_map.get(key)
-        if idx is None or idx >= len(row):
-            return ""
-        v = row[idx]
-        return str(v).strip() if v is not None else ""
-
-    def cell_int(row, key, default):
-        raw = cell(row, key)
-        try:
-            return max(0, int(float(raw)))
-        except ValueError:
-            return default
-
-    existing_keys = {
-        (c.name.lower(), (c.brand or "").lower(), (c.model or "").lower())
-        for c in db.query(Consumable).all()
-    }
-
-    created = 0
-    skipped: list[str] = []
-    for line_no, row in enumerate(rows, start=2):
-        if row is None or all(v in (None, "") for v in row):
-            continue
-        name = cell(row, "name")
-        if not name:
-            skipped.append(f"แถว {line_no}: ไม่มีชื่อรายการ")
-            continue
-        brand = cell(row, "brand") or None
-        model = cell(row, "model") or None
-        key = (name.lower(), (brand or "").lower(), (model or "").lower())
-        if key in existing_keys:
-            skipped.append(f"แถว {line_no}: '{name}' มีอยู่แล้ว")
-            continue
-        category = cell(row, "category") or ConsumableCategory.OTHER
-        if category not in ConsumableCategory.ALL:
-            category = ConsumableCategory.OTHER
-        unit = cell(row, "unit") or "ชิ้น"
-        db.add(Consumable(
-            name=name, category=category, brand=brand, model=model, unit=unit,
-            stock_qty=cell_int(row, "stock_qty", 0),
-            low_stock_threshold=cell_int(row, "low_stock_threshold", 5),
-        ))
-        existing_keys.add(key)
-        created += 1
-    db.commit()
-
-    parts = [f"นำเข้าเสร็จ: เพิ่ม {created} รายการ"]
-    if skipped:
-        parts.append(f"ข้าม {len(skipped)}")
-        for s in skipped[:5]:
-            parts.append("· " + s)
-        if len(skipped) > 5:
-            parts.append(f"… และอีก {len(skipped) - 5} แถว")
-    return flash("/consumables", " — ".join(parts),
-                 "success" if created else "warning")

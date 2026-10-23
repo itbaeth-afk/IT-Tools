@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% block title %}ตัวเลือกอุปกรณ์ · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="page-hero hero-plum">
+  <span class="hero-icon" aria-hidden="true"><i class="bi bi-sliders"></i></span>
+  <div>
+    <h1>ตัวเลือกอุปกรณ์ (Master)</h1>
+    <p>กำหนดหมวดหมู่และหน่วยนับที่ใช้ในหน้ารายการอุปกรณ์ไอที</p>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-12 col-lg-8">
+    <ul class="nav nav-pills master-tabs mb-3" role="tablist">
+      {% for k, label in KINDS.items() %}
+      <li class="nav-item"><a class="nav-link {% if kind == k %}active{% endif %}" href="?tab={{ k }}"{% if kind == k %} aria-current="page"{% endif %}>
+        {{ label }} <span class="badge bg-soft ms-1">{{ totals.get(k, 0) }}</span></a></li>
+      {% endfor %}
+    </ul>
+
+    <div class="card">
+      <div class="card-body">
+        <form method="post" action="/stock/master/add" class="d-flex gap-2 mb-3">
+          <input type="hidden" name="kind" value="{{ kind }}">
+          <input class="form-control" name="name" placeholder="เพิ่ม {{ KINDS[kind] }} ใหม่" required maxlength="100" aria-label="ชื่อรายการใหม่">
+          <button class="btn btn-primary text-nowrap"><i class="bi bi-plus-lg"></i> เพิ่ม</button>
+        </form>
+        <input type="search" class="form-control mb-2" placeholder="ค้นหาในรายการ" data-list-filter="masterList" aria-label="ค้นหาในรายการ">
+        <div class="table-wrap">
+          <table class="table align-middle mb-0">
+            <thead><tr><th style="width:40px"></th><th>ชื่อ</th><th class="text-end">ใช้กับอุปกรณ์</th><th>สถานะ</th><th class="text-end">จัดการ</th></tr></thead>
+            <tbody id="masterList">
+              {% for m in rows %}
+              <tr data-id="{{ m.id }}" draggable="true">
+                <td class="drag-handle text-muted" title="ลากเพื่อจัดลำดับ"><i class="bi bi-grip-vertical" aria-hidden="true"></i></td>
+                <td class="fw-semibold">{{ m.name }}</td>
+                <td class="text-end">{{ usage.get(m.name, 0) }}</td>
+                <td>{% if m.enabled %}<span class="badge st-normal">ใช้งาน</span>{% else %}<span class="badge bg-asset-Inactive">ปิดใช้งาน</span>{% endif %}</td>
+                <td class="text-end text-nowrap">
+                  <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#renameModal"
+                          data-id="{{ m.id }}" data-name="{{ m.name }}" data-used="{{ usage.get(m.name, 0) }}" aria-label="แก้ไข {{ m.name }}"><i class="bi bi-pencil"></i></button>
+                  <form method="post" action="/stock/master/{{ m.id }}/toggle" class="d-inline">
+                    <button class="btn btn-sm btn-light" title="{{ 'ปิดใช้งาน' if m.enabled else 'เปิดใช้งาน' }}" aria-label="สลับสถานะ {{ m.name }}">
+                      <i class="bi {{ 'bi-toggle-on text-success' if m.enabled else 'bi-toggle-off' }}"></i></button>
+                  </form>
+                  <form method="post" action="/stock/master/{{ m.id }}/delete" class="d-inline" onsubmit="return confirm('ลบ {{ m.name|e }}? (ถ้ามีอุปกรณ์ใช้อยู่ ระบบจะปิดใช้งานแทน)')">
+                    <button class="btn btn-sm btn-light text-danger" aria-label="ลบ {{ m.name }}"><i class="bi bi-trash"></i></button>
+                  </form>
+                </td>
+              </tr>
+              {% else %}
+              <tr><td colspan="5"><div class="empty-state"><i class="bi bi-list-ul empty-icon" aria-hidden="true"></i><p class="empty-title">ยังไม่มีรายการ</p></div></td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <div class="form-help mt-2">ลากแถวเพื่อจัดลำดับการแสดงผลในรายการเลือก</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12 col-lg-4">
+    <div class="card">
+      <div class="card-body">
+        <h2 class="card-title"><i class="bi bi-gear" aria-hidden="true"></i> ตั้งค่าสต็อก</h2>
+        <form method="post" action="/stock/settings">
+          <input type="hidden" name="kind" value="{{ kind }}">
+          <div class="mb-3">
+            <label class="form-label" for="company">ชื่อบริษัท (หัวกระดาษเอกสาร/รายงาน)</label>
+            <input class="form-control" id="company" name="company" value="{{ company }}" placeholder="{{ brand_default }}">
+            <div class="form-help">เว้นว่างเพื่อใช้ชื่อระบบ</div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="critical_pct">เกณฑ์สถานะ "วิกฤต" (% ของจำนวนขั้นต่ำ)</label>
+            <div class="input-group">
+              <input type="number" min="0" max="100" class="form-control" id="critical_pct" name="critical_pct" value="{{ critical_pct }}">
+              <span class="input-group-text">%</span>
+            </div>
+            <div class="form-help">คงเหลือ ≤ {{ critical_pct }}% ของจำนวนขั้นต่ำ = วิกฤต · ≤ จำนวนขั้นต่ำ = น้อย · มากกว่า = ปกติ</div>
+          </div>
+          <button class="btn btn-primary w-100"><i class="bi bi-save"></i> บันทึกการตั้งค่า</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal fade" id="renameModal" tabindex="-1" aria-labelledby="renameTitle" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" method="post" id="renameForm">
+      <div class="modal-header"><h2 class="modal-title" id="renameTitle">แก้ไขรายการ</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button></div>
+      <div class="modal-body">
+        <label class="form-label" for="renameName">ชื่อ</label>
+        <input class="form-control" id="renameName" name="name" required maxlength="100">
+        <div class="form-check mt-3" id="applyWrap">
+          <input class="form-check-input" type="checkbox" id="applyItems" name="apply_items" value="1" checked>
+          <label class="form-check-label" for="applyItems">เปลี่ยนชื่อในอุปกรณ์ที่ใช้อยู่ด้วย (<span id="usedCount">0</span> รายการ)</label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-light" data-bs-dismiss="modal">ยกเลิก</button>
+        <button class="btn btn-primary"><i class="bi bi-save"></i> บันทึก</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  document.getElementById('renameModal').addEventListener('show.bs.modal', (e) => {
+    const b = e.relatedTarget;
+    document.getElementById('renameForm').action = `/stock/master/${b.dataset.id}/edit`;
+    document.getElementById('renameName').value = b.dataset.name;
+    document.getElementById('usedCount').textContent = b.dataset.used;
+    document.getElementById('applyWrap').hidden = b.dataset.used === '0';
+  });
+
+  document.querySelectorAll('[data-list-filter]').forEach((input) => {
+    const target = document.getElementById(input.dataset.listFilter);
+    input.addEventListener('input', () => {
+      const q = input.value.trim().toLowerCase();
+      target.querySelectorAll('tr[data-id]').forEach((row) => {
+        if (!q || row.textContent.toLowerCase().includes(q)) row.style.removeProperty('display');
+        else row.style.setProperty('display', 'none', 'important');
+      });
+    });
+  });
+
+  // Drag rows to reorder; the new order is saved immediately.
+  const body = document.getElementById('masterList');
+  let dragged = null;
+  body.addEventListener('dragstart', (e) => { dragged = e.target.closest('tr'); dragged.classList.add('dragging'); });
+  body.addEventListener('dragend', () => {
+    if (!dragged) return;
+    dragged.classList.remove('dragging');
+    dragged = null;
+    const order = [...body.querySelectorAll('tr[data-id]')].map(r => r.dataset.id).join(',');
+    fetch('/stock/master/reorder', { method: 'POST', body: new URLSearchParams({ order }) });
+  });
+  body.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    const over = e.target.closest('tr[data-id]');
+    if (!dragged || !over || over === dragged) return;
+    const rect = over.getBoundingClientRect();
+    over.parentNode.insertBefore(dragged, (e.clientY - rect.top) > rect.height / 2 ? over.nextSibling : over);
+  });
+})();
+</script>
+{% endblock %}

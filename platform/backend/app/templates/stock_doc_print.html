@@ -1,0 +1,83 @@
+{% set titles = {'in': 'ใบรับเข้าอุปกรณ์', 'out': 'ใบขอเบิก / ยืมอุปกรณ์', 'return': 'ใบรับคืนอุปกรณ์'} %}
+{% set person_label = {'in': 'ผู้รับเข้า', 'out': 'ผู้ขอเบิก', 'return': 'ผู้คืน'}[doc.doc_type] %}
+{% set signs = {
+  'in': ['ผู้ส่งของ', 'ผู้ตรวจรับ', 'ผู้บันทึก'],
+  'out': ['ผู้ขอเบิก', 'ผู้อนุมัติ', 'ผู้จ่ายพัสดุ'],
+  'return': ['ผู้คืน', 'ผู้รับคืน', 'ผู้บันทึก'],
+}[doc.doc_type] %}
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ titles[doc.doc_type] }} {{ doc.doc_no }}</title>
+  <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
+  <link href="/static/stock_print.css?v={{ static_v | default('') }}" rel="stylesheet">
+</head>
+<body>
+<div class="print-toolbar">
+  {% if saved %}<span class="saved"><i class="bi bi-check-circle-fill"></i> บันทึกเอกสาร {{ doc.doc_no }} แล้ว</span>{% endif %}
+  <button type="button" onclick="window.print()"><i class="bi bi-printer"></i> พิมพ์</button>
+  <a href="/stock/documents">กลับไปประวัติเอกสาร</a>
+  {% if doc.doc_type == 'out' %}<a href="/stock/issue">เบิกรายการใหม่</a>{% endif %}
+</div>
+
+<main class="sheet">
+  <div class="doc-company">{{ company }}</div>
+  <h1 class="doc-title">{{ titles[doc.doc_type] }}</h1>
+
+  <table class="doc-head">
+    <tr>
+      <th>แผนก</th><td class="line">{{ doc.department or '' }}</td>
+      <th>วันที่ทำรายการ</th><td class="line hi">{{ doc.doc_date | thdate('long') }}</td>
+    </tr>
+    <tr>
+      <th>{{ person_label }}</th><td class="line">{{ doc.person or '' }}</td>
+      <th>เลขที่เอกสาร</th><td class="line">{{ doc.doc_no }}</td>
+    </tr>
+    <tr>
+      <th>หมายเหตุ</th><td class="line" colspan="3">{{ doc.note or '' }}</td>
+    </tr>
+  </table>
+
+  <table class="grid">
+    <thead>
+      <tr><th style="width:9%">ลำดับที่</th><th style="width:15%">รหัส</th><th>ชื่ออุปกรณ์</th>
+        <th style="width:14%">{{ 'จำนวนที่ขอเบิก' if doc.doc_type == 'out' else 'จำนวน' }}</th>
+        <th style="width:10%">หน่วยนับ</th><th style="width:20%">หมายเหตุ</th></tr>
+    </thead>
+    <tbody>
+      {% set rows = doc.lines %}
+      {% for i in range([min_rows, rows|length]|max) %}
+      {% set l = rows[i] if i < rows|length else none %}
+      <tr>
+        <td class="c">{{ i + 1 }}</td>
+        <td class="c">{{ l.consumable.control_code or '' if l else '' }}</td>
+        <td>{{ l.consumable.name if l else '' }}</td>
+        <td class="c">{{ l.qty if l else '' }}</td>
+        <td class="c">{{ (l.unit or l.consumable.unit) if l else '' }}</td>
+        <td>{% if l %}{{ l.note or '' }}{% if l.is_borrow %}{{ ' · ' if l.note else '' }}ยืม-ต้องคืน{% endif %}{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <div class="signs">
+    {% for s in signs %}
+    <div class="sign">
+      <div class="sign-line">............................................</div>
+      <div>( {% if loop.first %}{{ doc.person or '' }}{% else %}................................{% endif %} )</div>
+      <div>{{ s }}</div>
+      <div>วันที่ ........./........./.........</div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="doc-foot">พิมพ์เมื่อ {{ today | thdate('long') }} | {{ printed_by }}</div>
+</main>
+<script>
+  {% if saved %}window.addEventListener('load', () => setTimeout(() => window.print(), 300));{% endif %}
+</script>
+</body>
+</html>

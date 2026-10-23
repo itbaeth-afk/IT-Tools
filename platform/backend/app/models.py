@@ -18,6 +18,7 @@ from sqlalchemy import (
     LargeBinary,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.dialects.mysql import LONGBLOB
@@ -78,16 +79,29 @@ class AssetEventType:
     ALL = (CREATED, ASSIGNMENT, AV_RENEWAL, STATUS_CHANGE, NOTE)
 
 
-class ConsumableCategory:
-    MOUSE = "mouse"
-    KEYBOARD = "keyboard"
-    HEADSET = "headset"
-    WEBCAM = "webcam"
-    CABLE = "cable"
-    USB = "usb"
-    ADAPTER = "adapter"
-    OTHER = "other"
-    ALL = (MOUSE, KEYBOARD, HEADSET, WEBCAM, CABLE, USB, ADAPTER, OTHER)
+class StockMasterKind:
+    """Admin-managed pick lists for the IT-equipment stock (StockMaster.kind).
+    Category used to be a hardcoded 8-value enum; it is a master list now,
+    so both dropdowns on the item form are editable."""
+    CATEGORY = "category"
+    UNIT = "unit"
+    ALL = (CATEGORY, UNIT)
+    LABELS = {
+        CATEGORY: "หมวดหมู่",
+        UNIT: "หน่วยนับ",
+    }
+
+
+class StockDocType:
+    IN = "in"          # รับเข้า
+    OUT = "out"        # เบิก/ยืม
+    RETURN = "return"  # รับคืน
+    ALL = (IN, OUT, RETURN)
+    LABELS = {IN: "รับเข้า", OUT: "เบิก/ยืม", RETURN: "รับคืน"}
+    PREFIX = {IN: "IN", OUT: "IS", RETURN: "RC"}
+
+
+DEFAULT_CONSUMABLE_CATEGORY = "อื่น ๆ"
 
 
 class AssetType:
@@ -342,19 +356,31 @@ class AssetHistory(Base):
 
 
 class Consumable(Base):
-    """Inventoried supply items (mice, keyboards, cables, ...) that get
-    issued (เบิก) to employees. One row per product type; stock_qty
-    decrements on issue and bumps back up on restock.
+    """One IT-equipment stock item (mouse, keyboard, monitor, ...).
+    stock_qty is maintained incrementally by the stock documents (รับเข้า/
+    เบิก-ยืม/คืน) that touch it -- every change goes through one
+    ConsumableIssue movement line. requires_return marks equipment that is
+    lent and comes back (a monitor) rather than issued for good (a mouse):
+    issuing it always records a loan.
+
+    Columns added for the stock module (control_code .. is_active) are
+    created on existing databases by main.py's _ensure_columns(), since
+    create_all() never adds columns to a table that already exists.
     """
     __tablename__ = "consumables"
     id = Column(Integer, primary_key=True)
+    control_code = Column(String(50), index=True)        # รหัสอุปกรณ์
     name = Column(String(200), nullable=False)
-    category = Column(String(30), default=ConsumableCategory.OTHER, nullable=False)
+    category = Column(String(100), default=DEFAULT_CONSUMABLE_CATEGORY, nullable=False)
+    requires_return = Column(Boolean, default=False, server_default="0", nullable=False)
     brand = Column(String(100))
     model = Column(String(200))
     unit = Column(String(20), default="ชิ้น", nullable=False)
     stock_qty = Column(Integer, default=0, nullable=False)
-    low_stock_threshold = Column(Integer, default=5, nullable=False)
+    low_stock_threshold = Column(Integer, default=5, nullable=False)  # Safety Stock
+    image = Column(_BigBinary)
+    image_mime = Column(String(30))
+    is_active = Column(Boolean, default=True, server_default="1", nullable=False)
     note = Column(Text)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
@@ -367,25 +393,73 @@ class Consumable(Base):
     )
 
 
+class StockMaster(Base):
+    """Editable pick-list values for the stock module, one table for every
+    list (kind = StockMasterKind.*). Stored on items as plain text, so
+    renaming a value here does not rewrite items already using the old one
+    -- same "string, not FK" convention as Employee.department."""
+    __tablename__ = "stock_masters"
+    __table_args__ = (UniqueConstraint("kind", "name", name="uq_stock_master_kind_name"),)
+    id = Column(Integer, primary_key=True)
+    kind = Column(String(30), nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    sort_order = Column(Integer, default=0, nullable=False)
+    enabled = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
+
+
+class StockDocument(Base):
+    """One stock document (IN0001 รับเข้า / IS0001 เบิก-ยืม / RC0001 คืน).
+    Its lines are ConsumableIssue rows (document_id)."""
+    __tablename__ = "stock_documents"
+    id = Column(Integer, primary_key=True)
+    doc_no = Column(String(30), unique=True, nullable=False, index=True)
+    doc_type = Column(String(10), nullable=False, index=True)
+    doc_date = Column(Date, nullable=False, index=True)
+    department = Column(String(200))
+    person = Column(String(200), index=True)     # ผู้รับเข้า / ผู้ขอเบิก / ผู้คืน
+    note = Column(Text)
+    created_by = Column(String(200))
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    lines = relationship(
+        "ConsumableIssue", back_populates="document",
+        order_by="ConsumableIssue.id",
+    )
+
+
 class ConsumableIssue(Base):
-    """One row per "เบิก". Per-user totals come from grouping on
-    `issued_to`. Append-only; rows for stale years can be exported and
-    pruned to keep the table compact (see DATA_RETENTION notes in the
-    README).
+    """One stock movement line. Historically "เบิก" only (hence the name);
+    `movement` now covers every direction: in (+), out (-), return (+).
+    Rows created before the stock module carry movement='out' via the
+    column's server default, which is exactly what they were.
+
+    An `out` line with is_borrow=True is a loan: return lines point back at
+    it via return_of_id and accumulate into returned_qty, so
+    qty - returned_qty is what is still on loan (อยู่ระหว่างยืม).
     """
     __tablename__ = "consumable_issues"
     id = Column(Integer, primary_key=True)
     consumable_id = Column(Integer, ForeignKey("consumables.id"), nullable=False, index=True)
     asset_id = Column(Integer, ForeignKey("assets.id"), nullable=True, index=True)  # set when issued from an asset's page
-    issued_to = Column(String(200), nullable=False, index=True)  # employee name (free text)
+    document_id = Column(Integer, ForeignKey("stock_documents.id"), nullable=True, index=True)
+    movement = Column(String(10), default="out", server_default="out", nullable=False, index=True)
+    issued_to = Column(String(200), nullable=False, index=True)  # person (free text)
     department = Column(String(200))
     qty = Column(Integer, default=1, nullable=False)
+    unit = Column(String(20))
+    is_borrow = Column(Boolean, default=False, server_default="0", nullable=False)
+    returned_qty = Column(Integer, default=0, server_default="0", nullable=False)
+    return_of_id = Column(Integer, ForeignKey("consumable_issues.id"), nullable=True, index=True)
     note = Column(Text)
     issued_by = Column(String(200))     # admin username
     issued_at = Column(DateTime, server_default=func.now(), index=True)
 
     consumable = relationship("Consumable", back_populates="issues")
     asset = relationship("Asset")
+    document = relationship("StockDocument", back_populates="lines")
+    return_of = relationship("ConsumableIssue", remote_side=[id])
 
 
 # NOTE: The old Staff table has been folded into User. A logged-in

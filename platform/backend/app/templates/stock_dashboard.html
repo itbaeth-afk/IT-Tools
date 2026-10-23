@@ -1,0 +1,220 @@
+{% extends "base.html" %}
+{% from "_stock_ui.html" import status_badge, doc_badge, thumb with context %}
+{% block title %}แดชบอร์ดสต็อก · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="page-hero hero-greet screen-only">
+  <div>
+    <small>{{ today | thdate('full') }}</small>
+    <h1>สวัสดี คุณ{{ printed_by }}</h1>
+    <div class="d-flex flex-wrap gap-2 mt-2">
+      <span class="hero-pill"><i class="bi bi-file-earmark-text" aria-hidden="true"></i> เอกสารวันนี้ {{ today_docs }}</span>
+      <span class="hero-pill">รับเข้า {{ doc_counts.get('in', 0) }} ใบ</span>
+      <span class="hero-pill">เบิก/ยืม {{ doc_counts.get('out', 0) }} ใบ</span>
+      <span class="hero-pill">รับคืน {{ doc_counts.get('return', 0) }} ใบ</span>
+    </div>
+  </div>
+  <div class="hero-actions">
+    <a href="/stock" class="btn btn-hero"><i class="bi bi-arrow-clockwise"></i> รีเฟรช</a>
+    <button type="button" class="btn btn-hero" onclick="window.print()"><i class="bi bi-printer"></i> พิมพ์สรุป</button>
+  </div>
+</div>
+
+<div class="print-only pr-head">
+  <div class="pr-company">{{ company }}</div>
+  <h1 class="pr-title">สรุปภาพรวมสต็อก ณ วันที่ {{ today | thdate('long') }}</h1>
+  <table class="pr-kpi">
+    <tr><td><b>{{ total_items }}</b><span>อุปกรณ์ทั้งหมด</span></td><td><b>{{ total_qty }}</b><span>คงเหลือรวม</span></td>
+      <td><b>{{ counts.critical }}</b><span>วิกฤต</span></td><td><b>{{ counts.low }}</b><span>น้อย</span></td>
+      <td><b>{{ counts.normal }}</b><span>ปกติ</span></td><td><b>{{ outstanding_qty }}</b><span>อยู่ระหว่างยืม</span></td></tr>
+  </table>
+</div>
+
+<div class="card quick-menu d-md-none mb-3 screen-only">
+  <div class="card-body">
+    <h2 class="card-title">เมนูทางลัด</h2>
+    <div class="quick-grid">
+      {% for href, icon, tone, label in [
+        ('/', 'bi-pie-chart-fill', 'ico-rose', 'หน้าหลัก'), ('/consumables', 'bi-boxes', 'ico-plum', 'อุปกรณ์'),
+        ('/stock/receive', 'bi-box-arrow-in-down', 'ico-teal', 'รับเข้า'), ('/stock/issue', 'bi-cart-check-fill', 'ico-sky', 'เบิก/ยืม'),
+        ('/stock/return', 'bi-arrow-counterclockwise', 'ico-coral', 'คืน'), ('/stock/documents', 'bi-file-earmark-text-fill', 'ico-amber', 'เอกสาร'),
+        ('/stock/reports/stock', 'bi-clipboard-data-fill', 'ico-lime', 'คงคลัง'), ('/reports/consumables', 'bi-receipt', 'ico-red', 'รายงานเบิก'),
+        ('/stock/master', 'bi-sliders', 'ico-violet', 'ตัวเลือก'), ('/employees', 'bi-people-fill', 'ico-teal', 'พนักงาน'),
+        ('/settings', 'bi-gear-fill', 'ico-slate', 'ตั้งค่า')] %}
+      <a href="{{ href }}" class="quick-tile"><span class="quick-ico {{ tone }}"><i class="bi {{ icon }}" aria-hidden="true"></i></span>{{ label }}</a>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+<div class="row g-3 mb-3 screen-only">
+  {% for icon, tone, value, label, sub, href in [
+    ('bi-boxes', 'tile-plum', total_items, 'อุปกรณ์ทั้งหมด', 'ที่ใช้งานอยู่', '/consumables'),
+    ('bi-stack', 'tile-teal', total_qty, 'จำนวนคงเหลือรวม', 'ในคลังตอนนี้', '/stock/reports/stock'),
+    ('bi-exclamation-circle-fill', 'tile-red', counts.critical, 'สต็อกวิกฤต', 'ต้องเติมด่วน', '/stock/reports/stock?status=critical'),
+    ('bi-exclamation-triangle-fill', 'tile-amber', counts.low, 'สต็อกน้อย', 'ต่ำกว่าจำนวนขั้นต่ำ', '/stock/reports/stock?status=low'),
+    ('bi-check-circle-fill', 'tile-green', counts.normal, 'สต็อกปกติ', 'เพียงพอ', '/stock/reports/stock?status=normal'),
+    ('bi-hourglass-split', 'tile-sky', outstanding_qty, 'อยู่ระหว่างยืม', 'ยังไม่ส่งคืน ' ~ outstanding_lines ~ ' รายการ', '/stock/return?show=1')] %}
+  <div class="col-6 col-md-4 col-xl-2">
+    <a class="stat-card" href="{{ href }}">
+      <span class="stat-ico {{ tone }}" aria-hidden="true"><i class="bi {{ icon }}"></i></span>
+      <span class="stat-value">{{ value }}</span>
+      <span class="stat-label">{{ label }}</span>
+      <span class="stat-sub">{{ sub }}</span>
+    </a>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="row g-3 mb-3 chart-row">
+  <div class="col-12 col-lg-4">
+    <div class="card h-100"><div class="card-body">
+      <h2 class="card-title mb-0">สัดส่วนสถานะสต็อก</h2>
+      <small class="text-muted">วิกฤต / น้อย / ปกติ (จำนวนรายการ)</small>
+      <div class="chart-box"><canvas id="chStatus" aria-label="สัดส่วนสถานะสต็อก" role="img"></canvas></div>
+    </div></div>
+  </div>
+  <div class="col-12 col-lg-8">
+    <div class="card h-100"><div class="card-body">
+      <h2 class="card-title mb-0">จำนวนเอกสารรับเข้า / เบิก-ยืม / คืน ต่อวัน</h2>
+      <small class="text-muted">จำนวนเอกสารต่อวัน (สูงสุด 7 วันล่าสุดที่มีรายการ)</small>
+      <div class="chart-box"><canvas id="chTrend" aria-label="แนวโน้มรายการต่อวัน" role="img"></canvas></div>
+    </div></div>
+  </div>
+  <div class="col-12 col-lg-8">
+    <div class="card h-100"><div class="card-body">
+      <h2 class="card-title mb-0">คงเหลือเทียบกับจำนวนขั้นต่ำ</h2>
+      <small class="text-muted">10 รายการที่ใกล้หมดที่สุด</small>
+      <div class="chart-box"><canvas id="chSafety" aria-label="คงเหลือเทียบจำนวนขั้นต่ำ" role="img"></canvas></div>
+    </div></div>
+  </div>
+  <div class="col-12 col-lg-4">
+    <div class="card h-100"><div class="card-body">
+      <h2 class="card-title mb-0">คงเหลือแยกตามหมวดหมู่</h2>
+      <small class="text-muted">อุปกรณ์ที่ใช้งานอยู่</small>
+      <div class="chart-box"><canvas id="chCategory" aria-label="คงเหลือแยกตามหมวดหมู่" role="img"></canvas></div>
+    </div></div>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-12 col-lg-6">
+    <div class="card h-100"><div class="card-body">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h2 class="card-title mb-0">รายการที่ควรเติมสต็อก</h2>
+        <a href="/stock/reports/stock?status=critical" class="btn btn-sm btn-light screen-only">ดูรายงาน</a>
+      </div>
+      <ul class="stock-list screen-only">
+        {% for it in reorder %}
+        <li>
+          {{ thumb(it, 40) }}
+          <a class="flex-grow-1 text-reset text-decoration-none" href="/consumables/{{ it.id }}">
+            <strong>{{ it.control_code or '' }}</strong> {{ it.name }}<br>
+            <small class="text-muted">คงเหลือ {{ it.stock_qty }} (ขั้นต่ำ {{ it.low_stock_threshold }})</small>
+          </a>
+          {{ status_badge(it.status) }}
+        </li>
+        {% else %}
+        <li class="empty-state w-100"><i class="bi bi-emoji-smile empty-icon" aria-hidden="true"></i><span class="empty-hint">สต็อกเพียงพอทุกรายการ</span></li>
+        {% endfor %}
+      </ul>
+      <table class="pr-table print-only">
+        <thead><tr><th>รหัส</th><th>ชื่ออุปกรณ์</th><th>คงเหลือ</th><th>ขั้นต่ำ</th><th>สถานะ</th></tr></thead>
+        <tbody>{% for it in reorder %}<tr><td class="c">{{ it.control_code or '' }}</td><td class="c">{{ it.name }}</td><td class="c">{{ it.stock_qty }}</td><td class="c">{{ it.low_stock_threshold }}</td><td class="c">{{ STATUS_LABELS[it.status] }}</td></tr>{% endfor %}</tbody>
+      </table>
+    </div></div>
+  </div>
+  <div class="col-12 col-lg-6 screen-only">
+    <div class="card h-100"><div class="card-body">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h2 class="card-title mb-0">เอกสารล่าสุด</h2>
+        <a href="/stock/documents" class="btn btn-sm btn-light">ดูทั้งหมด</a>
+      </div>
+      <ul class="stock-list">
+        {% for d in latest %}
+        <li>
+          <span class="doc-ico {{ {'in': 'ico-plum', 'out': 'ico-sky', 'return': 'ico-teal'}[d.doc_type] }}" aria-hidden="true">
+            <i class="bi {{ {'in': 'bi-box-arrow-in-down', 'out': 'bi-cart-check', 'return': 'bi-arrow-counterclockwise'}[d.doc_type] }}"></i></span>
+          <a class="flex-grow-1 text-reset text-decoration-none" href="/stock/documents/{{ d.id }}/print" target="_blank" rel="noopener">
+            <strong>{{ d.doc_no }}</strong> {{ doc_badge(d.doc_type) }}<br>
+            <small class="text-muted">{{ d.person or '-' }} · {{ d.doc_date | thdate }}</small>
+          </a>
+          <span class="text-end"><strong>{{ d.lines|sum(attribute='qty') }}</strong><br><small class="text-muted">{{ d.lines|length }} รายการ</small></span>
+        </li>
+        {% else %}
+        <li class="empty-state w-100"><i class="bi bi-file-earmark empty-icon" aria-hidden="true"></i><span class="empty-hint">ยังไม่มีเอกสาร</span></li>
+        {% endfor %}
+      </ul>
+    </div></div>
+  </div>
+</div>
+<div class="print-only pr-foot">พิมพ์เมื่อ {{ today | thdate('long') }} | {{ printed_by }}</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
+<script>
+(function () {
+  const D = JSON.parse({{ chart_json | tojson }});
+  Chart.register(ChartDataLabels);
+  Chart.defaults.font.family = "'Sarabun', system-ui, sans-serif";
+  Chart.defaults.font.size = 13;
+  Chart.defaults.color = '#5a4860';
+  Chart.defaults.plugins.legend.position = 'bottom';
+  Chart.defaults.plugins.legend.labels.usePointStyle = true;
+  Chart.defaults.maintainAspectRatio = false;
+  const C = { red: '#e5484d', amber: '#f2b52b', teal: '#14a394', sky: '#1f8fe0', coral: '#f0805f',
+              plum: '#6b2c69', rose: '#cf2f6f', grid: '#f1e1ea' };
+  const darkOn = new Set([C.amber, '#f2b52b']);
+  const labelColor = (c) => {
+    const bg = c.dataset.backgroundColor;
+    return darkOn.has(Array.isArray(bg) ? bg[c.dataIndex] : bg) ? '#3d2a00' : '#fff';
+  };
+  const barLabels = { color: labelColor, font: { weight: 'bold' }, anchor: 'end', align: 'start', offset: 4,
+                      display: (c) => c.dataset.data[c.dataIndex] > 0 };
+  const scales = { x: { grid: { display: false } }, y: { beginAtZero: true, grid: { color: C.grid }, ticks: { precision: 0 } } };
+  const empty = (id, msg) => {
+    const box = document.getElementById(id).parentElement;
+    box.innerHTML = `<div class="empty-state"><i class="bi bi-bar-chart empty-icon" aria-hidden="true"></i><span class="empty-hint">${msg}</span></div>`;
+  };
+
+  const total = D.status.reduce((a, b) => a + b, 0);
+  if (total) new Chart(document.getElementById('chStatus'), {
+    type: 'doughnut',
+    data: { labels: ['วิกฤต', 'น้อย', 'ปกติ'], datasets: [{ data: D.status, backgroundColor: [C.red, C.amber, C.teal], borderWidth: 2, borderColor: '#fffbfd' }] },
+    options: { cutout: '45%', plugins: { datalabels: { color: '#fff', font: { weight: 'bold' },
+      formatter: (v) => v ? `${v} (${Math.round(v * 100 / total)}%)` : '' } } },
+  }); else empty('chStatus', 'ยังไม่มีอุปกรณ์');
+
+  if (D.trend.labels.length) new Chart(document.getElementById('chTrend'), {
+    type: 'bar',
+    data: { labels: D.trend.labels, datasets: [
+      { label: 'รับเข้า', data: D.trend.series.in, backgroundColor: C.teal, borderRadius: 8 },
+      { label: 'เบิก/ยืม', data: D.trend.series.out, backgroundColor: C.sky, borderRadius: 8 },
+      { label: 'รับคืน', data: D.trend.series.return, backgroundColor: C.coral, borderRadius: 8 }] },
+    options: { scales: { ...scales, y: { ...scales.y, title: { display: true, text: 'จำนวนรายการ' } } }, plugins: { datalabels: barLabels } },
+  }); else empty('chTrend', 'ยังไม่มีเอกสาร');
+
+  if (D.vs_safety.labels.length) new Chart(document.getElementById('chSafety'), {
+    type: 'bar',
+    data: { labels: D.vs_safety.labels, datasets: [
+      { label: 'คงเหลือ', data: D.vs_safety.stock, backgroundColor: C.teal, borderRadius: 8 },
+      { label: 'ขั้นต่ำ', data: D.vs_safety.safety, backgroundColor: C.amber, borderRadius: 8 }] },
+    options: { scales, plugins: { datalabels: barLabels } },
+  }); else empty('chSafety', 'ยังไม่มีอุปกรณ์ที่กำหนดจำนวนขั้นต่ำ');
+
+  const catColors = [C.rose, C.plum, C.teal, C.sky, C.coral, C.amber, '#5b4bc4', '#3f7d1f', '#b45309', '#475569', '#9d174d', '#0f766e'];
+  if (D.category.labels.length) new Chart(document.getElementById('chCategory'), {
+    type: 'bar',
+    data: { labels: D.category.labels, datasets: [{ label: 'คงเหลือ', data: D.category.values,
+      backgroundColor: D.category.labels.map((_, i) => catColors[i % catColors.length]), borderRadius: 8 }] },
+    options: { indexAxis: 'y', scales: { x: { beginAtZero: true, grid: { color: C.grid } }, y: { grid: { display: false } } },
+               plugins: { legend: { display: false }, datalabels: barLabels } },
+  }); else empty('chCategory', 'ยังไม่มีข้อมูล');
+
+  // Charts need a re-layout for print width.
+  window.addEventListener('beforeprint', () => Object.values(Chart.instances).forEach(c => c.resize()));
+  window.addEventListener('afterprint', () => Object.values(Chart.instances).forEach(c => c.resize()));
+})();
+</script>
+{% endblock %}

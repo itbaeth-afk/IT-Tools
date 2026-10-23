@@ -16,7 +16,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
@@ -34,7 +34,11 @@ from .models import (
     AssignmentMode,
     Department,
     Priority,
+    Consumable,
+    ConsumableIssue,
     Setting,
+    StockMaster,
+    StockMasterKind,
     TicketCategory,
     TicketResult,
     TicketResultOption,
@@ -42,7 +46,7 @@ from .models import (
     User,
     UserRole,
 )
-from .routers import auth_api, endpoint, legacy, web
+from .routers import auth_api, endpoint, legacy, stock, web
 
 
 # === Warranty / AV expiry notification worker ================================
@@ -241,6 +245,54 @@ _DEFAULT_ASSET_TYPES = (
     ("UPS", False), ("Network", False), ("Server", False), ("Other", True),
 )
 
+# Seed values for the stock module's master lists (StockMasterKind).
+_DEFAULT_STOCK_MASTERS = {
+    StockMasterKind.CATEGORY: ("เมาส์", "คีย์บอร์ด", "จอมอนิเตอร์", "หูฟัง", "กล้องเว็บแคม",
+                               "สายเคเบิล", "อุปกรณ์ USB", "อะแดปเตอร์", "อื่น ๆ"),
+    StockMasterKind.UNIT: ("ชิ้น", "ตัว", "อัน", "ชุด", "กล่อง", "เส้น"),
+}
+# The old hardcoded ConsumableCategory keys, mapped to the Thai labels the
+# category master list now uses -- applied once to existing rows.
+_LEGACY_CATEGORY_LABELS = {
+    "mouse": "เมาส์", "keyboard": "คีย์บอร์ด", "headset": "หูฟัง", "webcam": "กล้องเว็บแคม",
+    "cable": "สายเคเบิล", "usb": "อุปกรณ์ USB", "adapter": "อะแดปเตอร์", "other": "อื่น ๆ",
+}
+
+
+def _ensure_columns() -> None:
+    """Add model columns that are missing from tables that already exist.
+    create_all() only creates missing tables, so the stock-module columns on
+    consumables / consumable_issues would otherwise need a hand-run ALTER on
+    every deployment. Columns are added without their FK constraint (a plain
+    integer is enough for the ORM); the server_default keeps NOT NULL valid
+    for existing rows."""
+    insp = inspect(engine)
+    for model in (Consumable, ConsumableIssue):
+        table = model.__table__
+        if not insp.has_table(table.name):
+            continue
+        existing = {c["name"] for c in insp.get_columns(table.name)}
+        for col in table.columns:
+            if col.name in existing:
+                continue
+            ddl = f"ALTER TABLE {table.name} ADD COLUMN {col.name} {col.type.compile(engine.dialect)}"
+            if col.server_default is not None:
+                ddl += f" DEFAULT '{col.server_default.arg}' NOT NULL"
+            with engine.begin() as conn:
+                conn.execute(text(ddl))
+    # category grew from VARCHAR(30) to VARCHAR(100) for free-text master values.
+    dialect = engine.dialect.name
+    if dialect in ("postgresql", "mysql") and insp.has_table("consumables"):
+        length = next((getattr(c["type"], "length", None) for c in insp.get_columns("consumables")
+                       if c["name"] == "category"), None)
+        if length is not None and length < 100:
+            ddl = ("ALTER TABLE consumables ALTER COLUMN category TYPE VARCHAR(100)"
+                   if dialect == "postgresql" else
+                   "ALTER TABLE consumables MODIFY category VARCHAR(100) NOT NULL")
+            with engine.begin() as conn:
+                conn.execute(text(ddl))
+
+
 settings = get_settings()
 
 # Resolve paths relative to the backend/ directory (works in both `uvicorn
@@ -262,6 +314,7 @@ def _create_schema_and_seed() -> None:
         with engine.begin() as conn:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     Base.metadata.create_all(bind=engine)
+    _ensure_columns()
     db = SessionLocal()
     try:
         if not db.get(Setting, "assignment_mode"):
@@ -302,6 +355,16 @@ def _create_schema_and_seed() -> None:
                 if name.lower() not in existing:
                     db.add(AssetTypeOption(name=name, is_system=is_system, sort_order=i))
             db.add(Setting(key="asset_types_seeded", value="1"))
+        if not db.get(Setting, "stock_masters_seeded"):
+            existing = {(m.kind, m.name) for m in db.query(StockMaster).all()}
+            for kind, names in _DEFAULT_STOCK_MASTERS.items():
+                for i, name in enumerate(names):
+                    if (kind, name) not in existing:
+                        db.add(StockMaster(kind=kind, name=name, sort_order=i))
+            for old, label in _LEGACY_CATEGORY_LABELS.items():
+                db.query(Consumable).filter(Consumable.category == old).update(
+                    {Consumable.category: label}, synchronize_session=False)
+            db.add(Setting(key="stock_masters_seeded", value="1"))
         # Bootstrap the first admin so a fresh database has someone to log in
         # as. Uses ADMIN_USERNAME / ADMIN_PASSWORD from .env (defaults
         # admin/admin) but marks must_change_password=true so the first login
@@ -617,4 +680,5 @@ def robots():
 app.include_router(auth_api.router)
 app.include_router(legacy.router)
 app.include_router(endpoint.router)
+app.include_router(stock.router)
 app.include_router(web.router)

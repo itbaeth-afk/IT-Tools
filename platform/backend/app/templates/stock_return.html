@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% from "_stock_ui.html" import thumb with context %}
+{% block title %}คืนอุปกรณ์ · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="page-hero hero-teal">
+  <span class="hero-icon" aria-hidden="true"><i class="bi bi-arrow-counterclockwise"></i></span>
+  <div>
+    <h1>{% if doc %}แก้ไขเอกสารคืน {{ doc.doc_no }}{% else %}คืนอุปกรณ์ไอที{% endif %}</h1>
+    <p>บันทึกการคืนอุปกรณ์ที่ยืมไป และปิดรายการที่อยู่ระหว่างยืม</p>
+  </div>
+  <div class="hero-actions">
+    {% if outstanding_count is not none %}<span class="hero-pill"><i class="bi bi-hourglass-split" aria-hidden="true"></i> อยู่ระหว่างยืม {{ outstanding_count }} รายการ</span>{% endif %}
+    <a href="/stock/documents?doc_type=return" class="btn btn-hero"><i class="bi bi-file-earmark-text"></i> ประวัติการคืน</a>
+  </div>
+</div>
+
+{% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+
+{% if not doc %}
+<form method="get" class="card mb-3">
+  <div class="card-body">
+    <div class="row g-3 align-items-end">
+      <div class="col-md-5">
+        <label class="form-label" for="personSearch">ผู้ขอยืม / ผู้คืน</label>
+        <input class="form-control" id="personSearch" name="person" list="peopleList" value="{{ person }}" placeholder="พิมพ์ชื่อเพื่อค้นหา" autocomplete="off">
+        <datalist id="peopleList">{% for p in people %}<option value="{{ p }}">{% endfor %}</datalist>
+      </div>
+      <div class="col-md-7 d-flex gap-2">
+        <button class="btn btn-primary"><i class="bi bi-search"></i> ค้นหา</button>
+        <a class="btn btn-light" href="/stock/return?show=1"><i class="bi bi-list-ul"></i> แสดงทั้งหมด</a>
+      </div>
+    </div>
+  </div>
+</form>
+{% endif %}
+
+<form method="post" action="/stock/return/save" id="returnForm">
+  <input type="hidden" name="doc_id" value="{{ doc.id if doc else '' }}">
+  <input type="hidden" name="person" value="{{ values.person or person }}">
+  <div class="card mb-3">
+    <div class="card-body">
+      <div class="row g-3">
+        <div class="col-md-3">
+          <label class="form-label" for="docDate">วันที่ทำรายการ</label>
+          <input type="date" class="form-control" id="docDate" name="doc_date" value="{{ values.doc_date }}">
+        </div>
+        <div class="col-md-3">
+          <label class="form-label" for="docNo">เลขที่เอกสาร</label>
+          <input class="form-control field-auto" id="docNo" value="{{ doc_no }}" readonly tabindex="-1">
+        </div>
+        <div class="col-md-6">
+          <label class="form-label" for="note">หมายเหตุเอกสาร</label>
+          <input class="form-control" id="note" name="note" value="{{ values.note }}" placeholder="หมายเหตุ (ถ้ามี)">
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-body">
+      <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
+        <h2 class="card-title mb-0">{{ 'รายการในเอกสารคืน' if doc else 'รายการที่อยู่ระหว่างยืม' }}</h2>
+        <span class="badge st-low">{{ rows|length }} รายการ</span>
+        {% if rows and not doc %}
+        <button type="button" class="btn btn-sm btn-light ms-auto" id="fillAll"><i class="bi bi-check2-all"></i> คืนทั้งหมด</button>
+        <button type="button" class="btn btn-sm btn-light" id="clearAll"><i class="bi bi-eraser"></i> ล้าง</button>
+        {% endif %}
+      </div>
+      {% if rows %}
+      <div class="table-responsive">
+        <table class="table table-nowrap align-middle mb-0">
+          <thead><tr><th>วันที่ทำรายการ</th><th>เลขที่เอกสาร</th><th>รหัส</th><th>ชื่ออุปกรณ์</th><th>ผู้ขอยืม</th>
+            <th class="text-end">จำนวนยืม</th><th>หน่วย</th><th>หมายเหตุ</th><th class="text-end">คืนแล้ว</th><th class="text-end">คงเหลือ</th><th style="width:120px">จำนวนคืน</th></tr></thead>
+          <tbody>
+            {% for r in rows %}
+            {% set cur = (current or {}).get(r.id, 0) %}
+            {% set remain = r.qty - r.returned_qty + cur %}
+            <tr>
+              <td class="text-nowrap">{{ (r.document.doc_date if r.document else r.issued_at) | thdate }}</td>
+              <td>{% if r.document %}<a href="/stock/documents/{{ r.document_id }}/print" target="_blank" rel="noopener">{{ r.document.doc_no }}</a>{% endif %}</td>
+              <td><span class="d-inline-flex align-items-center gap-2">{{ thumb(r.consumable, 32) }} <strong>{{ r.consumable.control_code or '' }}</strong></span></td>
+              <td class="wrap">{{ r.consumable.name }}</td>
+              <td>{{ r.document.person if r.document else r.issued_to }}</td>
+              <td class="text-end">{{ r.qty }}</td>
+              <td>{{ r.unit or r.consumable.unit }}</td>
+              <td class="wrap"><small>{{ r.note or '' }}</small></td>
+              <td class="text-end">{{ r.returned_qty - cur }}</td>
+              <td class="text-end fw-bold text-warn">{{ remain }}</td>
+              <td><input type="number" min="0" max="{{ remain }}" class="form-control form-control-sm ret-qty" name="ret_qty_{{ r.id }}"
+                         value="{{ cur if doc else '' }}" data-max="{{ remain }}" aria-label="จำนวนคืน {{ r.consumable.name }}"></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="d-flex justify-content-end gap-2 mt-3">
+        <a href="{{ '/stock/documents' if doc else '/stock/return' }}" class="btn btn-light btn-lg">ยกเลิก</a>
+        <button type="submit" class="btn btn-primary btn-lg"><i class="bi bi-save"></i> บันทึกการคืน</button>
+      </div>
+      {% elif person or show %}
+      <div class="empty-state"><i class="bi bi-emoji-smile empty-icon" aria-hidden="true"></i><p class="empty-title">ไม่มีรายการที่อยู่ระหว่างยืม</p>
+        <p class="empty-hint">{% if person %}"{{ person }}" ไม่มีของที่ยังไม่คืน{% else %}ไม่มีอุปกรณ์ที่อยู่ระหว่างยืม{% endif %}</p></div>
+      {% else %}
+      <div class="empty-state"><i class="bi bi-search empty-icon" aria-hidden="true"></i><p class="empty-title">ค้นหาผู้ยืมเพื่อเริ่มรับคืน</p>
+        <p class="empty-hint">พิมพ์ชื่อผู้ยืมแล้วกด "ค้นหา" หรือกด "แสดงทั้งหมด"</p></div>
+      {% endif %}
+    </div>
+  </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const inputs = [...document.querySelectorAll('.ret-qty')];
+  const fill = document.getElementById('fillAll');
+  const clear = document.getElementById('clearAll');
+  if (fill) fill.addEventListener('click', () => inputs.forEach(i => { i.value = i.dataset.max; }));
+  if (clear) clear.addEventListener('click', () => inputs.forEach(i => { i.value = ''; }));
+  inputs.forEach(i => i.addEventListener('change', () => {
+    const v = parseInt(i.value, 10), max = parseInt(i.dataset.max, 10);
+    if (v > max) i.value = max;
+    if (v < 0) i.value = 0;
+  }));
+  const form = document.getElementById('returnForm');
+  form.addEventListener('submit', (e) => {
+    if (!inputs.some(i => parseInt(i.value, 10) > 0)) {
+      e.preventDefault();
+      alert('กรุณาระบุจำนวนคืนอย่างน้อย 1 รายการ');
+    }
+  });
+})();
+</script>
+{% endblock %}

@@ -1,13 +1,6 @@
 {% from "_branding.html" import brand_logo, brand_name with context %}
 <!doctype html>
-{# data-bs-theme="dark" makes Bootstrap's own untouched components (modals,
-   dropdowns, offcanvas, alerts, table -- anything app.css doesn't
-   explicitly re-skin) inherit Bootstrap 5.3's own built-in dark-mode
-   colors automatically, instead of staying white. app.css then layers a
-   handful of --bs-* variable overrides on top so Bootstrap's own generic
-   dark gray matches this app's specific near-black + cyan identity exactly
-   -- see app.css's "Bootstrap dark-mode variable overrides" block. #}
-<html lang="th" data-bs-theme="dark">
+<html lang="th">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -40,7 +33,7 @@
 {% if user %}
 {# Top bar: visible only on mobile, hosts the hamburger that toggles the offcanvas sidebar #}
 <nav class="mobile-topbar d-md-none">
-  <button class="btn btn-link text-light p-0 me-2" data-bs-toggle="offcanvas" data-bs-target="#sidebar" aria-controls="sidebar">
+  <button class="btn btn-link text-reset p-0 me-2" data-bs-toggle="offcanvas" data-bs-target="#sidebar" aria-controls="sidebar">
     <i class="bi bi-list fs-3"></i>
   </button>
   <a class="brand-mini text-reset text-decoration-none {% if brand.has_logo %}has-logo{% endif %}" href="/" aria-label="กลับหน้าแรก">{% if brand.has_logo %}{{ brand_logo('brand-logo-sm', '26px') }}{% else %}<i class="bi bi-pc-display-horizontal"></i> {% endif %}{{ brand_name() }}</a>
@@ -50,39 +43,50 @@
   <aside class="sidebar offcanvas-md offcanvas-start" id="sidebar" tabindex="-1" aria-labelledby="sidebarLabel">
     <div class="offcanvas-header d-md-none">
       <h2 class="offcanvas-title h5 mb-0 d-flex align-items-center gap-2" id="sidebarLabel">{% if brand.has_logo %}{{ brand_logo('brand-logo-sm', '26px') }}{% else %}<i class="bi bi-pc-display-horizontal" aria-hidden="true"></i>{% endif %} {{ brand_name() }}</h2>
-      <button type="button" class="btn-close btn-close-white" data-bs-dismiss="offcanvas"></button>
+      <button type="button" class="btn-close" data-bs-dismiss="offcanvas"></button>
     </div>
     <a class="brand d-none d-md-flex" href="/" aria-label="กลับหน้าแรก">
       {% if brand.has_logo %}{{ brand_logo('', '28px') }}{% else %}<i class="bi bi-pc-display-horizontal"></i>{% endif %}
       {{ brand_name() }}
     </a>
-    <nav class="nav flex-column">
-      <a class="nav-link {% if request.url.path == '/' %}active{% endif %}" href="/">
-        <i class="bi bi-speedometer2"></i> <span>Dashboard</span>
+    {% set p = request.url.path %}
+    {% macro navlink(href, icon, tone, label, active) -%}
+      <a class="nav-link {% if active %}active{% endif %}" href="{{ href }}"{% if active %} aria-current="page"{% endif %}>
+        <span class="nav-ico {{ tone }}" aria-hidden="true"><i class="bi {{ icon }}"></i></span> <span>{{ label }}</span>
       </a>
-      <a class="nav-link {% if request.url.path.startswith('/tickets') %}active{% endif %}" href="/tickets">
-        <i class="bi bi-ticket-detailed"></i> <span>ใบแจ้งซ่อม</span>
-      </a>
-      <a class="nav-link {% if request.url.path.startswith('/reports') %}active{% endif %}" href="/reports/tickets">
-        <i class="bi bi-bar-chart-line"></i> <span>รายงาน</span>
-      </a>
-      <a class="nav-link {% if request.url.path.startswith('/assets') %}active{% endif %}" href="/assets">
-        <i class="bi bi-hdd-stack"></i> <span>อุปกรณ์ (Assets)</span>
+    {%- endmacro %}
+    <nav class="nav flex-column" aria-label="เมนูหลัก">
+      <div class="nav-group">ภาพรวม</div>
+      {{ navlink('/', 'bi-pie-chart-fill', 'ico-rose', 'แดชบอร์ด', p == '/') }}
+      {{ navlink('/stock', 'bi-graph-up-arrow', 'ico-indigo', 'แดชบอร์ดสต็อก', p == '/stock') }}
+
+      <div class="nav-group">งานแจ้งซ่อม</div>
+      {{ navlink('/tickets', 'bi-ticket-detailed-fill', 'ico-coral', 'ใบแจ้งซ่อม', p.startswith('/tickets')) }}
+      {{ navlink('/reports/tickets', 'bi-bar-chart-line-fill', 'ico-lime', 'รายงานแจ้งซ่อม', p.startswith('/reports/tickets')) }}
+
+      <div class="nav-group">อุปกรณ์และบุคคล</div>
+      <a class="nav-link {% if p.startswith('/assets') %}active{% endif %}" href="/assets">
+        <span class="nav-ico ico-sky" aria-hidden="true"><i class="bi bi-hdd-stack-fill"></i></span> <span>อุปกรณ์ (Assets)</span>
         {% if pending_asset_count %}<span class="badge rounded-pill text-bg-warning ms-auto">{{ pending_asset_count }}</span>{% endif %}
       </a>
-      <a class="nav-link {% if request.url.path.startswith('/consumables') %}active{% endif %}" href="/consumables">
-        <i class="bi bi-box-seam"></i> <span>วัสดุสิ้นเปลือง</span>
-      </a>
-      <a class="nav-link {% if request.url.path.startswith('/employees') %}active{% endif %}" href="/employees">
-        <i class="bi bi-person-badge"></i> <span>พนักงาน</span>
-      </a>
+      {{ navlink('/employees', 'bi-people-fill', 'ico-teal', 'พนักงาน', p.startswith('/employees')) }}
+
+      <div class="nav-group">เบิก-ยืมอุปกรณ์ไอที</div>
+      {{ navlink('/consumables', 'bi-boxes', 'ico-plum', 'รายการอุปกรณ์ไอที', p.startswith('/consumables')) }}
+      {{ navlink('/stock/receive', 'bi-box-arrow-in-down', 'ico-teal', 'รับเข้าอุปกรณ์', p.startswith('/stock/receive')) }}
+      {{ navlink('/stock/issue', 'bi-cart-check-fill', 'ico-sky', 'เบิก/ยืมอุปกรณ์', p.startswith('/stock/issue')) }}
+      {{ navlink('/stock/return', 'bi-arrow-counterclockwise', 'ico-coral', 'คืนอุปกรณ์', p.startswith('/stock/return')) }}
+      {{ navlink('/stock/documents', 'bi-file-earmark-text-fill', 'ico-amber', 'ประวัติเอกสาร', p.startswith('/stock/documents')) }}
+
+      <div class="nav-group">รายงานสต็อก</div>
+      {{ navlink('/stock/reports/stock', 'bi-clipboard-data-fill', 'ico-lime', 'Stock คงคลัง', p == '/stock/reports/stock') }}
+      {{ navlink('/reports/consumables', 'bi-receipt', 'ico-violet', 'รายงานการเบิก', p.startswith('/reports/consumables')) }}
+
+      <div class="nav-group">ตั้งค่า</div>
+      {{ navlink('/stock/master', 'bi-sliders', 'ico-violet', 'ตัวเลือกอุปกรณ์ (Master)', p.startswith('/stock/master')) }}
       {% if is_supervisor %}
-      <a class="nav-link {% if request.url.path.startswith('/endpoint-control') %}active{% endif %}" href="/endpoint-control">
-        <i class="bi bi-shield-lock"></i> <span>Endpoint Control</span>
-      </a>
-      <a class="nav-link {% if request.url.path.startswith('/settings') or request.url.path.startswith('/users') %}active{% endif %}" href="/settings">
-        <i class="bi bi-gear"></i> <span>ตั้งค่า</span>
-      </a>
+      {{ navlink('/endpoint-control', 'bi-shield-lock-fill', 'ico-indigo', 'Endpoint Control', p.startswith('/endpoint-control')) }}
+      {{ navlink('/settings', 'bi-gear-fill', 'ico-slate', 'ตั้งค่าระบบ', p.startswith('/settings') or p.startswith('/users')) }}
       {% endif %}
     </nav>
   </aside>
@@ -108,8 +112,8 @@
    session reach /tickets/new anyway. A stripped-down top strip instead
    of the full authenticated layout above. #}
 <nav class="mobile-topbar justify-content-between">
-  <span class="text-light"><i class="bi bi-person-circle"></i> {{ employee_name }}</span>
-  <a href="/logout" class="text-light text-decoration-none small"><i class="bi bi-box-arrow-right"></i> ออกจากระบบ</a>
+  <span><i class="bi bi-person-circle"></i> {{ employee_name }}</span>
+  <a href="/logout" class="text-reset text-decoration-none small"><i class="bi bi-box-arrow-right"></i> ออกจากระบบ</a>
 </nav>
 <main class="content">
   {% set msg = request.query_params.get('msg') %}

@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% from "_stock_ui.html" import status_badge, thumb with context %}
+{% set title = 'Stock คงคลัง' %}
+{% block title %}{{ title }} · {{ app_name }}{% endblock %}
+{% block content %}
+<div class="screen-only">
+  <div class="page-hero hero-plum">
+    <span class="hero-icon" aria-hidden="true"><i class="bi bi-clipboard-data"></i></span>
+    <div>
+      <h1>{{ title }}</h1>
+      <p>ยอดอุปกรณ์ไอทีคงเหลือในคลัง ณ วันที่ {{ today | thdate('long') }}</p>
+    </div>
+    <div class="hero-actions">
+      <button type="button" class="btn btn-hero" onclick="window.print()"><i class="bi bi-printer"></i> พิมพ์รายงาน</button>
+    </div>
+  </div>
+
+  <form method="get" class="filter-row">
+    <div class="row g-2 align-items-center">
+      <div class="col-12 col-lg-5">
+        <div class="input-group">
+          <span class="input-group-text"><i class="bi bi-search" aria-hidden="true"></i></span>
+          <input type="search" name="q" value="{{ filters.q }}" class="form-control" placeholder="ค้นหารหัส / ชื่อ / ยี่ห้อ / รุ่น" aria-label="ค้นหา">
+        </div>
+      </div>
+      <div class="col-6 col-lg-3">
+        <select name="category" class="form-select" data-auto-submit aria-label="หมวดหมู่">
+          <option value="">ทุกหมวดหมู่</option>
+          {% for n in categories %}<option value="{{ n }}" {% if filters.category == n %}selected{% endif %}>{{ n }}</option>{% endfor %}
+        </select>
+      </div>
+      <input type="hidden" name="status" value="{{ filters.status }}">
+      <div class="col-3 col-lg-2 d-grid"><button class="btn btn-primary"><i class="bi bi-search"></i> ค้นหา</button></div>
+      <div class="col-3 col-lg-2 d-grid"><a class="btn btn-light" href="{{ request.url.path }}"><i class="bi bi-arrow-counterclockwise"></i> ล้างตัวกรอง</a></div>
+    </div>
+    <div class="status-chips mt-2">
+      {% set base_qs = 'q=' ~ (filters.q|urlencode) ~ '&category=' ~ (filters.category|urlencode) %}
+      <a class="quick-chip {% if not filters.status %}active{% endif %}" href="?{{ base_qs }}">ทั้งหมด {{ counts.all }} รายการ</a>
+      <a class="quick-chip chip-critical {% if filters.status == 'critical' %}active{% endif %}" href="?{{ base_qs }}&status=critical"><i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i> วิกฤต {{ counts.critical }}</a>
+      <a class="quick-chip chip-low {% if filters.status == 'low' %}active{% endif %}" href="?{{ base_qs }}&status=low"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> น้อย {{ counts.low }}</a>
+      <a class="quick-chip chip-normal {% if filters.status == 'normal' %}active{% endif %}" href="?{{ base_qs }}&status=normal"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> ปกติ {{ counts.normal }}</a>
+    </div>
+  </form>
+
+  <div class="table-wrap scrollable">
+    <div class="table-responsive">
+      <table class="table table-nowrap align-middle mb-0">
+        <thead><tr>
+          <th>รูป</th><th>รหัส</th><th>ชื่ออุปกรณ์</th><th>หมวดหมู่</th><th>การเบิก</th>
+          <th class="text-end">ขั้นต่ำ</th><th class="text-end">คงเหลือ</th><th class="text-end">อยู่ระหว่างยืม</th><th>สถานะ</th>
+        </tr></thead>
+        <tbody>
+          {% for it in items %}
+          <tr>
+            <td>{{ thumb(it) }}</td>
+            <td><a class="code-link" href="/consumables/{{ it.id }}">{{ it.control_code or '—' }}</a></td>
+            <td>{{ it.name }}{% if it.brand or it.model %} <small class="text-muted">{{ it.brand or '' }} {{ it.model or '' }}</small>{% endif %}</td>
+            <td>{{ it.category }}</td>
+            <td>{% if it.requires_return %}<span class="badge doc-return">ยืม-คืน</span>{% else %}<span class="badge bg-soft">เบิกใช้</span>{% endif %}</td>
+            <td class="text-end">{{ it.low_stock_threshold }}</td>
+            <td class="text-end fw-bold">{{ it.stock_qty }} <small class="text-muted fw-normal">{{ it.unit }}</small></td>
+            <td class="text-end">{% if it.on_loan %}<a href="/stock/return?show=1">{{ it.on_loan }}</a>{% else %}-{% endif %}</td>
+            <td>{{ status_badge(it.status) }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="9"><div class="empty-state"><i class="bi bi-inbox empty-icon" aria-hidden="true"></i><p class="empty-title">ไม่พบอุปกรณ์ตามเงื่อนไข</p></div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="px-3 py-2 text-muted small">แสดง {{ items|length }} รายการ</div>
+  </div>
+</div>
+
+{# ---- Printed report ---- #}
+<div class="print-only print-report">
+  <div class="pr-company">{{ company }}</div>
+  <h1 class="pr-title">รายงาน {{ title }} ณ วันที่ {{ today | thdate('long') }}</h1>
+  <table class="pr-table">
+    <thead><tr>
+      <th>รหัส</th><th>ชื่ออุปกรณ์</th><th>หมวดหมู่</th><th>การเบิก</th>
+      <th>ขั้นต่ำ</th><th>คงเหลือ</th><th>อยู่ระหว่างยืม</th><th>สถานะ</th>
+    </tr></thead>
+    <tbody>
+      {% for it in items %}
+      <tr>
+        <td class="c">{{ it.control_code or '' }}</td><td>{{ it.name }}</td><td class="c">{{ it.category }}</td>
+        <td class="c">{{ 'ยืม-คืน' if it.requires_return else 'เบิกใช้' }}</td>
+        <td class="c">{{ it.low_stock_threshold }}</td><td class="c b">{{ it.stock_qty }} {{ it.unit }}</td>
+        <td class="c">{{ it.on_loan or '-' }}</td><td class="c">{{ STATUS_LABELS[it.status] }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div class="pr-summary">รวม {{ items|length }} รายการ (วิกฤต {{ items|selectattr('status', 'equalto', 'critical')|list|length }} / น้อย {{ items|selectattr('status', 'equalto', 'low')|list|length }} / ปกติ {{ items|selectattr('status', 'equalto', 'normal')|list|length }})</div>
+  <div class="pr-foot">พิมพ์เมื่อ {{ today | thdate('long') }} | {{ printed_by }}</div>
+</div>
+{% endblock %}

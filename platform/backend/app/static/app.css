@@ -4,97 +4,84 @@
    Source of truth for every color the system uses. CSS lives in this layer;
    templates never inline hex. Adjustments are one-place edits.
 
-   === Dark "futuristic" theme (2026-09-25) ===
-   Whole-app reskin, explicit user request + reference screenshots (Lindgo
-   dashboard, community Figma template) -- near-black surfaces, glass-panel
-   cards, a bright cyan accent, and soft colored pill badges instead of
-   solid-fill ones. Deliberately kept to the SAME token names the rest of
-   this file (and its comments) always used -- every rule below that reads
-   --ink/--muted/--surface/etc. flips automatically, so this one block is
-   what makes literally every page in the app share the same tone at once
-   (the user's explicit requirement: "ทุกหน้า ทั้งหมดต้องออกมาโทนเดียวกัน").
-   Every text/background pairing below was computed (WCAG relative
-   luminance), not eyeballed -- see the per-token notes. */
+   === Soft pastel-pink light theme (2026-10-21) ===
+   Replaces the dark "futuristic" (Lindgo) reskin at the user's explicit
+   request, using their own Stock & Requisition screenshots as the
+   reference: light surfaces, colored icon tiles, a deep plum->rose page
+   banner. Two explicit refinements on top of the reference, also from the
+   user: (1) the white must glare less -- the page is a pastel-pink
+   off-white and cards are a warm off-white, never pure #fff; (2) buttons
+   must NOT be pink, so they don't melt into a pink page -- primary actions
+   are indigo instead. Same token NAMES as before, so every rule below that
+   reads --ink/--muted/--surface/etc. flips with this one block. */
 :root {
-  /* ---- Neutrals (ink, text, muted, hairline, surfaces) ---- */
-  --ink:           #f8fafc;   /* headlines + KPI metric value -- near-white */
-  --body-text:     #e2e8f0;   /* default body */
-  /* #94a3b8 (slate-400) computed at ~7.4:1 against --content-bg and ~7.4:1
-     against --surface below -- comfortably clears the 4.5:1 AA floor with
-     real margin (dark backgrounds have far more luminance headroom for a
-     "muted" gray than a light background does, which is why this is a
-     lighter/easier fix than the light-theme --muted token was). */
-  --muted:         #94a3b8;   /* captions, labels, footnotes */
-  --hairline:      rgba(255, 255, 255, .10);   /* card borders, table dividers */
-  --content-bg:    #070a10;   /* page background -- near-black */
-  --surface:       #0d111a;   /* card / KPI / table-row bg -- one step up from page bg for separation */
-  --surface-hover: #141a28;   /* table-row hover, chip hover */
-  --surface-soft:  #11151f;   /* readonly-input bg, table-thead */
+  /* ---- Neutrals ---- */
+  --ink:           #2b1f2e;   /* headlines + KPI value -- plum-black */
+  --body-text:     #3d3142;
+  /* ~5.3:1 on --content-bg, ~5.9:1 on --surface (WCAG AA). */
+  --muted:         #6b5b70;
+  --hairline:      #eedbe5;
+  --content-bg:    #f8eef3;   /* page -- pastel pink off-white, not glaring */
+  --surface:       #fffbfd;   /* cards -- warm off-white, never pure #fff */
+  --surface-hover: #fbedf3;
+  --surface-soft:  #fcf3f7;   /* readonly inputs, table thead */
 
-  /* ---- Sidebar identity -- blends into the page bg (matches reference: no
-     visible seam between sidebar and content, just the nav itself) ---- */
-  --sidebar-bg:        #05070c;
-  --sidebar-bg-deep:   #000000;
-  --sidebar-fg:        #94a3b8;
-  --sidebar-active-tint: linear-gradient(135deg, #22d3ee, #0891b2);
+  /* ---- Pastel pink identity ---- */
+  --pink-50:  #fdf2f7;
+  --pink-100: #fae3ee;
+  --pink-200: #f5c6dc;
+  --pink-500: #d9618f;
+  --pink-700: #9d2f5f;        /* pink text on pastel bg, ~6.2:1 on --pink-100 */
+  --plum-700: #6b2c69;
+  --hero-grad: linear-gradient(120deg, #6b2c69 0%, #a3396f 55%, #cf5f86 100%);
 
-  /* ---- Brand accent (cyan) — strict one-element-at-a-time rule ----
-     Brighter than the old light-theme sky tokens (cyan-400/cyan-600
-     instead of sky-400/sky-600) -- needs to pop against near-black instead
-     of white, and this is the exact accent hue the reference uses. */
-  --accent-sky:      #22d3ee;
-  --accent-sky-deep: #06b6d4;
+  /* ---- Sidebar -- light, blends with the page ---- */
+  --sidebar-bg:        #fffbfd;
+  --sidebar-bg-deep:   #fdf4f8;
+  --sidebar-fg:        #4a3b4f;
+  --sidebar-active-tint: var(--pink-100);
 
-  /* ---- State band ----
-     500-tier: chart fills, KPI icon-tile fills, bar-chart gradients --
-               bright/saturated, meant to read as solid color blocks.
-     700-tier: "bold" instances (active pagination fill, etc.) -- paired
-               with dark text (see .pagination below), not white, since a
-               bright accent + near-black text reads far more reliably than
-               bright accent + white text at these sizes. */
-  --state-info-500:    #38bdf8;
-  --state-info-700:    #0ea5e9;
-  --state-stalled-500: #fbbf24;
-  --state-stalled-700: #f59e0b;
-  --state-working-500: #38bdf8;
-  --state-working-700: #0ea5e9;
-  --state-done-500:    #34d399;
-  --state-done-700:    #10b981;
-  --state-danger-500:  #f87171;
-  --state-danger-700:  #ef4444;
+  /* ---- Action color (buttons, links, focus) -- indigo, deliberately NOT
+     pink so actions stand out against a pink page. ---- */
+  --action:        #4338ca;   /* white text 7.6:1 */
+  --action-hover:  #3730a3;
+  --action-soft:   #e8e7fb;
+  --accent-sky:      #4338ca;
+  --accent-sky-deep: #3730a3;
 
-  /* Soft "pill on dark" tints -- matches the reference's Success/Pending/
-     Failed status pills exactly: a low-opacity tint of the state color as
-     background, the same state color (bright 400-tier) as the text. Every
-     ink value here computes well over 4.5:1 against its own soft bg (a
-     ~15%-opacity tint over near-black is still overwhelmingly dark), so
-     this reads as "obviously colored, still easily legible" rather than
-     the light-theme's inverted "800-ink-on-100-bg" pairing. */
-  --state-danger-soft: rgba(239, 68, 68, .16);
-  --state-danger-ink:  #f87171;
-  --state-warn-soft:   rgba(245, 158, 11, .16);
-  --state-warn-ink:    #fbbf24;
-  --state-warn-soft-2: rgba(234, 179, 8, .16);
-  --state-warn-ink-2:  #facc15;
-  --state-done-soft:   rgba(16, 185, 129, .16);
-  --state-done-ink:    #34d399;
+  /* ---- State band ---- */
+  --state-info-500:    #3b82f6;
+  --state-info-700:    #1d4ed8;
+  --state-stalled-500: #f59e0b;
+  --state-stalled-700: #b45309;
+  --state-working-500: #3b82f6;
+  --state-working-700: #1d4ed8;
+  --state-done-500:    #14b8a6;
+  --state-done-700:    #0f766e;
+  --state-danger-500:  #ef4444;
+  --state-danger-700:  #b91c1c;
 
-  /* ---- Elevation -- shadows read as pure darkness against black, so
-     elevation is carried mostly by the border + a very subtle glow instead
-     of a drop shadow (see --card-shadow-lift, used on hover). ---- */
-  --card-shadow:      0 1px 2px rgba(0, 0, 0, .4);
-  --card-shadow-lift: 0 8px 24px rgba(0, 0, 0, .5), 0 0 0 1px rgba(34, 211, 238, .15);
+  /* Soft pills: 100-tier bg + 800-tier ink (all >= 4.5:1). */
+  --state-danger-soft: #fde4e4;
+  --state-danger-ink:  #991b1b;
+  --state-warn-soft:   #fef1d6;
+  --state-warn-ink:    #92400e;
+  --state-warn-soft-2: #fef6c7;
+  --state-warn-ink-2:  #854d0e;
+  --state-done-soft:   #d5f5ef;
+  --state-done-ink:    #115e59;
 
-  /* ---- Radius scale (matches DESIGN.md frontmatter) ---- */
-  --radius-sm:   4px;
-  --radius-md:   8px;
-  --radius-lg:   12px;
-  --radius-xl:   14px;
-  --radius-pill: 20px;
+  --card-shadow:      0 1px 2px rgba(15, 23, 42, .05), 0 2px 10px rgba(15, 23, 42, .05);
+  --card-shadow-lift: 0 8px 24px rgba(15, 23, 42, .12);
 
-  /* ---- Z-index scale (semantic, no arbitrary 999/9999) ---- */
+  --radius-sm:   6px;
+  --radius-md:   10px;
+  --radius-lg:   16px;
+  --radius-xl:   20px;
+  --radius-pill: 999px;
+
   --z-sticky:         100;
-  --z-mobile-topbar: 1030;  /* Bootstrap-aligned */
+  --z-mobile-topbar: 1030;
 }
 
 html, body {
@@ -103,15 +90,9 @@ html, body {
   color: var(--body-text);
 }
 
-/* --- Bootstrap dark-mode variable overrides ---
-   base.html sets data-bs-theme="dark" on <html>, which switches every
-   Bootstrap component this file doesn't explicitly re-skin (modals,
-   dropdowns, offcanvas, alerts, forms, the default table) onto Bootstrap
-   5.3's own built-in dark palette -- a generic dark gray, not this app's
-   specific near-black + cyan identity. These overrides point Bootstrap's
-   own CSS variables at our tokens instead, so the untouched-by-us
-   components match everything else on the page exactly. */
-[data-bs-theme="dark"] {
+/* Point Bootstrap's own variables at our tokens so untouched components
+   (modals, dropdowns, alerts, list groups) share the same palette. */
+:root {
   --bs-body-bg: var(--content-bg);
   --bs-body-color: var(--body-text);
   --bs-emphasis-color: var(--ink);
@@ -120,143 +101,222 @@ html, body {
   --bs-border-color-translucent: var(--hairline);
   --bs-tertiary-bg: var(--surface-soft);
   --bs-secondary-bg: var(--surface-hover);
+  --bs-link-color: var(--action);
+  --bs-link-color-rgb: 67, 56, 202;
+  --bs-link-hover-color: var(--action-hover);
+  --bs-primary: #4338ca;
+  --bs-primary-rgb: 67, 56, 202;
+}
+.card, .modal-content, .dropdown-menu, .list-group-item, .offcanvas, .popover {
   --bs-card-bg: var(--surface);
-  --bs-card-color: var(--body-text);
-  --bs-card-border-color: var(--hairline);
   --bs-modal-bg: var(--surface);
-  --bs-modal-color: var(--body-text);
   --bs-dropdown-bg: var(--surface);
-  --bs-dropdown-color: var(--body-text);
-  --bs-dropdown-border-color: var(--hairline);
-  --bs-dropdown-link-color: var(--body-text);
-  --bs-dropdown-link-hover-bg: var(--surface-hover);
-  --bs-dropdown-link-hover-color: var(--ink);
-  --bs-table-color: var(--body-text);
-  --bs-table-bg: transparent;
-  --bs-table-striped-bg: var(--surface-hover);
-  --bs-table-hover-bg: var(--surface-hover);
-  --bs-table-border-color: var(--hairline);
-  --bs-link-color: var(--accent-sky);
-  --bs-link-hover-color: var(--accent-sky-deep);
   --bs-list-group-bg: var(--surface);
-  --bs-list-group-color: var(--body-text);
-  --bs-list-group-border-color: var(--hairline);
-  --bs-list-group-action-hover-bg: var(--surface-hover);
   --bs-offcanvas-bg: var(--sidebar-bg);
+  --bs-popover-bg: var(--surface);
+}
+.modal-content { border: 1px solid var(--hairline); border-radius: var(--radius-lg); }
+.table { --bs-table-bg: transparent; --bs-table-color: var(--body-text); --bs-table-hover-bg: var(--surface-hover); --bs-table-border-color: var(--hairline); }
+
+/* Buttons: indigo primary (not pink), soft rounded shape. */
+.btn { border-radius: var(--radius-md); font-weight: 500; }
+.btn-primary {
+  --bs-btn-bg: var(--action); --bs-btn-border-color: var(--action);
+  --bs-btn-hover-bg: var(--action-hover); --bs-btn-hover-border-color: var(--action-hover);
+  --bs-btn-active-bg: var(--action-hover); --bs-btn-active-border-color: var(--action-hover);
+  --bs-btn-disabled-bg: var(--action); --bs-btn-disabled-border-color: var(--action);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, .12);
+}
+.btn-outline-primary {
+  --bs-btn-color: var(--action); --bs-btn-border-color: #c7c4f2;
+  --bs-btn-hover-bg: var(--action); --bs-btn-hover-border-color: var(--action); --bs-btn-hover-color: #fff;
+  --bs-btn-active-bg: var(--action-hover); --bs-btn-active-border-color: var(--action-hover);
+}
+.btn-light, .btn-outline-secondary {
+  --bs-btn-bg: var(--surface); --bs-btn-color: var(--body-text); --bs-btn-border-color: var(--hairline);
+  --bs-btn-hover-bg: var(--surface-hover); --bs-btn-hover-color: var(--ink); --bs-btn-hover-border-color: #e3c6d4;
 }
 
-/* Explicit form-control skin, not left to Bootstrap's own dark-mode
-   default -- that defaults a form control's background to --bs-body-bg
-   (the PAGE background), which would make an input sitting inside a card
-   blend into the page behind the card instead of reading as its own
-   distinct field. --surface-soft is one step lighter than the page, same
-   role it already played for readonly fields on the light theme. Focus
-   ring uses the app's own cyan accent instead of Bootstrap's default blue
-   ring, so it matches every other focus/hover accent on the page. */
 .form-control, .form-select {
-  background-color: var(--surface-soft);
-  border-color: var(--hairline);
+  background-color: #fffdfe;
+  border-color: #ead3df;
   color: var(--body-text);
+  border-radius: var(--radius-md);
 }
 .form-control:focus, .form-select:focus {
-  background-color: var(--surface-soft);
-  border-color: var(--accent-sky);
+  background-color: #fffdfe;
+  border-color: var(--action);
   color: var(--body-text);
-  box-shadow: 0 0 0 .25rem rgba(34, 211, 238, .18);
+  box-shadow: 0 0 0 .22rem rgba(67, 56, 202, .15);
 }
-.form-control::placeholder { color: var(--muted); opacity: 1; }
-.form-control:disabled, .form-select:disabled { background-color: var(--surface); color: var(--muted); }
-.input-group-text { background-color: var(--surface-soft); border-color: var(--hairline); color: var(--muted); }
-.form-check-input { background-color: var(--surface-soft); border-color: var(--hairline); }
-.form-check-input:checked { background-color: var(--accent-sky-deep); border-color: var(--accent-sky-deep); }
-.form-check-input:focus { box-shadow: 0 0 0 .25rem rgba(34, 211, 238, .18); }
+.form-control::placeholder { color: #8f7f94; opacity: 1; }
+.form-control:disabled, .form-select:disabled { background-color: var(--surface-soft); color: var(--muted); }
+.input-group-text { background-color: var(--surface-soft); border-color: #ead3df; color: var(--muted); }
+.form-check-input { background-color: #fffdfe; border-color: #d9bccb; }
+.form-check-input:checked { background-color: var(--action); border-color: var(--action); }
+.form-check-input:focus { box-shadow: 0 0 0 .22rem rgba(67, 56, 202, .15); }
 
 /* --- Sidebar layout --- */
 .layout { display: flex; min-height: 100vh; }
 
 .sidebar {
-  width: 240px;
-  background: linear-gradient(180deg, var(--sidebar-bg) 0%, var(--sidebar-bg-deep) 100%);
+  width: 264px;
+  background: var(--sidebar-bg);
   color: var(--sidebar-fg);
   padding: 18px 14px;
   position: sticky; top: 0; height: 100vh;
   display: flex; flex-direction: column;
+  border-right: 1px solid var(--hairline);
+  box-shadow: 2px 0 14px rgba(15, 23, 42, .04);
 }
 .sidebar .brand {
-  font-size: 1.05rem; font-weight: 600; color: #fff;
-  padding: 6px 10px 18px; border-bottom: 1px solid rgba(255,255,255,.08);
-  display: flex; align-items: center; gap: 10px;
+  font-size: 1.05rem; font-weight: 700; color: var(--ink);
+  padding: 4px 6px 16px; border-bottom: 1px solid var(--hairline);
+  display: flex; align-items: center; gap: 12px;
   text-decoration: none;
-  transition: opacity 120ms ease;
 }
-.sidebar .brand:hover { color: #fff; opacity: 0.85; text-decoration: none; }
-.sidebar .brand:focus-visible {
-  outline: 2px solid var(--accent-sky);
-  outline-offset: 2px;
-  border-radius: 4px;
+.sidebar .brand:hover { color: var(--ink); text-decoration: none; }
+.sidebar .brand:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; border-radius: 6px; }
+.sidebar .brand > i {
+  width: 44px; height: 44px; flex-shrink: 0; border-radius: 12px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 1.35rem; color: #fff; background: var(--hero-grad);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, .12);
 }
-.sidebar .brand i { font-size: 1.4rem; color: var(--accent-sky); }
 
-.sidebar .nav { margin-top: 14px; gap: 4px; flex: 1; }
+.sidebar .nav { margin-top: 10px; gap: 2px; flex: 1; flex-wrap: nowrap; overflow-y: auto; }
+.sidebar .nav-group {
+  font-size: .875rem; font-weight: 600; color: #7c6782;
+  padding: 12px 10px 4px;
+}
 .sidebar .nav-link {
-  color: var(--sidebar-fg); padding: 9px 12px; border-radius: var(--radius-md);
-  font-weight: 500; display: flex; align-items: center; gap: 10px;
+  color: var(--sidebar-fg); padding: 6px 10px; border-radius: var(--radius-md);
+  font-weight: 500; display: flex; align-items: center; gap: 12px;
 }
-.sidebar .nav-link i { width: 18px; text-align: center; }
-.sidebar .nav-link:hover { background: rgba(255,255,255,.06); color: #fff; }
-/* Dark text, not white -- computed contrast for white-on-cyan-gradient was
-   ~1.8:1 at the gradient's lighter stop (a bright cyan fill needs dark
-   text to stay legible, the same reasoning as the KPI icon tiles staying
-   white-on-SATURATED-500 rather than white-on-light-cyan). ~5.4:1+ across
-   the whole gradient with this near-black value. */
-.sidebar .nav-link.active { background: var(--sidebar-active-tint); color: #04141c; font-weight: 600; }
-.sidebar .nav-link.active i { color: #04141c; }
+.sidebar .nav-ico {
+  width: 34px; height: 34px; flex-shrink: 0; border-radius: 10px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 1.02rem; color: #fff; background: #8b7d92;
+}
+.sidebar .nav-link:hover { background: var(--surface-hover); color: var(--ink); }
+.sidebar .nav-link.active {
+  background: var(--sidebar-active-tint); color: var(--pink-700); font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--pink-500);
+}
 
-/* Sidebar pending-approval badge -- the parent nav-link auto-routes to
-   /assets/inbox when count > 0 (single anchor, no nesting). Badge styling
-   keeps the count from overflowing the narrow sidebar. */
+/* Colored icon tiles (one hue per menu, like the reference). White glyph on
+   a saturated 600-tier fill: every pair below is >= 4.5:1. */
+.ico-rose   { background: linear-gradient(135deg, #e0457b, #be185d) !important; color: #fff !important; }
+.ico-plum   { background: linear-gradient(135deg, #8e4aa8, #6b2c69) !important; color: #fff !important; }
+.ico-teal   { background: linear-gradient(135deg, #14a394, #0f766e) !important; color: #fff !important; }
+.ico-sky    { background: linear-gradient(135deg, #1f8fe0, #1d63c9) !important; color: #fff !important; }
+.ico-coral  { background: linear-gradient(135deg, #f0705a, #c2410c) !important; color: #fff !important; }
+.ico-amber  { background: linear-gradient(135deg, #f0a422, #b45309) !important; color: #fff !important; }
+.ico-lime   { background: linear-gradient(135deg, #68a93b, #3f7d1f) !important; color: #fff !important; }
+.ico-red    { background: linear-gradient(135deg, #e5484d, #b91c1c) !important; color: #fff !important; }
+.ico-violet { background: linear-gradient(135deg, #8b7cf0, #5b4bc4) !important; color: #fff !important; }
+.ico-slate  { background: linear-gradient(135deg, #7a8699, #475569) !important; color: #fff !important; }
+.ico-indigo { background: linear-gradient(135deg, #5b53e0, #3730a3) !important; color: #fff !important; }
+
 .sidebar .nav-link .badge {
   font-size: .72rem; padding: 2px 7px; line-height: 1.2;
   min-width: 20px; text-align: center;
 }
 
-.sidebar-foot { border-top: 1px solid rgba(255,255,255,.08); padding-top: 12px; font-size: .875rem; }
+.sidebar-foot { border-top: 1px solid var(--hairline); padding-top: 12px; font-size: .875rem; }
 
-.content { flex: 1; padding: 22px 28px; max-width: calc(100vw - 240px); }
+.content { flex: 1; padding: 22px 28px; max-width: calc(100vw - 264px); }
 
 /* --- Page header --- */
+/* Every existing page's .page-header renders as the same plum->rose banner
+   as the stock pages' .page-hero, so the whole app shares one look without
+   touching each template. White-on-gradient; secondary buttons become soft
+   white pills, primary stays indigo. */
 .page-header {
-  display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 18px;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+  margin-bottom: 18px; padding: 18px 22px;
+  background: var(--hero-grad); color: #fff;
+  border-radius: var(--radius-xl);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, .10);
+  position: relative; overflow: hidden;
 }
-.page-header h1 { font-size: 1.45rem; margin: 0; font-weight: 600; color: var(--ink); }
-.page-header .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.page-header::after {
+  content: ""; position: absolute; right: -50px; top: -70px; width: 200px; height: 200px;
+  border-radius: 50%; background: rgba(255, 255, 255, .08); pointer-events: none;
+}
+.page-header h1 { font-size: 1.35rem; margin: 0; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 12px; }
+.page-header h1 > i:first-child {
+  width: 46px; height: 46px; border-radius: 13px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 1.35rem; background: rgba(255, 255, 255, .18);
+}
+.page-header .text-muted, .page-header small, .page-header p { color: rgba(255, 255, 255, .9) !important; }
+.page-header a:not(.btn) { color: #fff; }
+.page-header .actions { display: flex; gap: 8px; flex-wrap: wrap; position: relative; z-index: 1; }
+.page-header .btn:not(.btn-primary):not(.btn-danger):not(.btn-success) {
+  background: #fffbfd; color: var(--plum-700); border-color: transparent; font-weight: 600;
+}
+.page-header .btn:not(.btn-primary):not(.btn-danger):not(.btn-success):hover { background: #fff; color: var(--ink); }
+.page-header .btn-primary { box-shadow: 0 2px 10px rgba(0, 0, 0, .18); }
+.page-header .badge { position: relative; z-index: 1; }
 
 /* --- Cards --- */
 .card {
   background: var(--surface); color: var(--body-text);
-  border: 1px solid var(--hairline); box-shadow: var(--card-shadow);
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  border: 1px solid var(--hairline); border-radius: var(--radius-lg);
+  box-shadow: var(--card-shadow);
 }
-.card:hover { border-color: rgba(34, 211, 238, .2); }
-/* Card titles: visual size locked here so the heading tag underneath
-   (h2 for top-level cards, h3 for sub-section cards) carries the
-   correct semantic level without the browser's default h2/h3 sizes
-   blowing up the visual rhythm. Matches DESIGN.md `title` token
-   (1.15rem). */
-.card-title { font-weight: 600; color: #334155; font-size: 1.15rem; line-height: 1.35; margin-bottom: 0.75rem; }
+.card-title { font-weight: 600; color: var(--ink); font-size: 1.15rem; line-height: 1.35; margin-bottom: 0.75rem; }
 h3.card-title { font-size: 1rem; }
 .modal-title { font-size: 1.15rem; }
 
 /* KPI tiles on dashboard */
-.kpi { background: var(--surface); border-radius: var(--radius-lg); padding: 16px 18px; box-shadow: var(--card-shadow); }
+.kpi { background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--radius-lg); padding: 16px 18px; box-shadow: var(--card-shadow); }
 .kpi .label { color: var(--muted); font-size: .9rem; letter-spacing: .02em; }
 .kpi .value { font-size: 1.7rem; font-weight: 700; color: var(--ink); }
 .kpi .delta { font-size: .875rem; color: var(--muted); }
 
+/* Page banner (hero) -- deep plum->rose gradient with white text, the
+   reference's signature element. White stays >= 4.5:1 across the darker
+   two-thirds where the title sits. */
+.page-hero {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  padding: 20px 24px; margin-bottom: 18px;
+  background: var(--hero-grad); color: #fff;
+  border-radius: var(--radius-xl);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, .10);
+  position: relative; overflow: hidden;
+}
+.page-hero::after {
+  content: ""; position: absolute; right: -60px; top: -60px;
+  width: 220px; height: 220px; border-radius: 50%;
+  background: rgba(255, 255, 255, .08); pointer-events: none;
+}
+.page-hero.hero-teal { background: linear-gradient(120deg, #0b5f59 0%, #0f766e 55%, #14a394 100%); box-shadow: 0 10px 30px rgba(15, 23, 42, .10); }
+.page-hero.hero-sky  { background: linear-gradient(120deg, #1e3a8a 0%, #1d4ed8 55%, #1f8fe0 100%); box-shadow: 0 10px 30px rgba(15, 23, 42, .10); }
+.page-hero.hero-plum { background: linear-gradient(120deg, #3f1750 0%, #6b2c69 60%, #8e4aa8 100%); }
+.page-hero .hero-icon {
+  width: 52px; height: 52px; border-radius: 14px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 1.5rem; background: rgba(255, 255, 255, .18);
+}
+.page-hero h1, .page-hero h2 { margin: 0; font-size: 1.35rem; font-weight: 700; color: #fff; }
+.page-hero p, .page-hero small { margin: 2px 0 0; color: rgba(255, 255, 255, .92); }
+.page-hero .hero-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; position: relative; z-index: 1; }
+.page-hero .btn-hero {
+  background: #fffbfd; color: var(--plum-700); border: 0; font-weight: 600;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .12);
+}
+.page-hero .btn-hero:hover { background: #fff; color: var(--ink); }
+.page-hero .hero-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 12px; border-radius: 999px; font-size: .875rem;
+  background: rgba(255, 255, 255, .18); color: #fff;
+}
+
 /* --- Tables --- */
 .table-wrap {
-  background: var(--surface); border-radius: var(--radius-lg); padding: 0;
+  background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--radius-lg); padding: 0;
   box-shadow: var(--card-shadow); overflow: hidden;
 }
 .table-wrap .table { margin: 0; }
@@ -275,8 +335,8 @@ h3.card-title { font-size: 1rem; }
    instead of stretching the whole page. */
 .list-wrap.scrollable { max-height: 60vh; overflow-y: auto; }
 .table thead th {
-  background: var(--surface-soft); color: #475569; font-weight: 600;
-  font-size: .875rem; text-transform: uppercase; letter-spacing: .04em;
+  background: var(--surface-soft); color: #5a4860; font-weight: 600;
+  font-size: .875rem; letter-spacing: .02em;
   border-bottom: 1px solid var(--hairline); white-space: nowrap;
   position: sticky; top: 0;
 }
@@ -289,70 +349,60 @@ h3.card-title { font-size: 1rem; }
 .table .btn-group-sm .btn,
 .table .btn-sm { min-height: 36px; min-width: 36px; }
 
-/* --- Badges ---
-   Dark theme: soft translucent pill (a ~16%-opacity tint of the state hue)
-   + the same hue at bright 400-tier for text + a faint matching border --
-   the exact "Success / Pending / Failed" pill treatment the Lindgo
-   reference uses, not the light-theme's old solid-fill-plus-white-text
-   badges. A 16%-opacity tint over this app's near-black surfaces is still
-   overwhelmingly dark, so every ink value here clears WCAG AA by a wide
-   margin (computed, not eyeballed) -- these aren't the tight "just barely
-   passes" pairings the light-theme badges needed.
-
-   Font-size floor: Bootstrap's own .badge default (.75em, ~12px against a
-   16px body) undercuts this app's 14px Thai-glyph legibility floor -- these
-   badges routinely carry Thai status/priority/type labels (see /impeccable
-   audit's P0 finding), so bumped to 0.875rem here. The sidebar's own
-   numeric pending-count badge (.sidebar .nav-link .badge, below) keeps its
-   smaller, more-specific override -- digits don't lose stroke definition
-   at small sizes the way Thai glyphs do, and it sits in genuinely tight
-   sidebar chrome. */
+/* --- Badges --- soft pill: 100-tier bg + 800-tier ink (all >= 4.5:1).
+   Font-size floor 0.875rem (14px) for Thai glyphs. */
 .badge { font-size: 0.875rem; font-weight: 600; }
-.badge.bg-status-stalled    { background: rgba(245, 158, 11, .16) !important; color: #fbbf24 !important; border: 1px solid rgba(245, 158, 11, .3); }  /* งานค้าง */
-.badge.bg-status-working    { background: rgba(56, 189, 248, .16) !important; color: #38bdf8 !important; border: 1px solid rgba(56, 189, 248, .3); }  /* กำลังดำเนินการ */
-.badge.bg-status-done       { background: rgba(52, 211, 153, .16) !important; color: #34d399 !important; border: 1px solid rgba(52, 211, 153, .3); }  /* เสร็จแล้ว */
+.badge.bg-status-stalled    { background: #fef1d6 !important; color: #92400e !important; border: 1px solid #f9dc9c; }
+.badge.bg-status-working    { background: #e1ecfe !important; color: #1e40af !important; border: 1px solid #bcd3fb; }
+.badge.bg-status-done       { background: #d5f5ef !important; color: #115e59 !important; border: 1px solid #a7e6da; }
 
-.badge.bg-prio-low    { background: rgba(148, 163, 184, .16) !important; color: #94a3b8 !important; border: 1px solid rgba(148, 163, 184, .3); }
-.badge.bg-prio-normal { background: rgba(56, 189, 248, .16) !important;  color: #38bdf8 !important; border: 1px solid rgba(56, 189, 248, .3); }
-.badge.bg-prio-high   { background: rgba(245, 158, 11, .16) !important;  color: #fbbf24 !important; border: 1px solid rgba(245, 158, 11, .3); }
+.badge.bg-prio-low    { background: #eef0f4 !important; color: #374151 !important; border: 1px solid #d9dde5; }
+.badge.bg-prio-normal { background: #e1ecfe !important; color: #1e40af !important; border: 1px solid #bcd3fb; }
+.badge.bg-prio-high   { background: #fde4e4 !important; color: #991b1b !important; border: 1px solid #f6c0c0; }
 
-.badge.bg-type-PC        { background: rgba(59, 130, 246, .16) !important;  color: #60a5fa !important; border: 1px solid rgba(59, 130, 246, .3); }
-.badge.bg-type-Notebook  { background: rgba(56, 189, 248, .16) !important;  color: #38bdf8 !important; border: 1px solid rgba(56, 189, 248, .3); }
-.badge.bg-type-Server    { background: rgba(167, 139, 250, .16) !important; color: #a78bfa !important; border: 1px solid rgba(167, 139, 250, .3); }
-.badge.bg-type-Network   { background: rgba(45, 212, 191, .16) !important;  color: #2dd4bf !important; border: 1px solid rgba(45, 212, 191, .3); }
-.badge.bg-type-Monitor   { background: rgba(244, 114, 182, .16) !important; color: #f472b6 !important; border: 1px solid rgba(244, 114, 182, .3); }
-.badge.bg-type-Printer   { background: rgba(251, 146, 60, .16) !important;  color: #fb923c !important; border: 1px solid rgba(251, 146, 60, .3); }
-.badge.bg-type-UPS       { background: rgba(250, 204, 21, .16) !important;  color: #facc15 !important; border: 1px solid rgba(250, 204, 21, .3); }
-.badge.bg-type-Other     { background: rgba(148, 163, 184, .16) !important; color: #94a3b8 !important; border: 1px solid rgba(148, 163, 184, .3); }
+.badge.bg-type-PC        { background: #e1ecfe !important; color: #1e40af !important; border: 1px solid #bcd3fb; }
+.badge.bg-type-Notebook  { background: #dff3fb !important; color: #075985 !important; border: 1px solid #b4e2f5; }
+.badge.bg-type-Server    { background: #ede8fd !important; color: #5b21b6 !important; border: 1px solid #d5cafa; }
+.badge.bg-type-Network   { background: #d5f5ef !important; color: #115e59 !important; border: 1px solid #a7e6da; }
+.badge.bg-type-Monitor   { background: #fae3ee !important; color: #9d174d !important; border: 1px solid #f5c6dc; }
+.badge.bg-type-Printer   { background: #ffe8d9 !important; color: #9a3412 !important; border: 1px solid #fbcaa6; }
+.badge.bg-type-UPS       { background: #fef6c7 !important; color: #854d0e !important; border: 1px solid #f6e38a; }
+.badge.bg-type-Other     { background: #eef0f4 !important; color: #374151 !important; border: 1px solid #d9dde5; }
 
-.badge.bg-asset-Active    { background: rgba(52, 211, 153, .16) !important; color: #34d399 !important; border: 1px solid rgba(52, 211, 153, .3); }
-.badge.bg-asset-Available { background: rgba(56, 189, 248, .16) !important; color: #38bdf8 !important; border: 1px solid rgba(56, 189, 248, .3); }  /* ว่าง / รอจ่าย */
-.badge.bg-asset-Repair    { background: rgba(245, 158, 11, .16) !important; color: #fbbf24 !important; border: 1px solid rgba(245, 158, 11, .3); }
-.badge.bg-asset-Spare     { background: rgba(148, 163, 184, .16) !important; color: #94a3b8 !important; border: 1px solid rgba(148, 163, 184, .3); }
-.badge.bg-asset-Inactive  { background: rgba(100, 116, 139, .16) !important; color: #64748b !important; border: 1px solid rgba(100, 116, 139, .3); }
-.badge.bg-asset-Retired   { background: rgba(248, 113, 113, .16) !important; color: #f87171 !important; border: 1px solid rgba(248, 113, 113, .3); }
+.badge.bg-asset-Active    { background: #d5f5ef !important; color: #115e59 !important; border: 1px solid #a7e6da; }
+.badge.bg-asset-Available { background: #e1ecfe !important; color: #1e40af !important; border: 1px solid #bcd3fb; }
+.badge.bg-asset-Repair    { background: #fef1d6 !important; color: #92400e !important; border: 1px solid #f9dc9c; }
+.badge.bg-asset-Spare     { background: #eef0f4 !important; color: #374151 !important; border: 1px solid #d9dde5; }
+.badge.bg-asset-Inactive  { background: #eceaee !important; color: #4b4453 !important; border: 1px solid #d8d3dc; }
+.badge.bg-asset-Retired   { background: #fde4e4 !important; color: #991b1b !important; border: 1px solid #f6c0c0; }
+
+/* Stock status pills (วิกฤต / น้อย / ปกติ) + document-type pills */
+.badge.st-critical { background: #fde4e4 !important; color: #991b1b !important; border: 1px solid #f6c0c0; }
+.badge.st-low      { background: #fef1d6 !important; color: #92400e !important; border: 1px solid #f9dc9c; }
+.badge.st-normal   { background: #d5f5ef !important; color: #115e59 !important; border: 1px solid #a7e6da; }
+.badge.doc-in      { background: #ede8fd !important; color: #5b21b6 !important; }
+.badge.doc-out     { background: #dff3fb !important; color: #075985 !important; }
+.badge.doc-return  { background: #d5f5ef !important; color: #115e59 !important; }
+.badge.bg-soft     { background: var(--pink-100) !important; color: var(--pink-700) !important; }
 
 /* --- Login page --- */
 .login-shell {
   min-height: 100vh; display: flex; align-items: center; justify-content: center;
-  background: linear-gradient(135deg, var(--sidebar-bg) 0%, var(--sidebar-bg-deep) 100%);
+  background: var(--content-bg);
+  padding: 20px;
 }
 .login-card {
-  background: var(--surface); border: 1px solid var(--hairline); border-radius: 16px; padding: 36px 32px;
-  width: 380px; max-width: 92vw;
-  /* The single dramatic shadow in the whole system, per DESIGN.md -- on the
-     dark theme a plain shadow disappears against an already-black shell,
-     so a soft cyan glow carries the same "this floats above the page"
-     signal a shadow gave on the light theme. */
-  box-shadow: 0 20px 60px rgba(0, 0, 0, .5), 0 0 40px rgba(34, 211, 238, .08);
+  background: var(--surface); border: 1px solid var(--hairline); border-radius: 20px; padding: 36px 32px;
+  width: 400px; max-width: 92vw;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, .16);
 }
 .login-card .brand { color: var(--ink); font-weight: 700; font-size: 1.4rem; margin-bottom: 4px; }
 .login-card .subtitle { color: var(--muted); margin-bottom: 24px; }
 
 /* --- Misc --- */
-.filter-row { background: var(--surface); border-radius: var(--radius-lg); padding: 12px 14px;
+.filter-row { background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--radius-lg); padding: 12px 14px;
               box-shadow: var(--card-shadow); margin-bottom: 14px; }
-.filter-row .form-control, .filter-row .form-select { background: var(--surface-hover); }
+.filter-row .form-control, .filter-row .form-select { background-color: #fffdfe; }
 
 /* === Quick-filter chips (tickets_list, etc.) ============================ */
 .quick-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -379,8 +429,8 @@ h3.card-title { font-size: 1rem; }
      fill behind white text. #0369a1 (sky-700) is the same darker-sky
      value already proven >=4.5:1 for white text elsewhere in this file
      (badge.bg-type-Notebook) -- reused here for the same guarantee. */
-  background: #0369a1;
-  border-color: #075985;
+  background: var(--action);
+  border-color: var(--action);
   color: #fff;
   font-weight: 500;
 }
@@ -477,8 +527,9 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 .mobile-topbar {
   display: flex; align-items: center; gap: 8px;
   padding: 10px 14px;
-  background: var(--sidebar-bg);
-  color: #fff;
+  background: var(--surface);
+  color: var(--ink);
+  border-bottom: 1px solid var(--hairline);
   position: sticky; top: 0; z-index: var(--z-mobile-topbar);
   box-shadow: 0 2px 8px rgba(15,23,42,.15);
 }
@@ -486,6 +537,10 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 
 @media (max-width: 767.98px) {
   .layout { display: block; }
+  /* .sidebar's own sticky positioning would otherwise beat Bootstrap's
+     offcanvas `position: fixed` (same specificity, app.css loads later),
+     leaving the hidden drawer taking a full 100vh in the page flow. */
+  .sidebar.offcanvas-md { position: fixed; top: 0; bottom: 0; left: 0; height: 100vh; z-index: 1045; }
   .sidebar.offcanvas { width: 280px; }
   .sidebar .brand { display: none; }
   .content { max-width: 100vw; padding: 14px; }
@@ -513,18 +568,18 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   position: relative;
   transition: transform .12s ease, box-shadow .12s ease, border-color .12s ease;
 }
-.kpi:hover { transform: translateY(-1px); box-shadow: var(--card-shadow-lift); border-color: rgba(34, 211, 238, .3); }
+.kpi:hover { transform: translateY(-1px); box-shadow: var(--card-shadow-lift); border-color: var(--pink-200); }
 .kpi .icon {
   position: absolute; top: 16px; right: 16px;
   width: 40px; height: 40px; border-radius: var(--radius-md);
   display: flex; align-items: center; justify-content: center;
   font-size: 1.15rem; color: #fff;
-  background: var(--state-info-500);
+  background: var(--state-info-700);
 }
-.kpi.danger  .icon { background: var(--state-danger-500); }
-.kpi.warn    .icon { background: var(--state-stalled-500); }
-.kpi.info    .icon { background: var(--state-info-500); }
-.kpi.success .icon { background: var(--state-done-500); }
+.kpi.danger  .icon { background: var(--state-danger-700); }
+.kpi.warn    .icon { background: var(--state-stalled-700); }
+.kpi.info    .icon { background: var(--state-info-700); }
+.kpi.success .icon { background: var(--state-done-700); }
 
 /* Compact bar chart used for workload */
 .bar-row { display: grid; grid-template-columns: 130px 1fr 50px; align-items: center; gap: 10px; padding: 4px 0; }
@@ -543,12 +598,12 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   padding: 8px 14px; border-radius: var(--radius-pill); font-size: .9rem;
   background: var(--surface); box-shadow: var(--card-shadow);
   text-decoration: none; color: var(--ink);
-  border-left: 3px solid #cbd5e1;
+  border: 1px solid var(--hairline);
 }
-.alert-strip .chip.danger  { border-left-color: var(--state-danger-700); }
-.alert-strip .chip.warn    { border-left-color: var(--state-stalled-700); }
-.alert-strip .chip.info    { border-left-color: var(--state-info-700); }
-.alert-strip .chip.success { border-left-color: var(--state-done-700); }
+.alert-strip .chip.danger  { background: #fdeeee; border-color: #f6c0c0; }
+.alert-strip .chip.warn    { background: #fef6e6; border-color: #f9dc9c; }
+.alert-strip .chip.info    { background: #eaf2fe; border-color: #bcd3fb; }
+.alert-strip .chip.success { background: #e6f7f3; border-color: #a7e6da; }
 .alert-strip .chip strong { color: var(--ink); }
 .alert-strip .chip:hover { background: var(--surface-hover); }
 
@@ -578,8 +633,8 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 .inbox-banner:hover {
   text-decoration: none;
   color: var(--ink);
-  box-shadow: 0 4px 12px rgba(34, 211, 238, .15);
-  border-color: rgba(34, 211, 238, .3);
+  box-shadow: var(--card-shadow-lift);
+  border-color: var(--pink-200);
   transform: translateY(-1px);
 }
 .inbox-banner-icon {
@@ -594,8 +649,8 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 .inbox-banner-body { flex-grow: 1; min-width: 0; }
 .inbox-banner-title { font-weight: 600; font-size: 1rem; }
 .inbox-banner-title strong {
-  color: var(--accent-sky);
-  background: rgba(34, 211, 238, .12);
+  color: var(--action);
+  background: var(--action-soft);
   padding: 1px 8px;
   border-radius: 6px;
   margin: 0 2px;
@@ -903,7 +958,7 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   flex-shrink: 0;
   width: 30px; height: 30px;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--state-info-500), var(--accent-sky));
+  background: var(--hero-grad);
   color: #fff;
   font-size: 0.95rem;
   line-height: 1;
@@ -1287,7 +1342,7 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 .error-shell {
   min-height: 100vh;
   display: flex; align-items: center; justify-content: center;
-  background: linear-gradient(135deg, var(--sidebar-bg) 0%, var(--sidebar-bg-deep) 100%);
+  background: var(--content-bg);
   padding: 20px;
 }
 .error-card {
@@ -1296,7 +1351,8 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
   padding: 40px 32px;
   max-width: 480px;
   width: 100%;
-  box-shadow: 0 20px 60px rgba(0,0,0,.25);
+  border: 1px solid var(--hairline);
+  box-shadow: 0 20px 60px rgba(15, 23, 42, .14);
   text-align: center;
 }
 .error-code {
@@ -1513,12 +1569,13 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
      our near-black cards. */
   background-size: 100% 100%;
   width: 22px; height: 22px;
+  filter: invert(35%);
 }
 .dashboard-carousel .carousel-indicators {
   bottom: 8px; margin-bottom: 0;
 }
 .dashboard-carousel .carousel-indicators [data-bs-target] {
-  background-color: rgba(255, 255, 255, .25);
+  background-color: #e3c6d4;
   width: 8px; height: 8px; border-radius: 50%;
   border: none; opacity: 1; transition: all .15s;
   margin: 0 4px;
@@ -1544,14 +1601,14 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 .scroll-top-btn {
   position: fixed; right: 24px; bottom: 24px; z-index: 1040;
   width: 42px; height: 42px; border-radius: 50%; border: none;
-  background: #0369a1; color: #fff;
+  background: var(--action); color: #fff;
   display: flex; align-items: center; justify-content: center; font-size: 1.1rem;
   box-shadow: 0 4px 14px rgba(0,0,0,.25);
   opacity: 0; visibility: hidden; transform: translateY(8px);
   transition: opacity .2s, transform .2s, visibility .2s;
 }
 .scroll-top-btn.show { opacity: 1; visibility: visible; transform: translateY(0); }
-.scroll-top-btn:hover { background: #075985; }
+.scroll-top-btn:hover { background: var(--action-hover); }
 @media print {
   .scroll-top-btn { display: none !important; }
 }
@@ -1629,3 +1686,133 @@ tr.row-urgency-warn  td:first-child { box-shadow: inset 3px 0 0 var(--state-stal
 .login-card .brand,
 .mobile-topbar .brand-mini { overflow: hidden; }
 .brand-name { min-width: 0; }
+
+/* === Stock module ========================================================= */
+.text-pink { color: var(--pink-700) !important; }
+.text-warn { color: #b45309 !important; }
+.field-auto, .field-auto[readonly] {
+  background-color: #fff8e6 !important; color: var(--ink) !important;
+  border-color: #f3dfa8 !important; cursor: default; font-weight: 600;
+}
+.field-icon { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+
+.stock-thumb {
+  border-radius: 10px; object-fit: cover; border: 1px solid var(--hairline); background: var(--surface-soft);
+  display: inline-flex; align-items: center; justify-content: center; color: #b49dbb; flex-shrink: 0;
+}
+.visual-box {
+  aspect-ratio: 1 / 1; width: 100%; border-radius: var(--radius-lg);
+  background: var(--pink-50); border: 1px dashed var(--pink-200); color: #9a849f;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; overflow: hidden;
+}
+.visual-box i { font-size: 2.4rem; }
+.visual-box img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
+.visual-lg { aspect-ratio: auto; min-height: 260px; }
+
+.status-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.quick-chip.chip-critical { color: #991b1b; }
+.quick-chip.chip-low { color: #92400e; }
+.quick-chip.chip-normal { color: #115e59; }
+.quick-chip.chip-critical.active { background: #b91c1c; border-color: #b91c1c; color: #fff; }
+.quick-chip.chip-low.active { background: #b45309; border-color: #b45309; color: #fff; }
+.quick-chip.chip-normal.active { background: #0f766e; border-color: #0f766e; color: #fff; }
+
+.bulk-bar {
+  display: flex; align-items: center; gap: 12px; margin-bottom: 10px;
+  padding: 8px 14px; border-radius: var(--radius-md);
+  background: var(--action-soft); color: var(--ink);
+}
+.stock-pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.stock-pager .form-select { width: auto; }
+tr.row-inactive td { color: var(--muted); }
+tr.row-inactive td img { opacity: .5; }
+
+/* KPI cards with a colored icon tile on top (reference style) */
+.stat-card {
+  display: flex; flex-direction: column; gap: 2px; height: 100%;
+  padding: 16px; border-radius: var(--radius-lg);
+  background: var(--surface); border: 1px solid var(--hairline); box-shadow: var(--card-shadow);
+  color: var(--ink); text-decoration: none;
+  transition: transform .15s ease, box-shadow .15s ease;
+}
+.stat-card:hover { transform: translateY(-2px); box-shadow: var(--card-shadow-lift); color: var(--ink); }
+.stat-ico {
+  width: 44px; height: 44px; border-radius: 12px; margin-bottom: 10px;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 1.25rem;
+}
+.tile-plum  { background: #f1e3f3; color: #6b2c69; }
+.tile-teal  { background: #d5f5ef; color: #0f766e; }
+.tile-red   { background: #fde4e4; color: #b91c1c; }
+.tile-amber { background: #fef1d6; color: #b45309; }
+.tile-green { background: #ddf5e6; color: #15803d; }
+.tile-sky   { background: #dcecfd; color: #1d4ed8; }
+.stat-value { font-size: 1.9rem; font-weight: 700; line-height: 1.1; }
+.stat-label { font-weight: 600; color: var(--body-text); }
+.stat-sub { font-size: .875rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .stat-card { transition: none; } .stat-card:hover { transform: none; } }
+
+.chart-box { position: relative; height: 300px; margin-top: 10px; }
+
+.stock-list { list-style: none; margin: 0; padding: 0; }
+.stock-list li { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-top: 1px solid var(--hairline); }
+.stock-list li:first-child { border-top: 0; }
+.doc-ico {
+  width: 40px; height: 40px; border-radius: 12px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 1.1rem;
+}
+
+.quick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 8px; }
+.quick-tile {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  font-size: .875rem; color: var(--body-text); text-decoration: none; text-align: center;
+}
+.quick-ico {
+  width: 56px; height: 56px; border-radius: 16px;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 1.5rem;
+  box-shadow: 0 6px 14px rgba(15, 23, 42, .18);
+}
+
+.master-tabs .nav-link { border-radius: var(--radius-pill); color: var(--body-text); }
+.master-tabs .nav-link.active { background: var(--action); color: #fff; }
+.master-tabs .nav-link.active .badge { background: rgba(255, 255, 255, .2) !important; color: #fff !important; }
+#masterList tr.dragging { opacity: .45; }
+.drag-handle { cursor: grab; }
+
+.hero-greet { padding: 26px 28px; }
+.hero-greet h1 { font-size: 1.6rem; }
+
+/* === Print: reports + dashboard summary (window.print) ==================== */
+.print-only { display: none; }
+@media print {
+  @page { size: A4; margin: 12mm 10mm; }
+  body, html { background: #fff !important; color: #111 !important; }
+  .sidebar, .mobile-topbar, .app-header, .screen-only, .alert, .scroll-top-btn,
+  .filter-row, .stock-pager, .bulk-bar { display: none !important; }
+  .print-only { display: block !important; }
+  table.print-only { display: table !important; }
+  .layout { display: block; }
+  .content { max-width: none !important; padding: 0 !important; }
+  .card { box-shadow: none !important; border: 0 !important; background: #fff !important; break-inside: avoid; }
+  .chart-row > [class*="col-"] { width: 50% !important; flex: 0 0 50% !important; }
+  .chart-box { height: 230px; }
+  .pr-company { text-align: center; font-weight: 600; font-size: 13px; }
+  .pr-title { text-align: center; font-size: 18px; margin: 2px 0 10px; color: #111; }
+  .pr-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  .pr-table th { background: #9ed36a !important; color: #111; border: 1px solid #555; padding: 4px; text-align: center;
+                 -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .pr-table td { border: 1px solid #555; padding: 4px; }
+  .pr-table td.c { text-align: center; }
+  .pr-table td.b { font-weight: 700; }
+  .pr-table img { width: 28px; height: 28px; object-fit: cover; }
+  .pr-summary { font-size: 11px; margin-top: 6px; }
+  .pr-foot { text-align: right; font-size: 10px; color: #444; margin-top: 10px; }
+  .pr-kpi { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+  .pr-kpi td { border: 1px solid #555; text-align: center; padding: 4px; }
+  .pr-kpi b { display: block; font-size: 16px; }
+  .pr-kpi span { font-size: 10px; }
+}
+.table-nowrap th, .table-nowrap td { white-space: nowrap; }
+.table-nowrap td.wrap { white-space: normal; min-width: 140px; }
+.code-link { color: var(--ink); font-weight: 700; text-decoration: none; }
+.code-link:hover { color: var(--action); text-decoration: underline; }
+.table-nowrap > :not(caption) > * > * { padding-left: .5rem; padding-right: .5rem; }

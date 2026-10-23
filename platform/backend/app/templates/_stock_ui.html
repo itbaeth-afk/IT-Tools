@@ -1,0 +1,45 @@
+{# Shared bits for the stock module pages. Import with context. #}
+
+{% macro status_badge(status) -%}
+  {% if status == 'critical' %}<span class="badge st-critical"><i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i> วิกฤต</span>
+  {%- elif status == 'low' %}<span class="badge st-low"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> น้อย</span>
+  {%- else %}<span class="badge st-normal"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> ปกติ</span>{% endif %}
+{%- endmacro %}
+
+{% macro doc_badge(doc_type) -%}
+  {% if doc_type == 'in' %}<span class="badge doc-in">รับเข้า</span>
+  {%- elif doc_type == 'out' %}<span class="badge doc-out">เบิก/ยืม</span>
+  {%- else %}<span class="badge doc-return">รับคืน</span>{% endif %}
+{%- endmacro %}
+
+{# Prev/next pager + rows-per-page picker. `qs` = current filters without page/per_page. #}
+{% macro pager(pagination, qs, per_page) -%}
+<div class="stock-pager">
+  <small class="text-muted">
+    {% if pagination.showing_count %}แสดง {{ pagination.start_idx }}-{{ pagination.end_idx }} รายการ{% else %}ไม่มีรายการ{% endif %}
+  </small>
+  <div class="d-flex align-items-center gap-2">
+    <form method="get" class="d-inline">
+      {% for k, v in request.query_params.items() if k not in ('page', 'per_page') %}
+      <input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+      <select name="per_page" class="form-select form-select-sm" data-auto-submit aria-label="จำนวนต่อหน้า">
+        {% for n in (10, 25, 50, 100) %}<option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}/หน้า</option>{% endfor %}
+      </select>
+    </form>
+    <ul class="pagination pagination-sm mb-0">
+      <li class="page-item {% if not pagination.has_prev %}disabled{% endif %}">
+        <a class="page-link" href="?{{ qs }}{% if qs %}&{% endif %}page={{ pagination.prev_page }}" aria-label="หน้าก่อน"><i class="bi bi-chevron-left" aria-hidden="true"></i></a>
+      </li>
+      <li class="page-item active" aria-current="page"><span class="page-link">{{ pagination.page }}</span></li>
+      <li class="page-item {% if not pagination.has_next %}disabled{% endif %}">
+        <a class="page-link" href="?{{ qs }}{% if qs %}&{% endif %}page={{ pagination.next_page }}" aria-label="หน้าถัดไป"><i class="bi bi-chevron-right" aria-hidden="true"></i></a>
+      </li>
+    </ul>
+  </div>
+</div>
+{%- endmacro %}
+
+{% macro thumb(item, size=40) -%}
+  {% if item.image_mime %}<img src="/consumables/{{ item.id }}/image" alt="" class="stock-thumb" width="{{ size }}" height="{{ size }}" loading="lazy">
+  {%- else %}<span class="stock-thumb is-empty" style="width:{{ size }}px;height:{{ size }}px" aria-hidden="true"><i class="bi bi-image"></i></span>{% endif %}
+{%- endmacro %}

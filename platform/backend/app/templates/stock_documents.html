@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% from "_stock_ui.html" import doc_badge, pager with context %}
+{% block title %}ประวัติเอกสาร · {{ app_name }}{% endblock %}
+{% block content %}
+{% set back = '/stock/documents' ~ ('?' ~ filter_qs if filter_qs else '') %}
+<div class="page-hero">
+  <span class="hero-icon" aria-hidden="true"><i class="bi bi-file-earmark-text"></i></span>
+  <div>
+    <h1>ประวัติเอกสาร</h1>
+    <p>ค้นหา พิมพ์ แก้ไข ลบเอกสารรับ-เบิก-คืน</p>
+  </div>
+  <div class="hero-actions">
+    <a href="/stock/receive" class="btn btn-hero"><i class="bi bi-box-arrow-in-down"></i> รับเข้า</a>
+    <a href="/stock/issue" class="btn btn-hero"><i class="bi bi-cart-check"></i> เบิก/ยืม</a>
+    <a href="/stock/return" class="btn btn-hero"><i class="bi bi-arrow-counterclockwise"></i> คืน</a>
+  </div>
+</div>
+
+<form method="get" class="filter-row">
+  <div class="row g-2 align-items-end">
+    <div class="col-6 col-lg-2">
+      <label class="form-label small" for="fType">ประเภทเอกสาร</label>
+      <select class="form-select" id="fType" name="doc_type" data-auto-submit>
+        <option value="">ทั้งหมด</option>
+        {% for k, label in DOC_LABELS.items() %}<option value="{{ k }}" {% if filters.doc_type == k %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-lg-2">
+      <label class="form-label small" for="fFrom">ตั้งแต่วันที่</label>
+      <input type="date" class="form-control" id="fFrom" name="date_from" value="{{ filters.date_from }}">
+    </div>
+    <div class="col-6 col-lg-2">
+      <label class="form-label small" for="fTo">ถึงวันที่</label>
+      <input type="date" class="form-control" id="fTo" name="date_to" value="{{ filters.date_to }}">
+    </div>
+    <div class="col-6 col-lg-4">
+      <label class="form-label small" for="fQ">ค้นหา</label>
+      <input type="search" class="form-control" id="fQ" name="q" value="{{ filters.q }}" placeholder="เลขที่เอกสาร / ชื่อ / แผนก">
+    </div>
+    <div class="col-12 col-lg-2 d-flex gap-2">
+      <button class="btn btn-primary flex-fill"><i class="bi bi-search"></i> ค้นหา</button>
+      <a href="/stock/documents" class="btn btn-light" title="ล้างตัวกรอง" aria-label="ล้างตัวกรอง"><i class="bi bi-arrow-counterclockwise"></i></a>
+    </div>
+  </div>
+</form>
+
+<form method="post" action="/stock/documents/bulk-delete" id="bulkForm">
+  <input type="hidden" name="back" value="{{ back }}">
+  <div class="bulk-bar" id="bulkBar" hidden>
+    <span><strong id="bulkCount">0</strong> เอกสารที่เลือก</span>
+    <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('ลบเอกสารที่เลือก? ระบบจะปรับยอดสต็อกกลับตามเอกสาร')"><i class="bi bi-trash"></i> ลบที่เลือก</button>
+  </div>
+  <div class="table-wrap scrollable">
+    <div class="table-responsive">
+      <table class="table table-nowrap align-middle mb-0">
+        <thead><tr>
+          <th class="text-center"><input type="checkbox" class="form-check-input" id="checkAll" aria-label="เลือกทั้งหมด"></th>
+          <th>เลขที่เอกสาร</th><th>ประเภท</th><th>วันที่ทำรายการ</th><th>แผนก</th><th>ผู้ทำรายการ</th>
+          <th class="text-end">รายการ</th><th class="text-end">จำนวนรวม</th><th>หมายเหตุ</th><th>บันทึกโดย</th><th class="text-end">จัดการ</th>
+        </tr></thead>
+        <tbody>
+          {% for d in docs %}
+          <tr>
+            <td class="text-center"><input type="checkbox" class="form-check-input row-check" name="ids" value="{{ d.id }}" aria-label="เลือก {{ d.doc_no }}"></td>
+            <td class="fw-bold">{{ d.doc_no }}</td>
+            <td>{{ doc_badge(d.doc_type) }}</td>
+            <td class="text-nowrap">{{ d.doc_date | thdate }}</td>
+            <td>{{ d.department or '-' }}</td>
+            <td>{{ d.person or '-' }}</td>
+            <td class="text-end">{{ d.lines|length }}</td>
+            <td class="text-end fw-bold">{{ d.lines|sum(attribute='qty') }}</td>
+            <td class="wrap"><small>{{ d.note or '-' }}</small></td>
+            <td><small class="text-muted">{{ d.created_by or '-' }}</small></td>
+            <td class="text-end text-nowrap">
+              <a class="btn btn-sm btn-light" href="/stock/documents/{{ d.id }}/print" target="_blank" rel="noopener" title="พิมพ์" aria-label="พิมพ์ {{ d.doc_no }}"><i class="bi bi-printer"></i></a>
+              <a class="btn btn-sm btn-outline-primary" href="/stock/documents/{{ d.id }}/edit" title="แก้ไข" aria-label="แก้ไข {{ d.doc_no }}"><i class="bi bi-pencil"></i></a>
+              <button type="button" class="btn btn-sm btn-light text-danger" title="ลบ" aria-label="ลบ {{ d.doc_no }}" onclick="deleteDoc({{ d.id }}, '{{ d.doc_no }}')"><i class="bi bi-trash"></i></button>
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="11"><div class="empty-state"><i class="bi bi-file-earmark empty-icon" aria-hidden="true"></i><p class="empty-title">ไม่พบเอกสาร</p><p class="empty-hint">ลองเปลี่ยนตัวกรอง หรือสร้างเอกสารใหม่จากปุ่มด้านบน</p></div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</form>
+{{ pager(pagination, filter_qs | replace('per_page=' ~ filters.per_page, ''), filters.per_page) }}
+<form method="post" id="rowActionForm" hidden><input type="hidden" name="back" value="{{ back }}"></form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const checks = () => [...document.querySelectorAll('.row-check')];
+  const bar = document.getElementById('bulkBar');
+  const refresh = () => {
+    const n = checks().filter(c => c.checked).length;
+    bar.hidden = n === 0;
+    document.getElementById('bulkCount').textContent = n;
+  };
+  document.getElementById('checkAll').addEventListener('change', (e) => { checks().forEach(c => { c.checked = e.target.checked; }); refresh(); });
+  document.addEventListener('change', (e) => { if (e.target.classList.contains('row-check')) refresh(); });
+  const rowForm = document.getElementById('rowActionForm');
+  window.deleteDoc = (id, no) => {
+    if (!confirm(`ลบเอกสาร ${no}?\nระบบจะปรับยอดสต็อกกลับตามรายการในเอกสาร`)) return;
+    rowForm.action = `/stock/documents/${id}/delete`;
+    rowForm.requestSubmit();
+  };
+})();
+</script>
+{% endblock %}

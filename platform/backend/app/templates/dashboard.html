@@ -570,7 +570,7 @@ const trendOpts = (range) => {
   const d = CHART.trend[range];
   const isMonthly = range === '12m';
   return {
-    theme: { mode: 'dark' },
+    theme: { mode: 'light' },
     chart: {
       type: 'area', height: 270,
       background: 'transparent',
@@ -633,7 +633,7 @@ const STATUS_COLORS = {
 };
 const statusData = CHART.asset_status.filter(d => d.value > 0);
 new ApexCharts(document.getElementById('chart-asset-status'), {
-  theme: { mode: 'dark' },
+  theme: { mode: 'light' },
   chart: { type: 'donut', height: 320, background: 'transparent', fontFamily: 'Sarabun, system-ui, sans-serif' },
   series: statusData.map(d => d.value),
   labels: statusData.map(d => d.name),
@@ -667,7 +667,7 @@ const TYPE_COLORS = {
 };
 const typeData = CHART.asset_type.filter(d => d.value > 0);
 new ApexCharts(document.getElementById('chart-asset-type'), {
-  theme: { mode: 'dark' },
+  theme: { mode: 'light' },
   chart: { type: 'bar', height: 320, toolbar: { show: false }, background: 'transparent',
            fontFamily: 'Sarabun, system-ui, sans-serif',
            animations: { speed: 500 },
@@ -722,7 +722,7 @@ function showDrilldown(title, unit, breakdown) {
   } else {
     el.innerHTML = '';
     drilldownChart = new ApexCharts(el, {
-      theme: { mode: 'dark' },
+      theme: { mode: 'light' },
       chart: { type: 'bar', height: Math.max(240, breakdown.length * 46), toolbar: { show: false },
                background: 'transparent', fontFamily: 'Sarabun, system-ui, sans-serif' },
       series: [{ name: 'จำนวน', data: breakdown.map(d => d.value) }],
@@ -744,7 +744,7 @@ function showDrilldown(title, unit, breakdown) {
 const branchData = CHART.by_branch.filter(d => d.value > 0);
 if (branchData.length) {
   new ApexCharts(document.getElementById('chart-branch'), {
-    theme: { mode: 'dark' },
+    theme: { mode: 'light' },
     chart: { type: 'bar', height: 320, toolbar: { show: false }, background: 'transparent',
              fontFamily: 'Sarabun, system-ui, sans-serif',
              animations: { speed: 500 },
@@ -783,7 +783,7 @@ if (branchData.length) {
 const claimData = CHART.claim_time_by_staff;
 if (claimData.length) {
   new ApexCharts(document.getElementById('chart-claim-time'), {
-    theme: { mode: 'dark' },
+    theme: { mode: 'light' },
     chart: { type: 'bar', height: Math.max(280, claimData.length * 50), toolbar: { show: false },
              background: 'transparent', fontFamily: 'Sarabun, system-ui, sans-serif', animations: { speed: 500 } },
     series: [{ name: 'ชั่วโมง', data: claimData.map(d => d.value) }],

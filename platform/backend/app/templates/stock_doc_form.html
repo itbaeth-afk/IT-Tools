@@ -1,0 +1,271 @@
+{% extends "base.html" %}
+{% block title %}{{ meta.title }} · {{ app_name }}{% endblock %}
+{% block content %}
+{% set is_out = doc_type == 'out' %}
+<div class="page-hero {{ meta.tone }}">
+  <span class="hero-icon" aria-hidden="true"><i class="bi {{ meta.icon }}"></i></span>
+  <div>
+    <h1>{% if doc %}แก้ไขเอกสาร {{ doc.doc_no }}{% else %}{{ meta.hero }}{% endif %}</h1>
+    <p>{{ meta.sub }}</p>
+  </div>
+  <div class="hero-actions">
+    <a href="/stock/documents" class="btn btn-hero"><i class="bi bi-file-earmark-text"></i> ประวัติเอกสาร</a>
+  </div>
+</div>
+
+{% if error %}<div class="alert alert-danger" role="alert"><i class="bi bi-exclamation-triangle-fill"></i> {{ error }}</div>{% endif %}
+
+<form method="post" action="/stock/documents/save" id="docForm" novalidate>
+  <input type="hidden" name="doc_type" value="{{ doc_type }}">
+  <input type="hidden" name="doc_id" value="{{ doc.id if doc else '' }}">
+  <input type="hidden" name="lines_json" id="linesJson" value="{{ lines_json }}">
+
+  <div class="row g-3">
+    <div class="col-12 col-xl-9">
+      <div class="card">
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-6">
+              <label class="form-label" for="docDate">วันที่ทำรายการ</label>
+              <input type="date" class="form-control" id="docDate" name="doc_date" value="{{ values.doc_date }}" required>
+              <div class="form-help text-pink" id="docDateTh"></div>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="docNo">เลขที่เอกสาร</label>
+              <input class="form-control field-auto" id="docNo" value="{{ doc_no }}" readonly tabindex="-1">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="department">แผนก</label>
+              <input class="form-control" id="department" name="department" list="deptList" value="{{ values.department }}" placeholder="เลือกหรือพิมพ์แผนก" autocomplete="off">
+              <datalist id="deptList">{% for d in departments %}<option value="{{ d }}">{% endfor %}</datalist>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="person">{{ meta.person_label }} <span class="text-danger">*</span></label>
+              <input class="form-control" id="person" name="person" list="peopleList" value="{{ values.person }}" placeholder="เลือกหรือพิมพ์ชื่อ" required autocomplete="off">
+              <datalist id="peopleList">{% for p in people %}<option value="{{ p }}">{% endfor %}</datalist>
+              <div class="invalid-feedback">กรุณาระบุชื่อ</div>
+            </div>
+            <div class="col-12">
+              <label class="form-label" for="note">หมายเหตุเอกสาร</label>
+              <input class="form-control" id="note" name="note" value="{{ values.note }}" placeholder="หมายเหตุ (ถ้ามี)">
+            </div>
+          </div>
+
+          <hr class="my-4">
+
+          <div class="row g-3 line-entry">
+            <div class="col-md-6">
+              <label class="form-label" for="itemSearch">อุปกรณ์ <span class="text-danger">*</span></label>
+              <div class="position-relative">
+                <input class="form-control pe-5" id="itemSearch" list="itemList" placeholder="พิมพ์รหัสหรือชื่อ หรือเลือกจากรายการ" autocomplete="off">
+                <i class="bi bi-search field-icon" aria-hidden="true"></i>
+              </div>
+              <datalist id="itemList"></datalist>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="partName">ชื่ออุปกรณ์</label>
+              <input class="form-control field-auto" id="partName" placeholder="แสดงอัตโนมัติ" readonly tabindex="-1">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="qty">จำนวน <span class="text-danger">*</span></label>
+              <input type="number" min="1" class="form-control" id="qty" placeholder="0">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="unit">หน่วย <span class="text-danger">*</span></label>
+              <select class="form-select" id="unit">
+                <option value="">-- หน่วย --</option>
+                {% for u in units %}<option value="{{ u }}">{{ u }}</option>{% endfor %}
+              </select>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="stockLeft">คงเหลือในคลัง</label>
+              <input class="form-control field-auto" id="stockLeft" value="-" readonly tabindex="-1">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="lineNote">หมายเหตุรายการ</label>
+              <input class="form-control" id="lineNote">
+            </div>
+            {% if is_out %}
+            <div class="col-12">
+              <div class="form-help" id="borrowKind" aria-live="polite">เลือกอุปกรณ์เพื่อดูประเภทการเบิก</div>
+            </div>
+            {% endif %}
+            <div class="col-12 d-flex justify-content-end gap-2">
+              <span class="me-auto text-danger small align-self-center" id="lineError" role="alert"></span>
+              <button type="button" class="btn btn-light" id="clearLine"><i class="bi bi-eraser"></i> ล้างช่อง</button>
+              <button type="button" class="btn btn-primary" id="addLine"><i class="bi bi-plus-lg"></i> เพิ่มรายการ</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="col-12 col-xl-3">
+      <div class="card h-100">
+        <div class="card-body">
+          <h2 class="card-title h6">รูปอุปกรณ์</h2>
+          <div class="visual-box visual-lg" id="visual"><i class="bi bi-image" aria-hidden="true"></i><span>ยังไม่มีรูป</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card mt-3">
+    <div class="card-body">
+      <div class="d-flex align-items-center justify-content-between mb-2">
+        <h2 class="card-title mb-0">รายการในเอกสาร <span class="badge bg-soft ms-1" id="lineCount">0</span></h2>
+        <span class="text-muted">รวม <strong id="lineTotal">0</strong> หน่วย</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table align-middle mb-0">
+          <thead>
+            <tr><th>#</th><th>รหัส</th><th>ชื่ออุปกรณ์</th><th class="text-end">จำนวน</th><th>หน่วย</th>
+              {% if is_out %}<th class="text-end">คงเหลือหลังเบิก</th><th>ประเภท</th>{% endif %}<th>หมายเหตุ</th><th></th></tr>
+          </thead>
+          <tbody id="lineBody"></tbody>
+        </table>
+      </div>
+      <div class="d-flex justify-content-end gap-2 mt-3">
+        <a href="{{ '/stock/documents' if doc else request.url.path }}" class="btn btn-light btn-lg">ยกเลิก</a>
+        <button type="submit" class="btn btn-primary btn-lg" id="saveBtn">
+          <i class="bi bi-save"></i> {% if is_out %}บันทึกและพิมพ์ใบเบิก{% else %}บันทึกเอกสาร{% endif %}
+        </button>
+      </div>
+    </div>
+  </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const ITEMS = JSON.parse({{ items_json | tojson }});
+  const IS_OUT = {{ 'true' if is_out else 'false' }};
+  // When editing, quantities already deducted by this document count as available again.
+  const ORIGINAL = JSON.parse({{ lines_json | tojson }});
+  const editing = {{ 'true' if doc else 'false' }};
+  const byId = Object.fromEntries(ITEMS.map(i => [i.id, i]));
+  let lines = ORIGINAL.map(l => ({ ...l, consumable_id: Number(l.consumable_id), qty: Number(l.qty) }));
+
+  const $ = (id) => document.getElementById(id);
+  const list = $('itemList');
+  ITEMS.forEach(i => {
+    const o = document.createElement('option');
+    o.value = (i.code ? i.code + ' — ' : '') + i.name;
+    list.appendChild(o);
+  });
+  const TH_MONTHS = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
+  function showThDate() {
+    const v = $('docDate').value;
+    if (!v) { $('docDateTh').textContent = ''; return; }
+    const [y, m, d] = v.split('-').map(Number);
+    $('docDateTh').textContent = `${d} ${TH_MONTHS[m - 1]} ${y + 543}`;
+  }
+  $('docDate').addEventListener('change', showThDate);
+  showThDate();
+
+  let current = null;
+  function originalQty(id) {
+    return editing && IS_OUT ? ORIGINAL.filter(l => Number(l.consumable_id) === id).reduce((a, l) => a + Number(l.qty), 0) : 0;
+  }
+  function available(id) {
+    const it = byId[id];
+    if (!it) return 0;
+    const used = lines.filter(l => l.consumable_id === id).reduce((a, l) => a + l.qty, 0);
+    return it.stock + originalQty(id) - (IS_OUT ? used : -used);
+  }
+  function pick(it) {
+    current = it;
+    $('partName').value = it ? it.name : '';
+    $('stockLeft').value = it ? `${it.stock} ${it.unit}` : '-';
+    if (it) {
+      const unit = $('unit');
+      if (![...unit.options].some(o => o.value === it.unit)) unit.add(new Option(it.unit, it.unit));
+      unit.value = it.unit;
+    }
+    $('visual').innerHTML = it && it.image
+      ? `<img src="${it.image}" alt="">`
+      : '<i class="bi bi-image" aria-hidden="true"></i><span>ยังไม่มีรูป</span>';
+    if ($('borrowKind')) {
+      $('borrowKind').innerHTML = !it ? 'เลือกอุปกรณ์เพื่อดูประเภทการเบิก'
+        : it.returnable ? '<span class="badge doc-return">ยืม-คืน</span> อุปกรณ์นี้ต้องคืน — จะแสดงในเมนูคืนอุปกรณ์'
+        : '<span class="badge doc-out">เบิกใช้</span> อุปกรณ์นี้เบิกไปใช้ ไม่ต้องคืน';
+    }
+  }
+  $('itemSearch').addEventListener('input', (e) => {
+    const v = e.target.value.trim().toLowerCase();
+    const it = ITEMS.find(i => ((i.code ? i.code + ' — ' : '') + i.name).toLowerCase() === v)
+      || ITEMS.find(i => i.code && i.code.toLowerCase() === v);
+    pick(it || null);
+  });
+  function clearLine() {
+    ['itemSearch', 'qty', 'lineNote'].forEach(id => { $(id).value = ''; });
+    $('unit').value = '';
+    $('lineError').textContent = '';
+    pick(null);
+  }
+  $('clearLine').addEventListener('click', clearLine);
+
+  function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function render() {
+    const body = $('lineBody');
+    if (!lines.length) {
+      body.innerHTML = `<tr><td colspan="9"><div class="empty-state py-3"><i class="bi bi-cart empty-icon" aria-hidden="true"></i><p class="empty-hint">ยังไม่มีรายการ — เลือกอุปกรณ์ด้านบนแล้วกด "เพิ่มรายการ"</p></div></td></tr>`;
+    } else {
+      body.innerHTML = lines.map((l, i) => {
+        const it = byId[l.consumable_id] || { code: '?', name: '(อุปกรณ์ถูกปิดใช้งาน)', stock: 0 };
+        const after = IS_OUT ? `<td class="text-end">${available(l.consumable_id)}</td>
+          <td>${it.returnable ? '<span class="badge doc-return">ยืม-คืน</span>' : '<span class="badge doc-out">เบิกใช้</span>'}</td>` : '';
+        return `<tr><td>${i + 1}</td><td class="fw-semibold">${esc(it.code)}</td><td>${esc(it.name)}</td>
+          <td class="text-end"><input type="number" min="1" class="form-control form-control-sm qty-edit" data-i="${i}" value="${l.qty}" aria-label="จำนวน"></td>
+          <td>${esc(l.unit)}</td>${after}<td><small>${esc(l.note)}</small></td>
+          <td class="text-end"><button type="button" class="btn btn-sm btn-light text-danger" data-del="${i}" aria-label="ลบรายการ"><i class="bi bi-x-lg"></i></button></td></tr>`;
+      }).join('');
+    }
+    $('lineCount').textContent = lines.length;
+    $('lineTotal').textContent = lines.reduce((a, l) => a + l.qty, 0);
+    $('linesJson').value = JSON.stringify(lines);
+  }
+  $('lineBody').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-del]');
+    if (b) { lines.splice(Number(b.dataset.del), 1); render(); }
+  });
+  $('lineBody').addEventListener('change', (e) => {
+    if (!e.target.classList.contains('qty-edit')) return;
+    const l = lines[Number(e.target.dataset.i)];
+    const q = parseInt(e.target.value, 10);
+    if (!(q > 0)) { e.target.value = l.qty; return; }
+    const old = l.qty; l.qty = q;
+    if (IS_OUT && available(l.consumable_id) < 0) { l.qty = old; alert('สต็อกไม่พอ'); }
+    render();
+  });
+  $('addLine').addEventListener('click', () => {
+    const err = $('lineError');
+    const qty = parseInt($('qty').value, 10);
+    if (!current) { err.textContent = 'กรุณาเลือกอุปกรณ์จากรายการ'; $('itemSearch').focus(); return; }
+    if (!(qty > 0)) { err.textContent = 'กรุณาระบุจำนวนมากกว่า 0'; $('qty').focus(); return; }
+    if (!$('unit').value) { err.textContent = 'กรุณาเลือกหน่วย'; $('unit').focus(); return; }
+    if (IS_OUT && available(current.id) - qty < 0) {
+      err.textContent = `สต็อกไม่พอ (เหลือ ${available(current.id)} ${current.unit})`; return;
+    }
+    const note = $('lineNote').value.trim();
+    const same = lines.find(l => l.consumable_id === current.id && l.unit === $('unit').value && (l.note || '') === note);
+    if (same) same.qty += qty;
+    else lines.push({ consumable_id: current.id, qty, unit: $('unit').value, note });
+    render();
+    clearLine();
+    $('itemSearch').focus();
+  });
+  $('qty').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('addLine').click(); } });
+  $('docForm').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type !== 'submit') e.preventDefault();
+  });
+  $('docForm').addEventListener('submit', (e) => {
+    const person = $('person');
+    person.classList.toggle('is-invalid', !person.value.trim());
+    if (!person.value.trim()) { e.preventDefault(); person.focus(); return; }
+    if (!lines.length) { e.preventDefault(); $('lineError').textContent = 'กรุณาเพิ่มอย่างน้อย 1 รายการ'; return; }
+  });
+  render();
+})();
+</script>
+{% endblock %}

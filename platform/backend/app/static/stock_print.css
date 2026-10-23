@@ -1,0 +1,45 @@
+/* Printable stock forms (ใบขอเบิก / ใบรับเข้า / ใบรับคืน) -- A4 portrait,
+   black ink on white paper regardless of the on-screen theme. */
+@page { size: A4 portrait; margin: 14mm 12mm; }
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: #f3eaef; color: #111;
+  font-family: 'Sarabun', 'Tahoma', sans-serif; font-size: 14px;
+}
+.print-toolbar {
+  position: sticky; top: 0; z-index: 10;
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  padding: 10px 16px; background: #fffbfd; border-bottom: 1px solid #eedbe5;
+}
+.print-toolbar .saved { color: #115e59; font-weight: 600; margin-right: auto; }
+.print-toolbar button, .print-toolbar a {
+  font: inherit; padding: 7px 16px; border-radius: 10px; text-decoration: none;
+  border: 1px solid #c7c4f2; color: #4338ca; background: #fff; cursor: pointer;
+}
+.print-toolbar button { background: #4338ca; border-color: #4338ca; color: #fff; }
+.sheet {
+  width: 210mm; min-height: 297mm; margin: 18px auto; padding: 16mm 14mm;
+  background: #fff; box-shadow: 0 6px 24px rgba(0, 0, 0, .12);
+}
+.doc-company { text-align: center; font-weight: 600; font-size: 15px; }
+.doc-title { text-align: center; font-size: 22px; margin: 2px 0 14px; }
+.doc-head { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+.doc-head th { text-align: left; font-weight: 600; width: 14%; padding: 3px 6px 3px 0; white-space: nowrap; }
+.doc-head td.line { border-bottom: 1px solid #333; padding: 3px 6px; }
+.doc-head td.hi { background: #e6edf7; text-align: center; font-weight: 600; }
+.grid { width: 100%; border-collapse: collapse; }
+.grid th, .grid td { border: 1px solid #222; padding: 5px 6px; height: 28px; }
+.grid th { background: #f2f2f2; font-weight: 600; text-align: center; }
+.grid td.c { text-align: center; }
+.signs { display: flex; justify-content: space-around; gap: 12px; margin-top: 40px; text-align: center; }
+.sign div { margin-top: 4px; }
+.sign-line { letter-spacing: 1px; }
+.doc-foot { text-align: right; margin-top: 18px; font-size: 12px; color: #444; }
+
+@media print {
+  body { background: #fff; }
+  .print-toolbar { display: none; }
+  .sheet { width: auto; min-height: 0; margin: 0; padding: 0; box-shadow: none; }
+  .grid th { background: #f2f2f2 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .doc-head td.hi { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
