@@ -22,7 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func
 
@@ -483,12 +483,21 @@ def _buddhist_date(d_str: str) -> str:
     return f"{dd}/{mm}/{int(yyyy) + 543}"
 
 
+_THAI_TZ = timezone(timedelta(hours=7))
+
+
+def _thai_today() -> date:
+    """Today's date in Thailand (UTC+7, no DST). The container clock runs in
+    UTC, so a plain date.today() gives yesterday's date before 07:00 Thai time."""
+    return datetime.now(_THAI_TZ).date()
+
+
 def _resolve_due_date(day: int, month: int) -> date | None:
     """Builds the deadline from a picked day/month with an implicit year --
     this year, or next year if that day/month has already passed this year.
     Returns None for a day that doesn't exist in that month (e.g. 31 Feb),
     including after the next-year rollover (e.g. 29 Feb on a non-leap year)."""
-    today = date.today()
+    today = _thai_today()
     try:
         d = date(today.year, month, day)
     except ValueError:
@@ -595,7 +604,7 @@ def _ask_due_date_month(token, chat_id, message_id, category: str,
         "day": day,
         "message_id": message_id,
     }
-    today = date.today()
+    today = _thai_today()
     valid_months = []
     for month in range(today.month, 13):
         try:
@@ -623,7 +632,8 @@ def _ask_due_date_month(token, chat_id, message_id, category: str,
     edit(token, chat_id, message_id,
          f"ลักษณะปัญหา: <b>{CATEGORY_LABEL[category]}</b>\n"
          f"ความจำเป็น: <b>{_prio_display(Priority.HIGH)}</b>\n\n"
-         f"<b>กำหนดเสร็จ</b> — วันที่ {day} เดือนอะไร?",
+         f"<b>กำหนดเสร็จ</b> — วันที่ {day} เดือนอะไร?\n"
+         f"<i>วันนี้: {_buddhist_date(today.strftime('%d/%m/%Y'))}</i>",
          reply_markup={"inline_keyboard": rows})
 
 
