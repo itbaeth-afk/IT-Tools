@@ -747,6 +747,9 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('windowsSetting:is-winget-available', () => windowsSettingService.isWingetAvailable())
     ipcMain.handle('windowsSetting:run-winget-upgrade', () => windowsSettingService.runWingetUpgrade())
     ipcMain.handle('windowsSetting:run-smart-clean', () => windowsSettingService.runSmartClean())
+    ipcMain.handle('windowsSetting:remove-web-experience-pack', () =>
+      windowsSettingService.removeWebExperiencePack()
+    )
   }
 
   app.whenReady().then(() => {
@@ -794,10 +797,6 @@ if (!gotSingleInstanceLock) {
       ? join(app.getAppPath(), 'resources', 'win11debloat', 'Win11Debloat.ps1')
       : join(process.resourcesPath, 'win11debloat', 'Win11Debloat.ps1')
     windowsSettingService = new WindowsSettingService(smartCleanScriptPath)
-    windowsSettingService.setWingetListeners(
-      (chunk) => mainWindow?.webContents.send('windowsSetting:winget-output', chunk),
-      (result) => mainWindow?.webContents.send('windowsSetting:winget-done', result)
-    )
 
     registerIpcHandlers()
     createWindow()

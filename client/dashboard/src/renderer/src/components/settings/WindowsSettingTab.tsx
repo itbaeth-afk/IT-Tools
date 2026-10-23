@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Clock,
@@ -8,14 +8,14 @@ import {
   Globe,
   Keyboard,
   Languages,
+  ShieldCheck,
+  PackageMinus,
   RefreshCw,
   Sparkles,
   Type,
   UserCog
 } from 'lucide-react'
 import type { WindowsSettingResult } from '@shared/windowsSetting'
-
-const WINGET_OUTPUT_MAX_LINES = 500
 
 interface DeepLinkItem {
   key: string
@@ -53,9 +53,94 @@ const DEEP_LINK_ITEMS: DeepLinkItem[] = [
   }
 ]
 
+interface ElevatedActionProps {
+  icon: JSX.Element
+  /** i18n prefix holding title / subtitle / run / confirm / confirmButton. */
+  i18nKey: string
+  action: () => Promise<WindowsSettingResult>
+  disabled?: boolean
+  note?: string
+}
+
+// Every action on this tab that needs admin rights goes through this one card, so they all
+// behave the same way: confirm here first, then Windows shows its own UAC prompt, then the
+// command runs in its own console window that stays open with the result.
+function ElevatedActionCard({ icon, i18nKey, action, disabled, note }: ElevatedActionProps): JSX.Element {
+  const { t } = useTranslation()
+  const [confirming, setConfirming] = useState(false)
+  const [state, setState] = useState<'idle' | 'launched' | 'error'>('idle')
+
+  const run = async (): Promise<void> => {
+    setConfirming(false)
+    const result = await action()
+    setState(result.ok ? 'launched' : 'error')
+  }
+
+  return (
+    <div className="glass-panel p-5">
+      <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold text-ink-900">
+        {icon}
+        {t(`${i18nKey}.title`)}
+      </h2>
+      <p className="mb-3 text-sm text-ink-500">{t(`${i18nKey}.subtitle`)}</p>
+
+      {note ? (
+        <p className="text-sm text-ink-500">{note}</p>
+      ) : !confirming ? (
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => {
+            setState('idle')
+            setConfirming(true)
+          }}
+          className="flex items-center gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-medium text-amber-700 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {icon}
+          {t(`${i18nKey}.run`)}
+        </button>
+      ) : (
+        <div className="flex max-w-md flex-col gap-2 rounded-2xl border border-amber-300 bg-amber-50 p-3">
+          <span className="flex items-start gap-2 text-sm text-amber-800">
+            <ShieldCheck size={16} className="mt-0.5 shrink-0" />
+            <span>
+              {t(`${i18nKey}.confirm`)} {t('windowsSetting.adminPrompt')}
+            </span>
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirming(false)}
+              className="rounded-xl border border-ink-900/10 bg-white/60 px-3 py-1.5 text-xs font-medium text-ink-700 hover:bg-white/80"
+            >
+              {t('lock.back')}
+            </button>
+            <button
+              type="button"
+              onClick={run}
+              className="rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+            >
+              {t(`${i18nKey}.confirmButton`)}
+            </button>
+          </div>
+        </div>
+      )}
+      {state === 'launched' && (
+        <p className="mt-2 text-xs font-medium text-emerald-700">{t('windowsSetting.launched')}</p>
+      )}
+      {state === 'error' && <p className="mt-2 text-xs font-medium text-red-600">{t('windowsSetting.openFailed')}</p>}
+    </div>
+  )
+}
+
 export default function WindowsSettingTab(): JSX.Element {
   const { t } = useTranslation()
   const [itemErrors, setItemErrors] = useState<Record<string, boolean>>({})
+  const [wingetAvailable, setWingetAvailable] = useState<boolean | null>(null)
+
+  useEffect(() => {
+    window.api.windowsSetting.isWingetAvailable().then(setWingetAvailable)
+  }, [])
 
   const runDeepLinkAction = async (item: DeepLinkItem): Promise<void> => {
     const result = await item.action()
@@ -63,56 +148,6 @@ export default function WindowsSettingTab(): JSX.Element {
     if (!result.ok) {
       setTimeout(() => setItemErrors((prev) => ({ ...prev, [item.key]: false })), 4000)
     }
-  }
-
-  // --- Item 8: winget upgrade --all --------------------------------------------------------
-  const [wingetAvailable, setWingetAvailable] = useState<boolean | null>(null)
-  const [wingetRunning, setWingetRunning] = useState(false)
-  const [wingetLines, setWingetLines] = useState<string[]>([])
-  const [wingetDone, setWingetDone] = useState<'ok' | 'error' | null>(null)
-  const outputRef = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    window.api.windowsSetting.isWingetAvailable().then(setWingetAvailable)
-    const offOutput = window.api.windowsSetting.onWingetOutput((chunk) => {
-      setWingetLines((prev) => {
-        const next = [...prev, ...chunk.split(/\r?\n/).filter((line) => line.length > 0)]
-        return next.length > WINGET_OUTPUT_MAX_LINES ? next.slice(next.length - WINGET_OUTPUT_MAX_LINES) : next
-      })
-    })
-    const offDone = window.api.windowsSetting.onWingetDone((result) => {
-      setWingetRunning(false)
-      setWingetDone(result.code === 0 ? 'ok' : 'error')
-    })
-    return () => {
-      offOutput()
-      offDone()
-    }
-  }, [])
-
-  useEffect(() => {
-    outputRef.current?.scrollTo({ top: outputRef.current.scrollHeight })
-  }, [wingetLines])
-
-  const handleRunWinget = async (): Promise<void> => {
-    setWingetLines([])
-    setWingetDone(null)
-    const result = await window.api.windowsSetting.runWingetUpgrade()
-    if (result.ok) setWingetRunning(true)
-    else setWingetDone('error')
-  }
-
-  // --- Item 10: SmartCleanAI ---------------------------------------------------------------
-  // Unlike every other button on this tab, this one downloads and runs unpinned third-party code
-  // with (likely elevated) system access and its changes aren't easily reversible -- it must not
-  // skip confirmation just because the rest of this tab has no admin/confirm language left.
-  const [confirmingSmartClean, setConfirmingSmartClean] = useState(false)
-  const [smartCleanError, setSmartCleanError] = useState(false)
-
-  const handleRunSmartClean = async (): Promise<void> => {
-    setConfirmingSmartClean(false)
-    const result = await window.api.windowsSetting.runSmartClean()
-    setSmartCleanError(!result.ok)
   }
 
   return (
@@ -152,89 +187,23 @@ export default function WindowsSettingTab(): JSX.Element {
         </div>
       </div>
 
-      <div className="glass-panel p-5">
-        <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold text-ink-900">
-          <RefreshCw size={16} />
-          {t('windowsSetting.winget.title')}
-        </h2>
-        <p className="mb-3 text-sm text-ink-500">{t('windowsSetting.winget.subtitle')}</p>
-
-        {wingetAvailable === false ? (
-          <p className="text-sm text-ink-500">{t('windowsSetting.winget.unavailable')}</p>
-        ) : (
-          <>
-            <div className="mb-3 flex items-center gap-3">
-              <button
-                type="button"
-                disabled={wingetRunning || wingetAvailable === null}
-                onClick={handleRunWinget}
-                className="flex items-center gap-2 rounded-2xl bg-ink-900 px-4 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
-              >
-                <RefreshCw size={16} className={wingetRunning ? 'animate-spin' : ''} />
-                {wingetRunning ? t('windowsSetting.winget.running') : t('windowsSetting.winget.run')}
-              </button>
-              {wingetDone === 'ok' && (
-                <span className="text-xs font-medium text-emerald-600">{t('windowsSetting.winget.done')}</span>
-              )}
-              {wingetDone === 'error' && (
-                <span className="text-xs font-medium text-red-600">{t('windowsSetting.winget.doneWithErrors')}</span>
-              )}
-            </div>
-            {wingetLines.length > 0 && (
-              <div
-                ref={outputRef}
-                className="max-h-64 overflow-y-auto rounded-2xl border border-white/50 bg-ink-900/95 p-3 font-mono text-xs text-emerald-300"
-              >
-                {wingetLines.map((line, index) => (
-                  <div key={index}>{line}</div>
-                ))}
-              </div>
-            )}
-          </>
-        )}
-      </div>
-
-      <div className="glass-panel p-5">
-        <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold text-ink-900">
-          <Sparkles size={16} />
-          {t('windowsSetting.smartClean.title')}
-        </h2>
-        <p className="mb-3 text-sm text-ink-500">{t('windowsSetting.smartClean.subtitle')}</p>
-
-        {!confirmingSmartClean ? (
-          <button
-            type="button"
-            onClick={() => setConfirmingSmartClean(true)}
-            className="flex items-center gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-medium text-amber-700 hover:bg-amber-100"
-          >
-            <Sparkles size={16} />
-            {t('windowsSetting.smartClean.run')}
-          </button>
-        ) : (
-          <div className="flex max-w-md flex-col gap-2 rounded-2xl border border-amber-300 bg-amber-50 p-3">
-            <span className="text-sm text-amber-800">{t('windowsSetting.smartClean.confirm')}</span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmingSmartClean(false)}
-                className="rounded-xl border border-ink-900/10 bg-white/60 px-3 py-1.5 text-xs font-medium text-ink-700 hover:bg-white/80"
-              >
-                {t('lock.back')}
-              </button>
-              <button
-                type="button"
-                onClick={handleRunSmartClean}
-                className="rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
-              >
-                {t('windowsSetting.smartClean.confirmButton')}
-              </button>
-            </div>
-          </div>
-        )}
-        {smartCleanError && (
-          <p className="mt-2 text-xs font-medium text-red-600">{t('windowsSetting.openFailed')}</p>
-        )}
-      </div>
+      <ElevatedActionCard
+        icon={<RefreshCw size={16} />}
+        i18nKey="windowsSetting.winget"
+        action={() => window.api.windowsSetting.runWingetUpgrade()}
+        disabled={wingetAvailable === null}
+        note={wingetAvailable === false ? t('windowsSetting.winget.unavailable') : undefined}
+      />
+      <ElevatedActionCard
+        icon={<Sparkles size={16} />}
+        i18nKey="windowsSetting.smartClean"
+        action={() => window.api.windowsSetting.runSmartClean()}
+      />
+      <ElevatedActionCard
+        icon={<PackageMinus size={16} />}
+        i18nKey="windowsSetting.removeWidgets"
+        action={() => window.api.windowsSetting.removeWebExperiencePack()}
+      />
     </div>
   )
 }

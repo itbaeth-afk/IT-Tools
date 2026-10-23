@@ -18,10 +18,6 @@ export interface WindowsSettingResult {
   error?: string
 }
 
-export interface WingetDoneResult {
-  code: number | null
-}
-
 export interface WindowsSettingApi {
   /** Opens the given ms-settings: URI via shell.openExternal() -- no admin/elevation code here,
    * Windows' own Settings app owns its own UAC prompts and restart messaging. */
@@ -45,10 +41,13 @@ export interface WindowsSettingApi {
    * ms-settings:dateandtime which lands on the general Date & time page. */
   openTimeZone: () => Promise<WindowsSettingResult>
   isWingetAvailable: () => Promise<boolean>
+  /** Runs `winget upgrade --all` in a new elevated console -- Windows shows a UAC prompt first.
+   * The caller must confirm first. */
   runWingetUpgrade: () => Promise<WindowsSettingResult>
-  onWingetOutput: (cb: (chunk: string) => void) => () => void
-  onWingetDone: (cb: (result: WingetDoneResult) => void) => () => void
   /** Spawns a new, visible console window running SmartCleanAI (Win11Debloat) -- the caller must
    * confirm with the admin first, this downloads and runs unpinned third-party code. */
   runSmartClean: () => Promise<WindowsSettingResult>
+  /** Runs `winget uninstall` for "Windows Web Experience Pack" (Windows 11 Widgets) in a new
+   * elevated console -- Windows shows a UAC prompt first. The caller must confirm first. */
+  removeWebExperiencePack: () => Promise<WindowsSettingResult>
 }

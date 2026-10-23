@@ -367,6 +367,8 @@
     "subtitle": "Opens the relevant Windows Settings page for each item - Windows handles its own admin prompts and restarts.",
     "openButton": "Open",
     "openFailed": "Could not open this.",
+    "adminPrompt": "Windows will ask for admin rights — click \"Yes\" in that window to continue.",
+    "launched": "Started — see the result in the console window that opened.",
     "items": {
       "rename": {
         "title": "Rename this PC",
@@ -399,19 +401,25 @@
     },
     "winget": {
       "title": "Update all programs",
-      "subtitle": "Runs winget upgrade --all in the background and streams the output below.",
+      "subtitle": "Updates every program winget supports, in a new console window with admin rights.",
       "unavailable": "winget isn't available on this machine.",
       "run": "Update all",
-      "running": "Updating...",
-      "done": "Done",
-      "doneWithErrors": "Finished with errors - see the output above."
+      "confirm": "Every program with a newer version will be updated. This can take several minutes.",
+      "confirmButton": "Update"
     },
     "smartClean": {
       "title": "SmartCleanAI",
-      "subtitle": "Runs Win11Debloat (bundled with this app) in a new console window.",
+      "subtitle": "Runs Win11Debloat (bundled with this app) in a new console window with admin rights.",
       "run": "Run SmartCleanAI",
-      "confirm": "This runs third-party code with admin rights. Continue?",
+      "confirm": "This runs a third-party tool, and some of its changes are hard to undo.",
       "confirmButton": "Run anyway"
+    },
+    "removeWidgets": {
+      "title": "Remove Widgets",
+      "subtitle": "Uninstalls Windows Web Experience Pack (the Widgets board and taskbar weather) with winget in a new console window with admin rights.",
+      "run": "Remove Widgets",
+      "confirm": "Widgets will be removed from this PC. You can reinstall it from Microsoft Store.",
+      "confirmButton": "Remove"
     }
   }
 }

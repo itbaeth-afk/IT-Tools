@@ -10,7 +10,7 @@ import type {
 } from '@shared/processControl'
 import type { UsbControlRules, UsbControlStatus } from '@shared/usbControl'
 import type { AssetSubmitData } from '@shared/assetSync'
-import type { WindowsSettingDeepLink, WingetDoneResult } from '@shared/windowsSetting'
+import type { WindowsSettingDeepLink } from '@shared/windowsSetting'
 
 const api: AppApi = {
   openExternal: (url: string) => shell.openExternal(url),
@@ -173,17 +173,8 @@ const api: AppApi = {
     openTimeZone: () => ipcRenderer.invoke('windowsSetting:open-time-zone'),
     isWingetAvailable: () => ipcRenderer.invoke('windowsSetting:is-winget-available'),
     runWingetUpgrade: () => ipcRenderer.invoke('windowsSetting:run-winget-upgrade'),
-    onWingetOutput: (cb: (chunk: string) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, chunk: string): void => cb(chunk)
-      ipcRenderer.on('windowsSetting:winget-output', listener)
-      return () => ipcRenderer.removeListener('windowsSetting:winget-output', listener)
-    },
-    onWingetDone: (cb: (result: WingetDoneResult) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, result: WingetDoneResult): void => cb(result)
-      ipcRenderer.on('windowsSetting:winget-done', listener)
-      return () => ipcRenderer.removeListener('windowsSetting:winget-done', listener)
-    },
-    runSmartClean: () => ipcRenderer.invoke('windowsSetting:run-smart-clean')
+    runSmartClean: () => ipcRenderer.invoke('windowsSetting:run-smart-clean'),
+    removeWebExperiencePack: () => ipcRenderer.invoke('windowsSetting:remove-web-experience-pack')
   }
 }
 

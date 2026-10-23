@@ -1,8 +1,8 @@
 import { shell } from 'electron'
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'child_process'
+import { execFile, spawn } from 'child_process'
 import { existsSync } from 'fs'
 import { join } from 'path'
-import type { WindowsSettingDeepLink, WindowsSettingResult, WingetDoneResult } from '@shared/windowsSetting'
+import type { WindowsSettingDeepLink, WindowsSettingResult } from '@shared/windowsSetting'
 
 // Win11Debloat.ps1 explicitly refuses to run under PowerShell 7/Core (its own
 // `$PSVersionTable.PSEdition -eq 'Core'` guard prints an error and `exit 1` immediately -- see
@@ -34,35 +34,21 @@ const DEEP_LINK_URIS: Record<WindowsSettingDeepLink, string> = {
 // ever appears) or ms-settings:typing (opens the general Typing page, one extra click away).
 const INPUT_HOTKEYS_CPL_ARG = 'input.dll,,{C07337D3-DB2C-4D0B-9A93-B722A6C106E2}{HOTKEYS}'
 
-const WINGET_UPGRADE_ARGS = [
-  'upgrade',
-  '--all',
-  // Without this, winget silently skips any package whose installed version it can't determine,
-  // undercutting "update everything supported" -- see CLAUDE.md's Windows Config item 8 history.
-  '--include-unknown',
-  '--silent',
-  '--accept-package-agreements',
-  '--accept-source-agreements'
-]
+// --include-unknown: without it winget silently skips any package whose installed version it
+// can't determine, undercutting "update everything supported".
+const WINGET_UPGRADE_COMMAND =
+  'winget upgrade --all --include-unknown --silent --accept-package-agreements --accept-source-agreements'
 
 function toErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
 export class WindowsSettingService {
-  private wingetProcess: ChildProcessWithoutNullStreams | null = null
-  private onWingetOutput: ((chunk: string) => void) | null = null
-  private onWingetDone: ((result: WingetDoneResult) => void) | null = null
-
   // Path to the bundled Win11Debloat.ps1 (resources/win11debloat/Win11Debloat.ps1, see
   // electron-builder.yml's extraResources), resolved once in main/index.ts (dev vs. packaged
   // path differ) and passed in here rather than each service re-deriving it.
   constructor(private readonly smartCleanScriptPath: string) {}
 
-  setWingetListeners(onOutput: (chunk: string) => void, onDone: (result: WingetDoneResult) => void): void {
-    this.onWingetOutput = onOutput
-    this.onWingetDone = onDone
-  }
 
   async openDeepLink(target: WindowsSettingDeepLink): Promise<WindowsSettingResult> {
     try {
@@ -168,27 +154,11 @@ export class WindowsSettingService {
     })
   }
 
-  async runWingetUpgrade(): Promise<WindowsSettingResult> {
-    if (this.wingetProcess) return { ok: false, error: 'already_running' }
-    try {
-      const child = spawn('winget', WINGET_UPGRADE_ARGS)
-      this.wingetProcess = child
-      child.stdout.on('data', (chunk: Buffer) => this.onWingetOutput?.(chunk.toString()))
-      child.stderr.on('data', (chunk: Buffer) => this.onWingetOutput?.(chunk.toString()))
-      child.on('error', (err) => {
-        this.wingetProcess = null
-        this.onWingetOutput?.(toErrorMessage(err))
-        this.onWingetDone?.({ code: null })
-      })
-      child.on('close', (code) => {
-        this.wingetProcess = null
-        this.onWingetDone?.({ code })
-      })
-      return { ok: true }
-    } catch (err) {
-      this.wingetProcess = null
-      return { ok: false, error: toErrorMessage(err) }
-    }
+  // Runs elevated in its own console, like every other admin action on this tab. Unelevated,
+  // winget could not update machine-wide (Program Files) packages. -NoExit leaves the per-package
+  // result on screen for the admin to read.
+  runWingetUpgrade(): Promise<WindowsSettingResult> {
+    return this.launchElevatedPowerShell(`-NoProfile -NoExit -Command "${WINGET_UPGRADE_COMMAND}"`)
   }
 
   // Runs the bundled Win11Debloat.ps1 directly from disk -- NOT `irm https://debloat.raphi.re/ |
@@ -242,15 +212,28 @@ export class WindowsSettingService {
     if (!existsSync(this.smartCleanScriptPath)) {
       return Promise.resolve({ ok: false, error: 'script_missing' })
     }
+    // One pre-quoted string, never an array: Windows PowerShell's Start-Process joins an
+    // -ArgumentList array with plain spaces and does NOT quote elements, so the installed path
+    // (C:\Program Files\...) got split at the space and `-File` pointed at a nonexistent
+    // "C:\Program" -- the elevated console printed an error and closed instantly (real user
+    // report; reproduced with a spaced test path: array form never ran, quoted string did).
+    // -NoExit keeps the console open if the script ever fails, so the error stays readable.
+    return this.launchElevatedPowerShell(
+      `-NoProfile -ExecutionPolicy Bypass -NoExit -File "${this.smartCleanScriptPath}"`
+    )
+  }
+
+  // Matches by exact package name only (--exact), so nothing that merely looks similar is ever
+  // removed. -NoExit leaves winget's own result on screen for the admin to read.
+  removeWebExperiencePack(): Promise<WindowsSettingResult> {
+    return this.launchElevatedPowerShell(
+      `-NoProfile -NoExit -Command "winget uninstall --name 'Windows Web Experience Pack' --exact --accept-source-agreements"`
+    )
+  }
+
+  private launchElevatedPowerShell(elevatedArgs: string): Promise<WindowsSettingResult> {
     try {
       const psSingleQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`
-      // One pre-quoted string, never an array: Windows PowerShell's Start-Process joins an
-      // -ArgumentList array with plain spaces and does NOT quote elements, so the installed path
-      // (C:\Program Files\...) got split at the space and `-File` pointed at a nonexistent
-      // "C:\Program" -- the elevated console printed an error and closed instantly (real user
-      // report; reproduced with a spaced test path: array form never ran, quoted string did).
-      // -NoExit keeps the console open if the script ever fails, so the error stays readable.
-      const elevatedArgs = `-NoProfile -ExecutionPolicy Bypass -NoExit -File "${this.smartCleanScriptPath}"`
       const elevateCommand = `Start-Process ${psSingleQuote(WINDOWS_POWERSHELL_EXE)} -Verb RunAs -ArgumentList ${psSingleQuote(elevatedArgs)}`
       const child = spawn(
         WINDOWS_POWERSHELL_EXE,
