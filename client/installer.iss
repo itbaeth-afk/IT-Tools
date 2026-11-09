@@ -22,7 +22,7 @@
 ; to the dashboard's own package.json or process-control-service's .csproj.
 
 #define MyAppName "IT Asset Sync"
-#define MyAppVersion "5.14"
+#define MyAppVersion "5.16"
 #define MyAppPublisher "IT Department"
 ; No longer bundled -- kept only so upgrade cleanup (InstallDelete below) can remove a leftover
 ; copy + its shortcuts from a machine that installed an older, collector-included version of this
@@ -150,10 +150,10 @@ begin
     Result := (ResultCode = 0);
 end;
 
-// Retry/cancel loop shared by both apps, used before install (PrepareToInstall) and before
-// uninstall (InitializeUninstall) -- overwriting or deleting a running exe's files fails with a
-// Windows file-in-use error either way, so both paths must clear this the same way.
-function WaitUntilAppsClosed(): Boolean;
+// Retry/cancel loops, used before install (PrepareToInstall) and before uninstall
+// (InitializeUninstall) -- overwriting or deleting a running exe's files fails with a Windows
+// file-in-use error either way, so both paths must clear this the same way.
+function WaitUntilCollectorClosed(): Boolean;
 begin
   Result := True;
   while IsCollectorRunning() do
@@ -164,6 +164,11 @@ begin
       Exit;
     end;
   end;
+end;
+
+function WaitUntilDashboardClosed(): Boolean;
+begin
+  Result := True;
   while IsDashboardRunning() do
   begin
     if MsgBox('{#MyDashboardName} is still running, including in the system tray. Please close it completely (right-click the tray icon and Quit), then click Retry.', mbError, MB_RETRYCANCEL) = IDCANCEL then
@@ -172,6 +177,11 @@ begin
       Exit;
     end;
   end;
+end;
+
+function WaitUntilAppsClosed(): Boolean;
+begin
+  Result := WaitUntilCollectorClosed() and WaitUntilDashboardClosed();
 end;
 
 // Runs after the wizard has collected the destination directory (so {app} is fully resolved,
@@ -231,7 +241,7 @@ begin
   end;
 end;
 
-function AskUninstallPassword(): Boolean;
+function AskUninstallPassword(var Password: String): Boolean;
 var
   Form: TSetupForm;
   PasswordEdit: TNewEdit;
@@ -286,7 +296,10 @@ begin
     if Form.ShowModal = mrOk then
     begin
       if VerifyUninstallPassword(PasswordEdit.Text) then
-        Result := True
+      begin
+        Password := PasswordEdit.Text;
+        Result := True;
+      end
       else
         MsgBox('Incorrect password. Uninstall was cancelled.', mbError, MB_OK);
     end;
@@ -295,20 +308,57 @@ begin
   end;
 end;
 
-// Returning False here silently cancels uninstallation -- no password, no Cancel/Close click, and
-// no wrong password ever let it proceed. The running-apps check comes first: no point asking for
-// a password to uninstall something that can't actually be removed yet.
-function InitializeUninstall(): Boolean;
+// Asks a running dashboard to quit itself with the already-verified password (it checks the
+// password again, the same way the tray Quit does), then waits up to 15s for it to exit. This
+// is what lets the admin uninstall without first quitting from the tray.
+function QuitDashboardForUninstall(const Password: String): Boolean;
+var
+  ResultCode, I: Integer;
+  TempFile, ExePath: String;
 begin
-  if not WaitUntilAppsClosed() then
-  begin
-    Result := False;
+  Result := not IsDashboardRunning();
+  if Result then
     Exit;
+  ExePath := ExpandConstant('{app}\Dashboard\{#MyDashboardExeName}');
+  TempFile := ExpandConstant('{tmp}\esg-uninstall-quit.tmp');
+  SaveStringToFile(TempFile, Password, False);
+  try
+    Exec(ExePath, '--quit-running-instance-file "' + TempFile + '"', '', SW_HIDE,
+      ewWaitUntilTerminated, ResultCode);
+  finally
+    if FileExists(TempFile) then
+      DeleteFile(TempFile);
   end;
+  for I := 1 to 30 do
+  begin
+    if not IsDashboardRunning() then
+    begin
+      Result := True;
+      Exit;
+    end;
+    Sleep(500);
+  end;
+end;
+
+// Returning False here silently cancels uninstallation -- no password, no Cancel/Close click, and
+// no wrong password ever let it proceed. The password comes first, before the running-app
+// check, so the uninstaller can close a running dashboard itself once the admin has proved who
+// they are; the manual "quit it from the tray" loop is only the fallback if that fails.
+function InitializeUninstall(): Boolean;
+var
+  Password: String;
+begin
+  Result := False;
+  if not WaitUntilCollectorClosed() then
+    Exit;
+  Password := '';
   if IsUninstallPasswordRequired() then
-    Result := AskUninstallPassword()
-  else
-    Result := True;
+    if not AskUninstallPassword(Password) then
+      Exit;
+  if not QuitDashboardForUninstall(Password) then
+    if not WaitUntilDashboardClosed() then
+      Exit;
+  Result := True;
 end;
 
 // Stops and removes any existing ITAssetSyncProcessControl service before [Files] copies

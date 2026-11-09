@@ -1684,3 +1684,54 @@ card shows `windowsSetting.launched`.
 - **Tested**: typecheck + build clean; the winget command string was run
   through the same shim shape (non-elevated, `winget upgrade` without
   `--all`, read-only) and winget received it intact.
+
+### Uninstall closes a running dashboard itself after the password (2026-10-23)
+
+Real user report: with the dashboard in the tray, the uninstaller said "still running",
+and the dashboard window popped open on its LockScreen. The admin typed the password
+there, which only *unlocked* the app, so the uninstaller kept saying "still running"
+until the process was killed in Task Manager. The cause was the uninstaller's
+`--is-another-instance-running` probe: requestSingleInstanceLock() fires the running
+instance's 'second-instance' event, and that handler showed the window.
+
+- Probes now pass `additionalData: { uninstallProbe: true }` and the 'second-instance'
+  handler ignores them, so no window pops.
+- New flag `--quit-running-instance-file <path>` sends `{ quitForUninstall: password }`.
+  The running instance checks the password itself with `attemptVerifyPassword` (same
+  lockout as everywhere). If it matches, it quits like a confirmed tray Quit: Process
+  Control off, auto-launch off, `app.quit()`. A wrong password is ignored, so the flag
+  can't bypass the quit lock.
+- `installer.iss` `InitializeUninstall()` order is now: collector check, then the
+  password dialog, then `QuitDashboardForUninstall()` (waits up to 15s). The old "quit it
+  from the tray, then Retry" loop is only the fallback. Install/upgrade
+  (`PrepareToInstall`) is unchanged.
+- **Tested** with the unpacked build and a temporary test password (the real
+  `lock-state.bin` was backed up and restored afterwards):
+  - A probe against the hidden instance returns 0 and no window appears.
+  - A quit request with the wrong password leaves it running; with the right password
+    it exits at once.
+  - A quit request with nothing running returns 1.
+  - A plain relaunch still shows the window.
+  - The Inno script compiles (v5.15).
+- **Not tested**: a real install and uninstall through the compiled setup.
+- Testing gotcha: a shell started from VS Code carries `ELECTRON_RUN_AS_NODE=1`, which
+  makes the packaged exe run as plain Node (exit code 9 on any flag). Unset it before
+  running the exe from a terminal.
+
+### finishSetup() no longer unlocks on its own (2026-10-23, IT-Tools v5.16 / dashboard 2.0.11)
+
+Found while testing the uninstall fix: `lock:finish-setup`, and so
+`window.api.lock.finishSetup()`, set the lock to 'unlocked' with no check at all. Any
+caller could unlock a password-protected dashboard without the password. Confirmed on the
+unpacked build before the fix.
+
+`LockManager` now has an in-memory, one-shot `setupUnlockPending`. It is set only by a
+successful `setInitialPassword()` or `resetPasswordWithRecoveryCode()`, and the next
+`finishSetup()` consumes it. Without it, `finishSetup()` returns the status unchanged. The
+LockScreen's two real callers (after showing the recovery code) are unaffected.
+
+**Tested** on the unpacked build (real `lock-state.bin` backed up and restored):
+- `finishSetup()` with nothing pending stays locked.
+- After setting a password it unlocks once.
+- After `lockNow()` it stays locked again.
+- `unlock(password)` still works.

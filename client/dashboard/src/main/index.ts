@@ -29,7 +29,25 @@ import type { UsbControlRules } from '@shared/usbControl'
 const checkFlagIndex = process.argv.indexOf('--check-uninstall-password-required')
 const verifyFlagIndex = process.argv.indexOf('--verify-uninstall-password-file')
 const checkRunningFlagIndex = process.argv.indexOf('--is-another-instance-running')
+const quitRunningFlagIndex = process.argv.indexOf('--quit-running-instance-file')
 const isUninstallCliInvocation = checkFlagIndex !== -1 || verifyFlagIndex !== -1 || checkRunningFlagIndex !== -1
+
+// Sent to the already-running instance through requestSingleInstanceLock()'s additionalData,
+// so the uninstaller's probes never pop the dashboard window open (a real report: the probe's
+// 'second-instance' event showed the LockScreen mid-uninstall, the admin typed the password
+// there, which only unlocked the app, and the uninstaller kept saying it was still running).
+interface SecondInstanceData {
+  uninstallProbe?: boolean
+  quitForUninstall?: string
+}
+
+function readPasswordFile(filePath: string | undefined): string {
+  try {
+    return filePath ? readFileSync(filePath, 'utf-8').trim() : ''
+  } catch {
+    return ''
+  }
+}
 
 // Windows passes this back on every login-triggered launch once setLoginItemSettings() (below)
 // registers it with this exact arg - a custom flag (same convention as the uninstall-CLI flags
@@ -44,7 +62,17 @@ if (checkRunningFlagIndex !== -1) {
   // instance already holds the lock, this call returns false (exit 0 = "yes, running"); if we
   // successfully grab it, no other instance exists (exit 1 = "not running") - the brief lock we
   // just took is released when this process exits a moment later either way.
-  const gotLock = app.requestSingleInstanceLock()
+  const probe: SecondInstanceData = { uninstallProbe: true }
+  const gotLock = app.requestSingleInstanceLock(probe)
+  app.exit(gotLock ? 1 : 0)
+} else if (quitRunningFlagIndex !== -1) {
+  // Asks the running instance to quit, the same way the tray's password-gated Quit does - the
+  // running instance re-verifies the password itself, so this flag can't bypass the quit lock.
+  // Exit 1 = nothing was running. The uninstaller then waits for the instance to actually exit.
+  const request: SecondInstanceData = {
+    quitForUninstall: readPasswordFile(process.argv[quitRunningFlagIndex + 1])
+  }
+  const gotLock = app.requestSingleInstanceLock(request)
   app.exit(gotLock ? 1 : 0)
 } else if (isUninstallCliInvocation) {
   // `safeStorage` (which LockManager.load() uses to decrypt lock-state.bin) throws until the
@@ -60,13 +88,7 @@ if (checkRunningFlagIndex !== -1) {
       app.exit(lm.getStatus().hasPassword ? 0 : 1)
       return
     }
-    const filePath = process.argv[verifyFlagIndex + 1]
-    let password = ''
-    try {
-      password = readFileSync(filePath, 'utf-8').trim()
-    } catch {
-      password = ''
-    }
+    const password = readPasswordFile(process.argv[verifyFlagIndex + 1])
     const ok = !lm.getStatus().hasPassword || lm.attemptVerifyPassword(password).ok
     app.exit(ok ? 0 : 1)
   })
@@ -123,7 +145,13 @@ if (!gotSingleInstanceLock) {
   let assetSyncClient!: AssetSyncClient
   let windowsSettingService!: WindowsSettingService
 
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, _argv, _cwd, additionalData) => {
+    const data = (additionalData ?? {}) as SecondInstanceData
+    if (data.uninstallProbe) return
+    if (typeof data.quitForUninstall === 'string') {
+      quitForUninstall(data.quitForUninstall)
+      return
+    }
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore()
       mainWindow.show()
@@ -285,6 +313,18 @@ if (!gotSingleInstanceLock) {
   // auto-start-at-login behavior resumes from that point on with no extra step needed.
   function disableAutoLaunchOnQuit(): void {
     if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: false })
+  }
+
+  // Same effect as a confirmed tray Quit (lock:confirm-exit), triggered by the uninstaller after
+  // it has already asked for the admin password. A wrong password is ignored silently; the
+  // uninstaller then falls back to asking the admin to quit from the tray.
+  function quitForUninstall(password: string): void {
+    if (!lockManager) return
+    if (lockManager.getStatus().hasPassword && !lockManager.attemptVerifyPassword(password).ok) return
+    processControlService.disable()
+    disableAutoLaunchOnQuit()
+    isQuitting = true
+    app.quit()
   }
 
   function requestQuit(): void {

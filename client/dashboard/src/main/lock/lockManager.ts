@@ -140,6 +140,10 @@ function normalizeRecoveryCode(code: string): string {
 export class LockManager {
   private statePath: string
   private state: PersistedState
+  // Set only by a successful setInitialPassword()/resetPasswordWithRecoveryCode() and consumed by
+  // the next finishSetup(), so finishSetup() can't be called on its own to unlock without a
+  // password. In memory only: after a restart in between, the admin just logs in normally.
+  private setupUnlockPending = false
   private listeners: Array<(status: LockStatus) => void> = []
 
   constructor() {
@@ -289,6 +293,7 @@ export class LockManager {
     this.state.passwordHash = hashPassword(password, salt)
     this.state.passwordSalt = salt
     const recoveryCode = this.setRecoveryCode()
+    this.setupUnlockPending = true
     this.persist()
     this.emitStatus()
     return { ok: true, recoveryCode }
@@ -297,8 +302,11 @@ export class LockManager {
   /** Called once the admin has acknowledged the recovery code shown right after
    * setInitialPassword()/resetPasswordWithRecoveryCode() - only then does the dashboard actually
    * unlock. No password re-check needed here: the caller just proved themselves by either
-   * setting the password or authenticating with a recovery code moments earlier. */
+   * setting the password or authenticating with a recovery code moments earlier - and that is
+   * the only time it unlocks (see setupUnlockPending). */
   finishSetup(): LockStatus {
+    if (!this.setupUnlockPending) return this.toStatus()
+    this.setupUnlockPending = false
     this.state.lock = { state: 'unlocked', unlockExpiresAt: null, unlockBootTimeAtGrant: null }
     this.persist()
     this.emitStatus()
@@ -417,6 +425,7 @@ export class LockManager {
     this.state.passwordSalt = salt
     const newRecoveryCode = this.setRecoveryCode()
     // Stays 'locked' until finishSetup() - same reasoning as setInitialPassword() above.
+    this.setupUnlockPending = true
     this.persist()
     this.emitStatus()
     return { ok: true, newRecoveryCode }

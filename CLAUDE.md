@@ -120,6 +120,11 @@ whole codebase.
 - SmartCleanAI: absolute Windows PowerShell path, no `detached: true` on the
   elevation shim, one quoted `-ArgumentList` string.
 - `setLoginItemSettings` only when `app.isPackaged`.
+- `LockManager.finishSetup()` unlocks only once, right after `setInitialPassword()` /
+  `resetPasswordWithRecoveryCode()` (`setupUnlockPending`); never let it unlock on its own.
+- Uninstaller probes and quit requests go through `requestSingleInstanceLock(additionalData)`
+  (`uninstallProbe` / `quitForUninstall`); the 'second-instance' handler must not show the
+  window for them, and a quit request must re-check the admin password.
 - A generated file whose bytes must equal a string: `Blob` +
   `URL.createObjectURL()`, never a base64 `data:` URI.
 
