@@ -60,6 +60,25 @@ def parse_dt(value) -> datetime | None:
     return datetime(d.year, d.month, d.day) if d else None
 
 
+def to_gregorian_year(value):
+    """Shift a Buddhist-era year (> 2400) back 543 years, for a 'yyyy-...' string or a
+    date/datetime. Collector builds before 5.2 formatted dates with the Windows regional
+    format, so a machine set to Thai sent e.g. 2569-10-21 for 2026-10-21. Strings are
+    fixed before parsing because a Buddhist 29 Feb (e.g. 2567-02-29) isn't a valid date
+    in the Gregorian year 2567. Anything else is returned as is."""
+    if isinstance(value, str):
+        m = re.match(r"\s*(\d{4})(.*)", value, re.S)
+        if m and int(m.group(1)) > 2400:
+            return f"{int(m.group(1)) - 543}{m.group(2)}"
+        return value
+    if value is None or value.year <= 2400:
+        return value
+    try:
+        return value.replace(year=value.year - 543)
+    except ValueError:
+        return None
+
+
 def parse_storage(value: str | None) -> tuple[str | None, str | None]:
     """'SSD 512 GB' -> ('SSD', '512 GB'); 'Disk 931 GB' -> ('HDD', '931 GB')."""
     if not value:

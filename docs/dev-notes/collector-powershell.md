@@ -1559,3 +1559,38 @@ genuinely does need to signal logout) required adding real
 **Don't** reintroduce `Install-Language`/`Get-WindowsCapability` automation
 for item 4, and don't move it back to a "Need Restart" tab — both were
 deliberate, discussed decisions (see above), not oversights to "restore."
+
+## Buddhist-year dates from Thai-format machines (2026-11-09, collector 5.2)
+
+Real user report: an asset's antivirus showed "เหลือ 198308 วัน". Its expiry was stored as
+2569-10-21, a Buddhist year read as the Gregorian year 2569, which is 543 years away. The
+"SYNC ล่าสุด" column showed 2569 dates for the same reason.
+
+**Cause.** The collector formatted dates with `ToString('yyyy-MM-dd')`, which follows the
+Windows regional format. On a machine set to Thai that gives the Buddhist year. Reading a
+date back with a plain date-only `[DateTime]::Parse('2026-10-21')` on such a machine gives
+year 1483. (An ISO date *with* a time, like the session's `expires_at`, parses correctly,
+so `Read-Session` was left alone.)
+
+**Effect.** These machines never showed as having expired antivirus or a stale sync.
+
+**Fixed in three places:**
+- **Collector 5.2.** `$script:InvCulture` (InvariantCulture) is used for `LastSync`,
+  `AVExpireDate`, the BIOS date, and reading `AVExpireDate` back (`ParseExact`). Tested
+  with the thread culture set to th-TH: the old code gave 2569 and 1483, the new code gives
+  2026 both ways.
+- **Server.** `/exec` submit runs `AVExpireDate` and `LastSync` through
+  `util.to_gregorian_year()` before parsing. Any year above 2400 has 543 subtracted, so
+  older collector builds still in the field save correct dates. The string is fixed before
+  parsing because a Buddhist 29 Feb (e.g. 2567-02-29) isn't a valid Gregorian date. Only
+  the collector input is normalized; web forms are unchanged.
+- **Existing rows.** Run `python -m app.fix_buddhist_dates` once after deploy.
+  - With no flag it only lists the affected assets.
+  - `--apply` saves the fix.
+  - It touches only `assets.antivirus_expiry` and `assets.last_sync`, and only years above 2400.
+
+**Tested** against a temp SQLite DB:
+- A submit with Buddhist dates is stored as 2026; a Gregorian submit is unchanged.
+- The fix script lists only the bad row, changes nothing without `--apply`, fixes both
+  fields with it, leaves good rows alone, and finds nothing on a second run.
+- **Not run** against the production database yet.

@@ -6,7 +6,11 @@
 # bar label, specifically so a rebuilt .exe can be told apart from a stale
 # one at a glance during support/bug reports, instead of guessing from
 # build timestamps.
-$script:APP_VERSION = '5.1'
+$script:APP_VERSION = '5.2'
+# Every date sent to or read back from the server uses this, never the Windows regional
+# format: on a machine set to Thai, ToString('yyyy-MM-dd') gives the Buddhist year (2569)
+# and a date-only Parse reads 2026 as a Buddhist year (AD 1483).
+$script:InvCulture = [Globalization.CultureInfo]::InvariantCulture
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -626,7 +630,7 @@ function Get-SystemInfo {
     try {
         $biosVer = $bios.SMBIOSBIOSVersion
         if ($bios.ReleaseDate) {
-            $biosDate = $bios.ReleaseDate.ToString('yyyy-MM-dd')
+            $biosDate = $bios.ReleaseDate.ToString('yyyy-MM-dd', $script:InvCulture)
             $biosVer = "$biosVer ($biosDate)"
         }
     } catch {}
@@ -1393,7 +1397,7 @@ function Show-MainWindow {
     if ($script:Existing -and $script:Existing.TelegramChatId)  { $tbTelegram.Text = [string]$script:Existing.TelegramChatId }
 
     if ($script:Existing -and $script:Existing.AVExpireDate) {
-        try { $dpExpire.SelectedDate = [DateTime]::Parse([string]$script:Existing.AVExpireDate) }
+        try { $dpExpire.SelectedDate = [DateTime]::ParseExact(([string]$script:Existing.AVExpireDate).Substring(0, 10), 'yyyy-MM-dd', $script:InvCulture) }
         catch { $dpExpire.SelectedDate = (Get-Date).AddYears(1) }
     } else {
         $dpExpire.SelectedDate = (Get-Date).AddYears(1)
@@ -1764,7 +1768,7 @@ function Show-MainWindow {
                 OSBuild           = $SysInfo.OSBuild
                 WindowsActivation = $SysInfo.WindowsActivation
                 MacAddress        = $SysInfo.MacAddress
-                LastSync          = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+                LastSync          = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $script:InvCulture)
                 StockOnly         = $stockMode
             }
             if (-not $stockMode) {
@@ -1779,7 +1783,7 @@ function Show-MainWindow {
                 # known employee; both empty = create new row.
                 $payload['TelegramChatId'] = $tbTelegram.Text.Trim()
                 $payload['Antivirus']      = [string]$cbAV.SelectedItem
-                $payload['AVExpireDate']   = if ($cbNoExpiry.IsChecked -or -not $dpExpire.SelectedDate) { '' } else { $dpExpire.SelectedDate.ToString('yyyy-MM-dd') }
+                $payload['AVExpireDate']   = if ($cbNoExpiry.IsChecked -or -not $dpExpire.SelectedDate) { '' } else { $dpExpire.SelectedDate.ToString('yyyy-MM-dd', $script:InvCulture) }
             }
             $r = Invoke-WebApp -Method POST -Action 'submit' -Body @{ data = $payload }
             if ($r.ok) {

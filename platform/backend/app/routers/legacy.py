@@ -20,7 +20,7 @@ from ..models import (
     Antivirus, Asset, AssetStatus, AssetType, AssetTypeOption, Branch, Department, Employee,
     WebNotificationKind,
 )
-from ..util import asset_snapshot, log_asset_changes, parse_date, parse_dt, parse_storage
+from ..util import asset_snapshot, log_asset_changes, parse_date, parse_dt, parse_storage, to_gregorian_year
 
 router = APIRouter()
 settings = get_settings()
@@ -276,9 +276,9 @@ def _submit(db: Session, data, actor: str = "collector") -> dict:
         if val == "":
             val = None
         if attr == "antivirus_expiry":
-            val = parse_date(val)
+            val = parse_date(to_gregorian_year(val))
         elif attr == "last_sync":
-            val = parse_dt(val)
+            val = parse_dt(to_gregorian_year(val))
         setattr(a, attr, val)
 
     # Stock mode: IT just wants to register the hardware while it sits in

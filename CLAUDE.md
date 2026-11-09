@@ -110,6 +110,8 @@ whole codebase.
 - Verify a cmdlet exists with `Get-Command` before relying on it
   (`Set-DOConfig` never existed).
 - Login is mandatory: don't discard `Ensure-LoggedIn`'s result.
+- Dates sent to or read from the server use `$script:InvCulture` (InvariantCulture), never
+  the Windows regional format (Thai format gives Buddhist years).
 
 **Endpoint Smart Guard (Electron)**
 - No periodic network polling from the LocalSystem service; the persistent
