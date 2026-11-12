@@ -15,6 +15,7 @@ import { AssetSyncClient } from './assetSync/assetSyncClient'
 import { getAssetSystemInfoDiagnostic } from './assetSync/assetInfoService'
 import { runDailyAssetSyncIfDue } from './assetSync/dailyAssetSync'
 import { WindowsSettingService } from './windowsSetting/windowsSettingService'
+import { rustDeskSetupDir } from './remoteSupport/remoteSupport'
 import type { AssetSubmitData } from '@shared/assetSync'
 import type { WindowsSettingDeepLink } from '@shared/windowsSetting'
 import type { LockStatus } from '@shared/api'
@@ -790,6 +791,7 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('windowsSetting:remove-web-experience-pack', () =>
       windowsSettingService.removeWebExperiencePack()
     )
+    ipcMain.handle('windowsSetting:update-rustdesk', () => windowsSettingService.updateRustDesk())
   }
 
   app.whenReady().then(() => {
@@ -836,7 +838,14 @@ if (!gotSingleInstanceLock) {
     const smartCleanScriptPath = isDev
       ? join(app.getAppPath(), 'resources', 'win11debloat', 'Win11Debloat.ps1')
       : join(process.resourcesPath, 'win11debloat', 'Win11Debloat.ps1')
-    windowsSettingService = new WindowsSettingService(smartCleanScriptPath)
+    const rustDeskUpdateScriptPath = isDev
+      ? join(app.getAppPath(), 'resources', 'rustdesk', 'Update-RustDesk.ps1')
+      : join(process.resourcesPath, 'rustdesk', 'Update-RustDesk.ps1')
+    windowsSettingService = new WindowsSettingService(
+      smartCleanScriptPath,
+      rustDeskUpdateScriptPath,
+      rustDeskSetupDir(app.getPath('exe'))
+    )
 
     registerIpcHandlers()
     createWindow()

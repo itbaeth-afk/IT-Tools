@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1><i class="bi bi-display"></i> Remote Support</h1>
+  <div class="actions">
+    <a href="/remote-support{{ page_query }}" class="btn btn-outline-secondary">
+      <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> รีเฟรช
+    </a>
+  </div>
+</div>
+
+{% if not remote_ready %}
+<div class="alert alert-warning">
+  <i class="bi bi-exclamation-triangle"></i>
+  ยังไม่ได้ตั้งค่าเซิร์ฟเวอร์ RustDesk
+  {% if is_supervisor %}<a href="/settings?tab=endpoint#remote-support-settings">ตั้งค่าที่นี่</a>{% else %}กรุณาแจ้งหัวหน้า{% endif %}
+</div>
+{% endif %}
+
+<form class="filter-row row g-2" method="get">
+  <div class="col-12 col-md-5">
+    <div class="input-group">
+      <input class="form-control" name="q" value="{{ filters.q or '' }}" placeholder="ค้นชื่อเครื่อง ผู้ใช้ หรือ ID" aria-label="ค้นหา">
+      <button class="btn btn-primary" type="submit"><i class="bi bi-search" aria-hidden="true"></i> ค้นหา</button>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <select class="form-select" name="department" data-auto-submit aria-label="แผนก">
+      <option value="">ทุกแผนก</option>
+      {% for d in departments %}
+      <option value="{{ d }}" {% if filters.department==d %}selected{% endif %}>{{ d }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-6 col-md-2">
+    <select class="form-select" name="status" data-auto-submit aria-label="สถานะ">
+      <option value="">ทุกสถานะ</option>
+      <option value="online" {% if filters.status=='online' %}selected{% endif %}>เฉพาะออนไลน์</option>
+    </select>
+  </div>
+  <div class="col-12 col-md-2 d-flex align-items-center">
+    <span class="rs-online-total"><span class="rs-dot is-online" aria-hidden="true"></span> ออนไลน์ <strong>{{ online_count }}</strong> เครื่อง</span>
+  </div>
+</form>
+
+{% if not devices %}
+<div class="card">
+  <div class="card-body text-muted text-center py-5">
+    {% if filters.q or filters.department or filters.status %}ไม่พบเครื่องที่ตรงกับตัวกรอง{% else %}ยังไม่มีเครื่องที่ซิงค์ข้อมูลเข้ามา{% endif %}
+  </div>
+</div>
+{% else %}
+<div class="row g-3" id="rsGrid">
+  {% for d in devices %}
+  {% set a = d.asset %}
+  <div class="col-12 col-sm-6 col-lg-4 col-xl-3">
+    <button type="button" class="rs-card {{ 'is-online' if d.online else 'is-offline' }}"
+            data-asset-id="{{ a.id }}"
+            {% if not a.remote_id or not remote_ready %}disabled{% endif %}
+            aria-label="เชื่อมต่อ {{ a.pc_name or a.device_code or a.serial_number }}">
+      <span class="rs-card-top">
+        <span class="rs-icon" aria-hidden="true">
+          <i class="bi {{ 'bi-laptop' if a.asset_type == 'Notebook' else 'bi-pc-display' }}"></i>
+        </span>
+        <span class="rs-status">
+          <span class="rs-dot {{ 'is-online' if d.online else '' }}" aria-hidden="true"></span>
+          {{ 'ออนไลน์' if d.online else 'ออฟไลน์' }}
+        </span>
+      </span>
+      <span class="rs-name">{{ a.pc_name or a.device_code or a.serial_number }}</span>
+      <span class="rs-meta">
+        <i class="bi bi-person" aria-hidden="true"></i>
+        {{ a.employee.name if a.employee else 'ยังไม่มีผู้ใช้งาน' }}
+      </span>
+      <span class="rs-meta">
+        <i class="bi bi-building" aria-hidden="true"></i>
+        {{ a.employee.department if a.employee and a.employee.department else '-' }}
+      </span>
+      <span class="rs-foot">
+        {% if a.remote_id %}
+        <span class="rs-id">ID {{ a.remote_id }}</span>
+        <span class="rs-go"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> เชื่อมต่อ</span>
+        {% else %}
+        <span class="rs-none">ยังไม่มี RustDesk ID</span>
+        {% endif %}
+      </span>
+    </button>
+  </div>
+  {% endfor %}
+</div>
+{% include "_pagination.html" %}
+<p class="small text-muted mt-3 mb-0">
+  เครื่องที่ใช้เปิดหน้านี้ต้องติดตั้ง RustDesk ไว้ก่อน จึงจะเชื่อมต่อได้
+</p>
+{% endif %}
+
+<div class="toast-container position-fixed bottom-0 end-0 p-3">
+  <div id="rsToast" class="toast" role="alert" aria-live="assertive" aria-atomic="true">
+    <div class="toast-body" id="rsToastBody"></div>
+  </div>
+</div>
+
+<style>
+.rs-online-total { color: var(--muted); }
+.rs-online-total strong { color: var(--ink); font-size: 1.15rem; }
+.rs-card {
+  display: flex; flex-direction: column; gap: .35rem; width: 100%; height: 100%;
+  min-height: 44px; padding: 1rem 1.1rem; text-align: left;
+  background: var(--surface); color: var(--body-text);
+  border: 1px solid var(--hairline); border-radius: .9rem;
+  transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+}
+.rs-card:not(:disabled):hover, .rs-card:not(:disabled):focus-visible {
+  border-color: var(--action); box-shadow: 0 4px 14px rgba(15, 23, 42, .08); transform: translateY(-2px);
+}
+.rs-card:focus-visible { outline: 3px solid var(--action-soft); outline-offset: 2px; }
+.rs-card:disabled { cursor: not-allowed; }
+.rs-card.is-offline .rs-name, .rs-card.is-offline .rs-icon { color: var(--muted); }
+.rs-card-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: .25rem; }
+.rs-icon { font-size: 1.75rem; color: var(--action); line-height: 1; }
+.rs-status { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .95rem; }
+.rs-card.is-online .rs-status { color: var(--state-done-700); font-weight: 600; }
+.rs-dot { width: .65rem; height: .65rem; border-radius: 50%; background: #b9a9bf; display: inline-block; }
+.rs-dot.is-online { background: var(--state-done-500); box-shadow: 0 0 0 3px rgba(20, 184, 166, .2); }
+.rs-name { font-size: 1.15rem; font-weight: 700; color: var(--ink); word-break: break-word; }
+.rs-meta { color: var(--muted); }
+.rs-meta .bi { margin-right: .3rem; }
+.rs-foot {
+  display: flex; justify-content: space-between; align-items: center; gap: .5rem;
+  margin-top: auto; padding-top: .6rem; border-top: 1px solid var(--hairline);
+}
+.rs-id { font-family: var(--bs-font-monospace); font-size: .9rem; }
+.rs-none { color: var(--muted); }
+.rs-go { color: var(--action); font-weight: 600; white-space: nowrap; }
+.rs-card.is-busy { opacity: .6; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .rs-card { transition: none; }
+  .rs-card:not(:disabled):hover { transform: none; }
+}
+</style>
+<script>
+(function () {
+  var grid = document.getElementById('rsGrid');
+  if (!grid) return;
+  var toastEl = document.getElementById('rsToast');
+  function notify(text) {
+    document.getElementById('rsToastBody').textContent = text;
+    if (window.bootstrap) bootstrap.Toast.getOrCreateInstance(toastEl).show();
+    else alert(text);
+  }
+  grid.addEventListener('click', function (ev) {
+    var card = ev.target.closest('.rs-card');
+    if (!card || card.disabled) return;
+    card.classList.add('is-busy');
+    fetch('/remote-support/' + card.dataset.assetId + '/connect', { method: 'POST' })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (!data.ok) { notify(data.error || 'เชื่อมต่อไม่สำเร็จ'); return; }
+        window.location.href = data.url;
+        notify('กำลังเปิด RustDesk...');
+      })
+      .catch(function () { notify('เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ'); })
+      .finally(function () { card.classList.remove('is-busy'); });
+  });
+})();
+</script>
+{% endblock %}

@@ -27,6 +27,7 @@ import {
 import type { LogEvent } from '@shared/monitoring'
 import type { InstalledProgram } from '@shared/systemInfo'
 import { LogStore } from '../monitoring/logStore'
+import { RUSTDESK_INSTALL_DIR, rustDeskSetupDir } from '../remoteSupport/remoteSupport'
 import { getInstalledPrograms } from '../systemInfo/systemInfoService'
 import * as applicationDb from './applicationDb'
 import { discoverExecutables, getFileIdentities, hashFile } from './fileIdentity'
@@ -155,7 +156,10 @@ export class ProcessControlService {
     // trustedFolders list - see that field's doc comment.
     const ownDir = dirname(app.getPath('exe'))
     this.ownDir = ownDir
-    this.hiddenTrustedFolders = [ownDir, 'C:\\Windows']
+    // RustDesk (Remote Support) and the folder its setup/update installer runs from are trusted
+    // too, or turning Process Control on would block remote support and its update button. Both
+    // are under Program Files, so only an admin can put a file there.
+    this.hiddenTrustedFolders = [ownDir, 'C:\\Windows', RUSTDESK_INSTALL_DIR, rustDeskSetupDir(app.getPath('exe'))]
 
     // Migration: trustedFolders used to default to (and, for ownDir, unconditionally include) the
     // exact entries hiddenTrustedFolders now covers instead. Strip them out of whatever an
@@ -199,7 +203,16 @@ export class ProcessControlService {
     // hiddenTrustedFolders rides along in the file for Worker.cs to read, but is deliberately not
     // part of this.rules (see that field's doc comment) - it must never flow back out through
     // getStatus() to the renderer, or the "hidden" guarantee only holds until the next Save.
-    const onDisk = { ...this.rules, hiddenTrustedFolders: this.hiddenTrustedFolders }
+    // RustDesk's own files are left out of the tamper fingerprints: its update button replaces
+    // them, and a "modified component" block would cut off remote support right after updating.
+    const rustDeskPrefix = RUSTDESK_INSTALL_DIR.toLowerCase() + '\\'
+    const onDisk = {
+      ...this.rules,
+      approvedComponents: (this.rules.approvedComponents ?? []).filter(
+        (c) => !c.path.toLowerCase().startsWith(rustDeskPrefix)
+      ),
+      hiddenTrustedFolders: this.hiddenTrustedFolders
+    }
     writeFileSync(this.rulesPath, JSON.stringify(onDisk), 'utf-8')
   }
 

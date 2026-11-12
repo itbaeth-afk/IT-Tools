@@ -18,14 +18,12 @@ import base64
 import hashlib
 import secrets
 
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from ..auth import authenticate
-from ..config import get_settings
+from ..remote_support import sign_with_server_key
 from ..database import get_db
 from ..models import ApiToken, User
 
@@ -108,18 +106,14 @@ async def verify_server(request: Request):
     except Exception:
         return JSONResponse({"error": "Invalid nonce"}, status_code=400)
 
-    settings = get_settings()
-    if not settings.server_signing_private_key_b64:
+    signature = sign_with_server_key(nonce)
+    if not signature:
         raise RuntimeError(
             "SERVER_SIGNING_PRIVATE_KEY_B64 is not configured -- generate a "
             "key pair (see CLAUDE.md 'Server-authenticity signing') before "
             "shipping a collector build that checks it."
         )
-    private_key = serialization.load_pem_private_key(
-        base64.b64decode(settings.server_signing_private_key_b64), password=None,
-    )
-    signature = private_key.sign(nonce, padding.PKCS1v15(), hashes.SHA256())
-    return {"signature": base64.b64encode(signature).decode("ascii")}
+    return {"signature": signature}
 
 
 @router.post("/login")

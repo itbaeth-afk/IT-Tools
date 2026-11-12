@@ -70,6 +70,9 @@
         {% if pending_asset_count %}<span class="badge rounded-pill text-bg-warning ms-auto">{{ pending_asset_count }}</span>{% endif %}
       </a>
       {{ navlink('/employees', 'bi-people-fill', 'ico-teal', 'พนักงาน', p.startswith('/employees')) }}
+      {% if can_remote_support %}
+      {{ navlink('/remote-support', 'bi-display-fill', 'ico-indigo', 'Remote Support', p.startswith('/remote-support')) }}
+      {% endif %}
 
       <div class="nav-group">เบิก-ยืมอุปกรณ์ไอที</div>
       {{ navlink('/consumables', 'bi-boxes', 'ico-plum', 'รายการอุปกรณ์ไอที', p.startswith('/consumables')) }}

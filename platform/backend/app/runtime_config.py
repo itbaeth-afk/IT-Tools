@@ -107,6 +107,14 @@ KEY_AI_OPENAI_KEY = "ai_openai_api_key"
 KEY_AI_OPENAI_EMBED_MODEL = "ai_openai_embedding_model_id"
 KEY_AI_OPENAI_CHAT_MODEL = "ai_openai_chat_model_id"
 
+# Remote Support (RustDesk): our own rendezvous/relay server, its public key, and the one
+# permanent password every machine is set to. The version is bumped on every save so a
+# device's Windows Service can tell a new config from one it already applied.
+KEY_RUSTDESK_HOST = "rustdesk_host"
+KEY_RUSTDESK_KEY = "rustdesk_key"
+KEY_RUSTDESK_PASSWORD = "rustdesk_password"
+KEY_RUSTDESK_CONFIG_VERSION = "rustdesk_config_version"
+
 
 # === low-level read/write ==================================================
 def get_value(db: Session, key: str, default: str = "") -> str:

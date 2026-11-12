@@ -50,4 +50,7 @@ export interface WindowsSettingApi {
   /** Runs `winget uninstall` for "Windows Web Experience Pack" (Windows 11 Widgets) in a new
    * elevated console -- Windows shows a UAC prompt first. The caller must confirm first. */
   removeWebExperiencePack: () => Promise<WindowsSettingResult>
+  /** Runs the bundled Update-RustDesk.ps1 in a new elevated console -- Windows shows a UAC prompt
+   * first. The caller must confirm first. */
+  updateRustDesk: () => Promise<WindowsSettingResult>
 }

@@ -97,6 +97,9 @@ export type AssetSubmitData = Omit<AssetSystemInfo, 'CurrentUser' | 'DetectedAss
   AVExpireDate: string
   StockOnly: boolean
   AssetType: string
+  // Added by the main process (AssetSyncClient.submit), never by the renderer -- the RustDesk ID
+  // the local service last read. Empty is ignored server-side (never clears a stored ID).
+  RemoteID?: string
 }
 
 export interface OwnershipConflict {

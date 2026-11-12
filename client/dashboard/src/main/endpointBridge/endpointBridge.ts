@@ -3,6 +3,7 @@ import type { InstalledProgram } from '@shared/systemInfo'
 import type { MonitoringService } from '../monitoring'
 import { eventsToCsv } from '../monitoring/logExporter'
 import { getHardwareInfo } from '../systemInfo/systemInfoService'
+import { forwardRemoteConfig, isRemoteConfigFrame, readRustDeskId } from '../remoteSupport/remoteSupport'
 import type { EndpointBridgeConfigService } from './endpointBridgeConfig'
 
 // Persistent connection to the central FastAPI backend's `/api/endpoint/ws` -- see CLAUDE.md
@@ -18,6 +19,9 @@ import type { EndpointBridgeConfigService } from './endpointBridgeConfig'
 const RECONNECT_BASE_MS = 3_000
 const RECONNECT_MAX_MS = 60_000
 const PING_INTERVAL_MS = 25_000
+// Re-reads the service's local status file (no network) and reports the RustDesk ID only when it
+// changed -- it can change after RustDesk is installed/updated or registers with a new server.
+const REMOTE_ID_CHECK_MS = 60_000
 
 interface ExportRequestMessage {
   type: 'export_request'
@@ -38,6 +42,8 @@ export class EndpointBridge {
   private reconnectAttempt = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private pingTimer: ReturnType<typeof setInterval> | null = null
+  private remoteIdTimer: ReturnType<typeof setInterval> | null = null
+  private reportedRemoteId = ''
   private stopped = true
 
   // Read on every successful (re)connect to send an immediate `status` report -- see
@@ -108,6 +114,17 @@ export class EndpointBridge {
       clearInterval(this.pingTimer)
       this.pingTimer = null
     }
+    if (this.remoteIdTimer) {
+      clearInterval(this.remoteIdTimer)
+      this.remoteIdTimer = null
+    }
+  }
+
+  private reportRemoteId(force: boolean): void {
+    const id = readRustDeskId()
+    if (!id || (!force && id === this.reportedRemoteId)) return
+    this.reportedRemoteId = id
+    this.send({ type: 'remote_info', rustdeskId: id })
   }
 
   private send(payload: Record<string, unknown>): void {
@@ -146,6 +163,8 @@ export class EndpointBridge {
       this.reconnectAttempt = 0
       this.pingTimer = setInterval(() => this.send({ type: 'ping' }), PING_INTERVAL_MS)
       this.reportEnforcementStatus(this.getEnforcementStatus())
+      this.reportRemoteId(true)
+      this.remoteIdTimer = setInterval(() => this.reportRemoteId(false), REMOTE_ID_CHECK_MS)
     })
 
     ws.on('message', (data) => {
@@ -156,6 +175,7 @@ export class EndpointBridge {
         return
       }
       if (isExportRequest(msg)) void this.handleExportRequest(msg)
+      else if (isRemoteConfigFrame(msg)) forwardRemoteConfig(msg)
     })
 
     ws.on('close', () => this.handleDisconnect(ws))
@@ -169,6 +189,10 @@ export class EndpointBridge {
     if (this.pingTimer) {
       clearInterval(this.pingTimer)
       this.pingTimer = null
+    }
+    if (this.remoteIdTimer) {
+      clearInterval(this.remoteIdTimer)
+      this.remoteIdTimer = null
     }
     this.ws = null
     this.scheduleReconnect()

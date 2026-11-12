@@ -1,0 +1,33 @@
+# RustDesk server for Remote Support -- runs on its own host (192.168.0.177, the TrueNAS that
+# also runs WireGuard), separate from the IT-Tools stack. IT-Tools never talks to this server; it
+# only stores the address/key/password (Settings -> Endpoint) and hands them to each machine.
+# Machines outside the office reach it through WireGuard, so no router port forward is needed.
+#
+# hbbs = ID/rendezvous, hbbr = relay. Host networking so hbbs sees each client's real address
+# and can set up direct connections. `-k _` refuses any client that doesn't present our key.
+# Ports used: TCP 21115-21117, UDP 21116.
+#
+#   docker compose up -d
+#   cat data/id_ed25519.pub     # paste into Settings -> Endpoint -> Key
+#
+# data/ holds the key pair -- id_ed25519 is the PRIVATE key; keep it, never share it.
+services:
+  hbbs:
+    image: rustdesk/rustdesk-server:1.1.14
+    container_name: rustdesk-hbbs
+    restart: unless-stopped
+    command: hbbs -k _
+    network_mode: host
+    volumes:
+      - ./data:/root
+    depends_on:
+      - hbbr
+
+  hbbr:
+    image: rustdesk/rustdesk-server:1.1.14
+    container_name: rustdesk-hbbr
+    restart: unless-stopped
+    command: hbbr -k _
+    network_mode: host
+    volumes:
+      - ./data:/root

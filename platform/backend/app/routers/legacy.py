@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from .. import runtime_config
+from .. import remote_support, runtime_config
 from ..assignment import eligible_admins, web_notify
 from ..config import get_settings
 from ..database import get_db
@@ -280,6 +280,9 @@ def _submit(db: Session, data, actor: str = "collector") -> dict:
         elif attr == "last_sync":
             val = parse_dt(to_gregorian_year(val))
         setattr(a, attr, val)
+    # Not in FIELD_MAP: an empty RemoteID (RustDesk not installed yet, or the old collector,
+    # which never sends it) must not wipe an ID the device or an admin already stored.
+    remote_support.set_remote_id(db, a, data.get("RemoteID"))
 
     # Stock mode: IT just wants to register the hardware while it sits in
     # storage. Leave employee unset and force status to Available so the

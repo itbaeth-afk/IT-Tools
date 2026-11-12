@@ -60,5 +60,8 @@ services:
     depends_on:
       - app
 
+  # The RustDesk server for Remote Support is a separate stack on another host -- see
+  # platform/rustdesk/docker-compose.yml.
+
 volumes:
   it-tools_postgres_data:

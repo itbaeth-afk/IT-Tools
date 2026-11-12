@@ -91,3 +91,10 @@ client/ITAssetSync-data/
 skills-lock.json
 temp_skills/
 platform/backend/app/static/.impeccable/
+
+# --- RustDesk ------------------------------------------------------------------
+# Server key pair created by hbbs on first start -- id_ed25519 is the PRIVATE key.
+platform/rustdesk/data/
+# Official RustDesk installer (bundled by client/installer.iss at build time) and the
+# upstream source tree used for reference -- third-party binaries/sources, not ours.
+/RustDesk/

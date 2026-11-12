@@ -184,26 +184,36 @@ def is_connected(serial: str | None) -> bool:
     return bool(serial) and serial in _connections
 
 
-async def push_export_request(export: EndpointLogExport, serial: str | None) -> bool:
-    """Sends an export_request frame to `serial`'s live connection, if any.
-    Returns False (never raises) when the device isn't currently connected
-    or the send fails mid-flight (peer just dropped) -- the caller leaves
-    the export PENDING either way, which is picked up automatically the
-    next time this device's websocket connects (see routers/endpoint.py).
-    """
+def connected_serials() -> list[str]:
+    return list(_connections)
+
+
+async def send_frame(serial: str | None, frame: dict) -> bool:
+    """Sends one JSON frame to `serial`'s live connection, if any. Returns
+    False (never raises) when the device isn't connected or the send fails
+    mid-flight (peer just dropped)."""
     ws = _connections.get(serial) if serial else None
     if not ws:
         return False
     try:
-        await ws.send_json({
-            "type": "export_request",
-            "exportId": export.id,
-            "dateFrom": export.date_from.isoformat(),
-            "dateTo": export.date_to.isoformat(),
-        })
+        await ws.send_json(frame)
         return True
     except Exception:
         return False
+
+
+async def push_export_request(export: EndpointLogExport, serial: str | None) -> bool:
+    """Sends an export_request frame to `serial`'s live connection, if any.
+    On False the caller leaves the export PENDING, which is picked up
+    automatically the next time this device's websocket connects (see
+    routers/endpoint.py).
+    """
+    return await send_frame(serial, {
+        "type": "export_request",
+        "exportId": export.id,
+        "dateFrom": export.date_from.isoformat(),
+        "dateTo": export.date_to.isoformat(),
+    })
 
 
 # === alerts (tier 2b) — install activity while unprotected ==================

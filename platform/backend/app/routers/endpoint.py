@@ -31,7 +31,7 @@ new endpoints (see CLAUDE.md "Endpoint Control" risk notes).
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
-from .. import endpoint_control, runtime_config
+from .. import endpoint_control, remote_support, runtime_config
 from ..config import get_settings
 from ..database import SessionLocal, get_db
 from ..models import Asset, EndpointLogExport, EndpointLogExportStatus
@@ -138,6 +138,7 @@ async def device_ws(websocket: WebSocket, serial: str, token: str = ""):
       * `status` -- read-only "is Process Control on right now" report,
         for pilot-vs-fleet visibility (never a remote control -- see
         endpoint_control.set_enforcement_status).
+      * `remote_info` -- the device's RustDesk ID (see remote_support.py).
       * `ping` -- a lightweight keepalive; replies `pong`.
     """
     with SessionLocal() as db:
@@ -165,8 +166,11 @@ async def device_ws(websocket: WebSocket, serial: str, token: str = ""):
             endpoint_control.touch_device_status(db, asset_id)
             db.commit()
             pending = endpoint_control.pending_export_for_asset(db, asset_id)
+            remote_frame = remote_support.config_frame(db)
         if pending:
             await endpoint_control.push_export_request(pending, serial)
+        if remote_frame:
+            await websocket.send_json(remote_frame)
 
         while True:
             msg = await websocket.receive_json()
@@ -202,6 +206,12 @@ async def device_ws(websocket: WebSocket, serial: str, token: str = ""):
                 if isinstance(enabled, bool):
                     with SessionLocal() as db:
                         endpoint_control.set_enforcement_status(db, asset_id, enabled)
+                        db.commit()
+
+            elif msg_type == "remote_info":
+                with SessionLocal() as db:
+                    fresh_asset = db.get(Asset, asset_id)
+                    if fresh_asset and remote_support.set_remote_id(db, fresh_asset, msg.get("rustdeskId")):
                         db.commit()
 
             elif msg_type == "ping":

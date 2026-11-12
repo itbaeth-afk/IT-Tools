@@ -9,6 +9,7 @@ builder.Services.AddWindowsService(options =>
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddHostedService<UsbPolicyWorker>();
 builder.Services.AddHostedService<SystemMonitorWorker>();
+builder.Services.AddHostedService<RemoteSupportWorker>();
 
 var host = builder.Build();
 host.Run();

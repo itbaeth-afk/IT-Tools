@@ -28,6 +28,7 @@ with `grep -rn "## X" docs/dev-notes`.
 | Endpoint Control — backend side (`/api/endpoint/*`, websocket, log pulls) | `docs/dev-notes/endpoint-control.md` |
 | Endpoint Smart Guard — Electron dashboard, System Info, Windows Setting, auto-sync, installer | `docs/dev-notes/endpoint-smart-guard.md` |
 | PowerShell collector `ITAssetSync.ps1` (quirks, Windows Config dialog, WPF UI) | `docs/dev-notes/collector-powershell.md` |
+| Remote Support (RustDesk server, signed config, `/remote-support`, update button, installer) | `docs/dev-notes/remote-support.md` |
 | Web UI: theme, text conventions, popovers, modal validation, tables, branding | `docs/dev-notes/web-ui.md` |
 | Full "Things to NOT do" list (every rule with its reason) | `docs/dev-notes/things-not-to-do.md` |
 
@@ -127,6 +128,8 @@ whole codebase.
 - Uninstaller probes and quit requests go through `requestSingleInstanceLock(additionalData)`
   (`uninstallProbe` / `quitForUninstall`); the 'second-instance' handler must not show the
   window for them, and a quit request must re-check the admin password.
+- RustDesk settings change only through the service's `RemoteSupportWorker`, and only from a
+  server-signed `remote_config` frame with a newer version; never trust the inbox file unsigned.
 - A generated file whose bytes must equal a string: `Blob` +
   `URL.createObjectURL()`, never a base64 `data:` URI.
 

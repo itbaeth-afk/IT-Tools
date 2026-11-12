@@ -47,7 +47,11 @@ export class WindowsSettingService {
   // Path to the bundled Win11Debloat.ps1 (resources/win11debloat/Win11Debloat.ps1, see
   // electron-builder.yml's extraResources), resolved once in main/index.ts (dev vs. packaged
   // path differ) and passed in here rather than each service re-deriving it.
-  constructor(private readonly smartCleanScriptPath: string) {}
+  constructor(
+    private readonly smartCleanScriptPath: string,
+    private readonly rustDeskUpdateScriptPath: string,
+    private readonly rustDeskSetupDir: string
+  ) {}
 
 
   async openDeepLink(target: WindowsSettingDeepLink): Promise<WindowsSettingResult> {
@@ -228,6 +232,18 @@ export class WindowsSettingService {
   removeWebExperiencePack(): Promise<WindowsSettingResult> {
     return this.launchElevatedPowerShell(
       `-NoProfile -NoExit -Command "winget uninstall --name 'Windows Web Experience Pack' --exact --accept-source-agreements"`
+    )
+  }
+
+  // The script checks GitHub's latest release, downloads into rustDeskSetupDir (Program Files,
+  // trusted by Process Control), verifies the publisher signature + published SHA-256, then runs
+  // RustDesk's own --silent-install. Same quoted single-string -ArgumentList as runSmartClean().
+  updateRustDesk(): Promise<WindowsSettingResult> {
+    if (!existsSync(this.rustDeskUpdateScriptPath)) {
+      return Promise.resolve({ ok: false, error: 'script_missing' })
+    }
+    return this.launchElevatedPowerShell(
+      `-NoProfile -ExecutionPolicy Bypass -NoExit -File "${this.rustDeskUpdateScriptPath}" -SetupDir "${this.rustDeskSetupDir}"`
     )
   }
 

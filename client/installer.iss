@@ -22,7 +22,7 @@
 ; to the dashboard's own package.json or process-control-service's .csproj.
 
 #define MyAppName "IT Asset Sync"
-#define MyAppVersion "5.16"
+#define MyAppVersion "5.17"
 #define MyAppPublisher "IT Department"
 ; No longer bundled -- kept only so upgrade cleanup (InstallDelete below) can remove a leftover
 ; copy + its shortcuts from a machine that installed an older, collector-included version of this
@@ -35,6 +35,12 @@
 #define MyServiceSourceDir "process-control-service\bin\Release\net9.0-windows\win-x64\publish"
 #define MyServiceExeName "ProcessControlService.exe"
 #define MyServiceName "ITAssetSyncProcessControl"
+; Official signed RustDesk installer for Remote Support -- place it in <repo>\RustDesk\ before
+; compiling (gitignored, third-party binary). Bump the name here when bundling a newer one.
+#define MyRustDeskSetup "rustdesk-1.5.3-x86_64.exe"
+; Set only when THIS installer installed RustDesk; uninstall offers to remove RustDesk only then.
+#define MyRegKey "Software\ITAssetSync"
+#define MyRustDeskFlag "RustDeskInstalledByITAssetSync"
 
 [Setup]
 AppId={{704978EA-2B8A-4DB4-A4E4-7E190F1C866D}
@@ -73,6 +79,9 @@ Name: "desktopicon"; Description: "Create desktop icons"; GroupDescription: "Add
 Source: "{#MyDashboardSourceDir}\*"; DestDir: "{app}\Dashboard"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; process-control-service -- `dotnet publish` in client\process-control-service must be run first.
 Source: "{#MyServiceSourceDir}\*"; DestDir: "{app}\Service"; Flags: ignoreversion recursesubdirs createallsubdirs
+; RustDesk setup -- kept in {app}\RustDesk (admin-only, trusted by Process Control), the same
+; folder the dashboard's "Update RustDesk" button downloads newer installers into.
+Source: "..\RustDesk\{#MyRustDeskSetup}"; DestDir: "{app}\RustDesk"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyDashboardName}"; Filename: "{app}\Dashboard\{#MyDashboardExeName}"
@@ -379,8 +388,74 @@ begin
   Exec(ExpandConstant('{sys}\sc.exe'), 'delete {#MyServiceName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
+function RustDeskExePath(): String;
+begin
+  Result := ExpandConstant('{commonpf64}\RustDesk\rustdesk.exe');
+end;
+
+// Remote Support: installs RustDesk only when it isn't there yet. An existing RustDesk is left
+// installed as-is (the service then points it at our server), and is never marked as ours, so
+// uninstall will not offer to remove it.
+procedure InstallRustDeskIfMissing();
+var
+  ResultCode, Waited: Integer;
+begin
+  if FileExists(RustDeskExePath()) then
+  begin
+    Log('RustDesk already installed; leaving it in place: ' + RustDeskExePath());
+    Exit;
+  end;
+  WizardForm.StatusLabel.Caption := 'Installing RustDesk (Remote Support)...';
+  if not Exec(ExpandConstant('{app}\RustDesk\{#MyRustDeskSetup}'), '--silent-install', '',
+              SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    Log('RustDesk setup could not be started: ' + SysErrorMessage(ResultCode));
+    Exit;
+  end;
+  // RustDesk's installer can return before its helper finishes copying files.
+  Waited := 0;
+  while (not FileExists(RustDeskExePath())) and (Waited < 90000) do
+  begin
+    Sleep(1000);
+    Waited := Waited + 1000;
+  end;
+  if FileExists(RustDeskExePath()) then
+  begin
+    RegWriteDWordValue(HKLM64, '{#MyRegKey}', '{#MyRustDeskFlag}', 1);
+    Log('RustDesk installed by this setup.');
+  end
+  else
+    Log('RustDesk did not finish installing within 90 seconds.');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
     StopAndRemoveExistingService();
+  if CurStep = ssPostInstall then
+    InstallRustDeskIfMissing();
+end;
+
+// Removes RustDesk only if this setup installed it AND the admin says yes (default No, which is
+// also what a silent uninstall gets). A RustDesk that was on the machine before is never touched.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Flag: Cardinal;
+  ResultCode: Integer;
+begin
+  if CurUninstallStep <> usUninstall then
+    Exit;
+  if not RegQueryDWordValue(HKLM64, '{#MyRegKey}', '{#MyRustDeskFlag}', Flag) or (Flag <> 1) then
+    Exit;
+  if FileExists(RustDeskExePath()) and
+     (SuppressibleMsgBox('RustDesk (Remote Support) was installed together with {#MyAppName}.' + #13#10 + #13#10 +
+        'Remove RustDesk too? Choose No to keep it.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES) then
+  begin
+    Exec(RustDeskExePath(), '--uninstall', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Log('Removed RustDesk installed by this setup: ' + RustDeskExePath());
+  end
+  else
+    Log('RustDesk kept.');
+  RegDeleteValue(HKLM64, '{#MyRegKey}', '{#MyRustDeskFlag}');
+  RegDeleteKeyIfEmpty(HKLM64, '{#MyRegKey}');
 end;

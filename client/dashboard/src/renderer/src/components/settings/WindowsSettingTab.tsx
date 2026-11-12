@@ -8,6 +8,7 @@ import {
   Globe,
   Keyboard,
   Languages,
+  MonitorUp,
   ShieldCheck,
   PackageMinus,
   RefreshCw,
@@ -203,6 +204,11 @@ export default function WindowsSettingTab(): JSX.Element {
         icon={<PackageMinus size={16} />}
         i18nKey="windowsSetting.removeWidgets"
         action={() => window.api.windowsSetting.removeWebExperiencePack()}
+      />
+      <ElevatedActionCard
+        icon={<MonitorUp size={16} />}
+        i18nKey="windowsSetting.updateRustDesk"
+        action={() => window.api.windowsSetting.updateRustDesk()}
       />
     </div>
   )

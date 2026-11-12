@@ -20,6 +20,8 @@ files:
 extraResources:
   - from: resources/win11debloat
     to: win11debloat
+  - from: resources/rustdesk
+    to: rustdesk
 win:
   target:
     - target: dir

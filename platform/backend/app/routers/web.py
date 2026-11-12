@@ -24,7 +24,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import case, func, or_, text
 from sqlalchemy.orm import Session
 
-from .. import ai_providers, assignment, endpoint_control, knowledge, print_templates, runtime_config, stock_service, telegram_bot
+from .. import ai_providers, assignment, endpoint_control, knowledge, print_templates, remote_support, runtime_config, stock_service, telegram_bot
 from ..auth import (
     authenticate,
     authenticate_recovery_code,
@@ -158,6 +158,7 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
             if db is not None else list(AssetType.ALL)
         ),
         "ASSET_STATUSES": AssetStatus.ALL,
+        "ASSET_EVENT_LABELS": AssetEventType.LABELS,
         "TICKET_STATUSES": TicketStatus.ALL,
         "TICKET_OPEN_STATES": TicketStatus.OPEN_STATES,
         "TICKET_CATEGORIES": TicketCategory.ALL,
@@ -241,6 +242,7 @@ def ctx(request: Request, db: Session | None = None, **extra) -> dict:
                 "recent": recent,
                 "claimable": claimable,   # {Notification.id: Ticket.id}
             }
+            base["can_remote_support"] = remote_support.can_use(me)
         # Badge on the Assets nav for PENDING items waiting for admin approval.
         # Cheap COUNT — index on Asset.status keeps this <1ms even at 10k+.
         pending_count = (db.query(func.count(Asset.id))
@@ -1552,6 +1554,17 @@ def users_toggle_view_timeline(user_id: int, db: Session = Depends(get_db)):
         user.can_view_timeline = not user.can_view_timeline
         db.commit()
     return flash(_USERS_FLASH_URL, "อัปเดตสิทธิ์การดูประวัติงานแล้ว")
+
+
+@router.post("/users/{user_id}/toggle-remote-support")
+def users_toggle_remote_support(user_id: int, request: Request, db: Session = Depends(get_db)):
+    """Shows/hides /remote-support for one admin (see remote_support.can_use)."""
+    require_supervisor(request, db)
+    user = db.get(User, user_id)
+    if user:
+        user.can_remote_support = not user.can_remote_support
+        db.commit()
+    return flash(_USERS_FLASH_URL, "อัปเดตสิทธิ์ Remote Support แล้ว")
 
 
 @router.post("/users/{user_id}/basic")
@@ -5699,6 +5712,8 @@ def _settings_page_ctx(request: Request, db: Session, tab: str = "mode") -> dict
             "endpoint_api_key_set": bool(runtime_config.endpoint_api_token(db)),
             "endpoint_api_key_generated_at": runtime_config.endpoint_api_token_generated_at(db),
             "endpoint_api_key_generated_by": runtime_config.endpoint_api_token_generated_by(db),
+            "remote_cfg": remote_support.get_config(db),
+            "remote_signing_ready": bool(get_settings().server_signing_private_key_b64),
         }
 
     return dict(
@@ -5883,6 +5898,108 @@ def settings_endpoint_export_download(
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+# === Remote Support (RustDesk) =============================================
+# See remote_support.py. Settings live on the Endpoint tab (supervisor only);
+# /remote-support itself is for any account remote_support.can_use() allows.
+
+_RUSTDESK_HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$")
+_RUSTDESK_KEY_RE = re.compile(r"^[A-Za-z0-9+/=]{20,100}$")
+_RUSTDESK_PASSWORD_RE = re.compile(r"^[\x21-\x7e]{8,64}$")
+
+
+@router.post("/settings/endpoint/remote-support")
+async def settings_remote_support_save(
+    request: Request,
+    db: Session = Depends(get_db),
+    host: str = Form(""),
+    key: str = Form(""),
+    password: str = Form(""),
+):
+    require_supervisor(request, db)
+    back = "/settings?tab=endpoint"
+    host, key = host.strip(), key.strip()
+    if not _RUSTDESK_HOST_RE.match(host):
+        return flash(back, "ที่อยู่เซิร์ฟเวอร์ไม่ถูกต้อง ใส่ชื่อโดเมนหรือ IP เท่านั้น", "danger")
+    if not _RUSTDESK_KEY_RE.match(key):
+        return flash(back, "Key ไม่ถูกต้อง ให้คัดลอกจากไฟล์ id_ed25519.pub บนเซิร์ฟเวอร์", "danger")
+    if password:
+        if not _RUSTDESK_PASSWORD_RE.match(password):
+            return flash(back, "รหัสผ่านต้องยาว 8-64 ตัวอักษร และไม่มีช่องว่างหรือภาษาไทย", "danger")
+    elif not remote_support.get_config(db)["password"]:
+        return flash(back, "กรุณาตั้งรหัสผ่าน Remote Support", "danger")
+    remote_support.save_config(db, host, key, password or None)
+    db.commit()
+    sent = await remote_support.push_config_to_all(db)
+    return flash(back, f"บันทึกแล้ว ส่งค่าใหม่ไปยังเครื่องที่ออนไลน์ {sent} เครื่อง "
+                       "เครื่องที่ออฟไลน์จะได้รับเมื่อเชื่อมต่อครั้งถัดไป")
+
+
+def _require_remote_support(request: Request, db: Session) -> User:
+    uid = request.session.get("user_id")
+    me = db.get(User, uid) if uid else None
+    if not remote_support.can_use(me):
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403, detail="บัญชีนี้ไม่มีสิทธิ์ใช้งาน Remote Support")
+    return me
+
+
+@router.get("/remote-support", response_class=HTMLResponse)
+def remote_support_page(
+    request: Request, db: Session = Depends(get_db),
+    q: str | None = None, department: str | None = None, status: str | None = None,
+    page: int = 1,
+):
+    _require_remote_support(request, db)
+    query = (db.query(Asset)
+             .filter(Asset.serial_number.isnot(None), Asset.serial_number != "")
+             .outerjoin(Employee, Asset.employee_id == Employee.id))
+    if department:
+        query = query.filter(Employee.department == department)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(or_(
+            Asset.device_code.ilike(like), Asset.pc_name.ilike(like),
+            Employee.name.ilike(like), Asset.remote_id.ilike(like),
+        ))
+    if status == "online":
+        query = query.filter(Asset.serial_number.in_(endpoint_control.connected_serials() or [""]))
+    assets, pagination = paginate(
+        query.order_by(Asset.device_code, Asset.pc_name), page=page, per_page=24,
+    )
+    devices = [{"asset": a, "online": endpoint_control.is_connected(a.serial_number)} for a in assets]
+    departments = [d.name for d in db.query(Department).order_by(Department.name).all()]
+    filters = {"q": q, "department": department, "status": status}
+    return templates.TemplateResponse(
+        "remote_support.html",
+        ctx(request, db, devices=devices, departments=departments, filters=filters,
+            pagination=pagination, page_query=build_query_string(filters),
+            remote_ready=remote_support.is_configured(db),
+            online_count=len(endpoint_control.connected_serials())),
+    )
+
+
+@router.post("/remote-support/{asset_id}/connect")
+def remote_support_connect(asset_id: int, request: Request, db: Session = Depends(get_db)):
+    """Returns the rustdesk:// link for one click on a card. The shared password only leaves
+    the server here, one machine at a time, and every use is written to the asset's history."""
+    me = _require_remote_support(request, db)
+    asset = db.get(Asset, asset_id)
+    if not asset or not asset.remote_id:
+        return {"ok": False, "error": "เครื่องนี้ยังไม่มี RustDesk ID"}
+    cfg = remote_support.get_config(db)
+    if not cfg["password"]:
+        return {"ok": False, "error": "ยังไม่ได้ตั้งค่า Remote Support ที่หน้าตั้งค่าระบบ"}
+    db.add(AssetHistory(
+        asset_id=asset.id, type=AssetEventType.REMOTE_SUPPORT,
+        summary=f"เชื่อมต่อ Remote Support (RustDesk ID {asset.remote_id})",
+        actor=me.username,
+    ))
+    db.commit()
+    url = (f"rustdesk://{urllib.parse.quote(asset.remote_id, safe='')}"
+           f"?password={urllib.parse.quote(cfg['password'], safe='')}")
+    return {"ok": True, "url": url}
 
 
 @router.get("/endpoint-control", response_class=HTMLResponse)

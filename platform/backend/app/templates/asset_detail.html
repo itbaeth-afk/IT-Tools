@@ -209,7 +209,7 @@
           {% for h in history %}
           <li>
             <div>
-              <span class="badge bg-secondary">{{ h.type }}</span>
+              <span class="badge bg-secondary">{{ ASSET_EVENT_LABELS.get(h.type, h.type) }}</span>
               <span>{{ h.summary }}</span>
             </div>
             {% if h.note %}<div class="small text-muted fst-italic">หมายเหตุ: {{ h.note }}</div>{% endif %}

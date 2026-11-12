@@ -420,6 +420,13 @@
       "run": "ถอนการติดตั้ง Widgets",
       "confirm": "Widgets จะถูกถอนออกจากเครื่องนี้ ติดตั้งกลับได้จาก Microsoft Store",
       "confirmButton": "ยืนยันถอนการติดตั้ง"
+    },
+    "updateRustDesk": {
+      "title": "อัปเดต RustDesk",
+      "subtitle": "ตรวจและติดตั้ง RustDesk เวอร์ชันล่าสุดสำหรับ Remote Support ในหน้าต่าง console ใหม่ด้วยสิทธิ์แอดมิน",
+      "run": "อัปเดต RustDesk",
+      "confirm": "ถ้ามีเวอร์ชันใหม่ ระบบจะดาวน์โหลดจากผู้พัฒนา RustDesk ตรวจลายเซ็น แล้วติดตั้งทับ การเชื่อมต่อ Remote Support ที่เปิดอยู่จะหลุดชั่วคราว",
+      "confirmButton": "ยืนยันอัปเดต"
     }
   }
 }

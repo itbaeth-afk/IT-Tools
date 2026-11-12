@@ -420,6 +420,13 @@
       "run": "Remove Widgets",
       "confirm": "Widgets will be removed from this PC. You can reinstall it from Microsoft Store.",
       "confirmButton": "Remove"
+    },
+    "updateRustDesk": {
+      "title": "Update RustDesk",
+      "subtitle": "Checks for and installs the latest RustDesk used by Remote Support, in a new console window with admin rights.",
+      "run": "Update RustDesk",
+      "confirm": "If a newer version exists it is downloaded from RustDesk's publisher, its signature is checked, and it is installed over the current one. An open Remote Support session will drop briefly.",
+      "confirmButton": "Update"
     }
   }
 }

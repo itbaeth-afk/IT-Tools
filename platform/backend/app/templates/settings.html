@@ -133,6 +133,7 @@
               <th class="text-center">ใช้ลายเซ็น ผู้ตรวจสอบ</th>
               <th class="text-center">โอนงานได้</th>
               <th class="text-center">ดูประวัติได้</th>
+              <th class="text-center">Remote Support</th>
               <th class="text-end" style="min-width: 160px">จัดการ</th>
             </tr>
           </thead>
@@ -216,6 +217,20 @@
                   <button type="submit"
                           class="btn btn-sm rounded-pill status-toggle-btn {{ 'btn-success' if u.can_view_timeline else 'btn-secondary' }}">
                     {{ 'On' if u.can_view_timeline else 'Off' }}
+                  </button>
+                </form>
+                {% endif %}
+              </td>
+              <td class="text-center">
+                {% if u.role == 'supervisor' %}
+                <button type="button" class="btn btn-sm rounded-pill status-toggle-btn btn-success" disabled>On</button>
+                {% elif u.role == 'staff' %}
+                <span class="text-muted">—</span>
+                {% else %}
+                <form method="post" action="/users/{{ u.id }}/toggle-remote-support" class="m-0">
+                  <button type="submit"
+                          class="btn btn-sm rounded-pill status-toggle-btn {{ 'btn-success' if u.can_remote_support else 'btn-secondary' }}">
+                    {{ 'On' if u.can_remote_support else 'Off' }}
                   </button>
                 </form>
                 {% endif %}
@@ -1929,6 +1944,60 @@
               <button type="submit" class="btn btn-primary btn-sm">
                 <i class="bi bi-key"></i> Generate Api Key
               </button>
+            </form>
+          </div>
+        </div>
+
+        {# ── Remote Support (RustDesk) ── #}
+        <div class="card mb-3" id="remote-support-settings">
+          <div class="card-body">
+            <h2 class="card-title h5"><i class="bi bi-display"></i> Remote Support (RustDesk)</h2>
+            <p class="small text-muted">
+              ค่าที่บันทึกจะถูกส่งไปตั้งค่า RustDesk บนทุกเครื่องที่ติดตั้ง Endpoint Smart Guard
+              ทุกเครื่องใช้รหัสผ่านเดียวกัน
+            </p>
+            {% if not remote_signing_ready %}
+            <div class="alert alert-warning small">
+              <i class="bi bi-exclamation-triangle"></i>
+              เซิร์ฟเวอร์ยังไม่มีกุญแจลงลายเซ็น เครื่องปลายทางจะไม่รับค่าที่ส่งไป
+            </div>
+            {% endif %}
+            <p class="small mb-3">
+              สถานะ:
+              {% if remote_cfg.host and remote_cfg.key and remote_cfg.password %}
+                <span class="badge bg-success">ตั้งค่าไว้แล้ว</span>
+              {% else %}
+                <span class="badge bg-secondary">ยังไม่ได้ตั้งค่า</span>
+              {% endif %}
+            </p>
+            <form method="post" action="/settings/endpoint/remote-support" autocomplete="off">
+              <div class="mb-3">
+                <label class="form-label" for="rd-host">ที่อยู่เซิร์ฟเวอร์ RustDesk</label>
+                <input class="form-control" id="rd-host" name="host" required
+                       value="{{ remote_cfg.host }}" spellcheck="false">
+                <div class="form-text">IP ของเซิร์ฟเวอร์ RustDesk ในวง LAN เครื่องนอกออฟฟิศเข้าถึงผ่าน WireGuard</div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="rd-key">Key
+                  <span class="d-inline-block" tabindex="0" role="button" aria-label="คำอธิบาย Key"
+                        data-bs-toggle="popover" data-bs-trigger="focus" data-bs-placement="top"
+                        data-bs-content="คัดลอกข้อความทั้งหมดจากไฟล์ id_ed25519.pub ในโฟลเดอร์ข้อมูลของเซิร์ฟเวอร์ RustDesk">
+                    <i class="bi bi-question-circle text-muted"></i>
+                  </span>
+                </label>
+                <input class="form-control font-monospace" id="rd-key" name="key" required
+                       value="{{ remote_cfg.key }}" spellcheck="false">
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="rd-password">รหัสผ่านถาวร</label>
+                <input class="form-control" id="rd-password" name="password" type="password"
+                       autocomplete="new-password" minlength="8" maxlength="64"
+                       {% if not remote_cfg.password %}required{% endif %}>
+                <div class="form-text">
+                  {% if remote_cfg.password %}เว้นว่างไว้หากไม่ต้องการเปลี่ยน · {% endif %}8-64 ตัวอักษร ภาษาอังกฤษ ตัวเลข หรือสัญลักษณ์
+                </div>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm"><i class="bi bi-save"></i> บันทึกและส่งไปทุกเครื่อง</button>
             </form>
           </div>
         </div>

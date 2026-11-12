@@ -1,4 +1,5 @@
 import type { EndpointBridgeConfigService } from '../endpointBridge/endpointBridgeConfig'
+import { readRustDeskId } from '../remoteSupport/remoteSupport'
 import { isServerAuthentic } from './serverAuth'
 import type { AssetSyncOptions, AssetSubmitData, ExecResult, ExistingAssetRecord } from '@shared/assetSync'
 
@@ -67,6 +68,6 @@ export class AssetSyncClient {
   }
 
   submit(data: AssetSubmitData): Promise<ExecResult<Record<string, never>>> {
-    return this.execCall({ action: 'submit', data })
+    return this.execCall({ action: 'submit', data: { ...data, RemoteID: readRustDeskId() } })
   }
 }

@@ -76,7 +76,16 @@ class AssetEventType:
     AV_RENEWAL = "av_renewal"        # antivirus_expiry pushed forward
     STATUS_CHANGE = "status_change"
     NOTE = "note"
-    ALL = (CREATED, ASSIGNMENT, AV_RENEWAL, STATUS_CHANGE, NOTE)
+    REMOTE_SUPPORT = "remote_support"  # IT opened a RustDesk session to this machine
+    ALL = (CREATED, ASSIGNMENT, AV_RENEWAL, STATUS_CHANGE, NOTE, REMOTE_SUPPORT)
+    LABELS = {
+        CREATED: "สร้างรายการ",
+        ASSIGNMENT: "เปลี่ยนผู้ใช้งาน",
+        AV_RENEWAL: "ต่ออายุ Antivirus",
+        STATUS_CHANGE: "เปลี่ยนสถานะ",
+        NOTE: "บันทึก",
+        REMOTE_SUPPORT: "Remote Support",
+    }
 
 
 class StockMasterKind:
@@ -1148,6 +1157,9 @@ class User(Base):
     # checkbox exists to let a supervisor *remove* it later, not to make
     # everyone re-opt-in.
     can_view_timeline = Column(Boolean, default=True, nullable=False)
+    # Opens the /remote-support page (one-click RustDesk into any machine with the shared
+    # permanent password), so it is opt-in per account; a supervisor always has it.
+    can_remote_support = Column(Boolean, default=False, server_default="0", nullable=False)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
