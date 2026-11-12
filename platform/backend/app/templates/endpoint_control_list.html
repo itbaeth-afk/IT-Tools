@@ -37,28 +37,35 @@
   </div>
 </div>
 {% else %}
-<div class="row g-3">
+<div>
   {% for d in devices %}
   {% set a = d.asset %}
+  {% if loop.changed(d.online) %}
+  {% if not loop.first %}</div>{% endif %}
+  <h2 class="dev-group-title">
+    <span class="dev-status {{ 'is-online' if d.online else 'is-offline' }}"><span class="dev-dot" aria-hidden="true"></span>{{ 'ออนไลน์' if d.online else 'ออฟไลน์' }}</span>
+    <span class="dev-group-count">{{ group_counts.online if d.online else group_counts.offline }} เครื่อง</span>
+  </h2>
+  <div class="row g-3">
+  {% endif %}
   <div class="col-12 col-sm-6 col-lg-4 col-xl-3">
     <a href="/endpoint-control/{{ a.id }}" class="text-decoration-none text-reset">
-      <div class="card h-100 device-card shadow-sm">
+      <div class="card h-100 device-card dev-card {{ 'is-online' if d.online else 'is-offline' }}">
         <div class="card-body">
           <div class="d-flex justify-content-between align-items-start mb-2">
-            <div class="device-icon">
+            <div class="device-icon dev-icon">
               {% if a.asset_type == 'Notebook' %}
               <i class="bi bi-laptop"></i>
               {% else %}
               <i class="bi bi-pc-display"></i>
               {% endif %}
             </div>
-            {% if d.online %}
-            <span class="badge bg-success"><i class="bi bi-circle-fill small"></i> ออนไลน์</span>
-            {% else %}
-            <span class="badge bg-secondary"><i class="bi bi-circle small"></i> ออฟไลน์</span>
-            {% endif %}
+            <span class="dev-status {{ 'is-online' if d.online else 'is-offline' }}">
+              <span class="dev-dot" aria-hidden="true"></span>
+              {{ 'ออนไลน์' if d.online else 'ออฟไลน์' }}
+            </span>
           </div>
-          <h2 class="card-title h6 mb-1">{{ a.device_code or a.pc_name or a.serial_number }}</h2>
+          <h2 class="card-title h6 mb-1 dev-name">{{ a.device_code or a.pc_name or a.serial_number }}</h2>
           <div class="small text-muted">
             {% if a.employee %}
               <i class="bi bi-person"></i> {{ a.employee.name }}{% if a.employee.department %} · {{ a.employee.department }}{% endif %}
@@ -80,6 +87,7 @@
       </div>
     </a>
   </div>
+  {% if loop.last %}</div>{% endif %}
   {% endfor %}
 </div>
 {% include "_pagination.html" %}

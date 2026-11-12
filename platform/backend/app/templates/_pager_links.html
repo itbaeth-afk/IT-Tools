@@ -1,0 +1,35 @@
+{# Numbered page links: « ‹ 1 … 4 5 6 … 20 › ». `href` is everything up to and including
+   "page=" (current filters already in it); `pagination` is the dict from web.paginate(). #}
+{% macro pager_links(pagination, href) -%}
+{% set cur = pagination.page %}
+{% set last = pagination.total_pages %}
+{% set lo = [cur - 2, 1] | max %}
+{% set hi = [cur + 2, last] | min %}
+<ul class="pagination pagination-numbered mb-0">
+  <li class="page-item {% if not pagination.has_prev %}disabled{% endif %}">
+    <a class="page-link" href="{{ href }}1" aria-label="หน้าแรก"><i class="bi bi-chevron-double-left" aria-hidden="true"></i></a>
+  </li>
+  <li class="page-item {% if not pagination.has_prev %}disabled{% endif %}">
+    <a class="page-link" href="{{ href }}{{ pagination.prev_page }}" aria-label="หน้าก่อน"><i class="bi bi-chevron-left" aria-hidden="true"></i></a>
+  </li>
+  {% if lo > 1 %}
+  <li class="page-item"><a class="page-link" href="{{ href }}1">1</a></li>
+  {% if lo > 2 %}<li class="page-item disabled"><span class="page-link">…</span></li>{% endif %}
+  {% endif %}
+  {% for n in range(lo, hi + 1) %}
+  <li class="page-item {% if n == cur %}active{% endif %}" {% if n == cur %}aria-current="page"{% endif %}>
+    <a class="page-link" href="{{ href }}{{ n }}">{{ n }}</a>
+  </li>
+  {% endfor %}
+  {% if hi < last %}
+  {% if hi < last - 1 %}<li class="page-item disabled"><span class="page-link">…</span></li>{% endif %}
+  <li class="page-item"><a class="page-link" href="{{ href }}{{ last }}">{{ last }}</a></li>
+  {% endif %}
+  <li class="page-item {% if not pagination.has_next %}disabled{% endif %}">
+    <a class="page-link" href="{{ href }}{{ pagination.next_page }}" aria-label="หน้าถัดไป"><i class="bi bi-chevron-right" aria-hidden="true"></i></a>
+  </li>
+  <li class="page-item {% if not pagination.has_next %}disabled{% endif %}">
+    <a class="page-link" href="{{ href }}{{ last }}" aria-label="หน้าสุดท้าย"><i class="bi bi-chevron-double-right" aria-hidden="true"></i></a>
+  </li>
+</ul>
+{%- endmacro %}

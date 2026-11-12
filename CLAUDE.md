@@ -91,7 +91,7 @@ whole codebase.
   operational detail in user-facing text.
 - Explanations use click popovers (`data-bs-toggle="popover"` +
   `data-bs-trigger="focus"`), not hover tooltips.
-- Theme: pastel-pink light (2026-10-23). Primary buttons stay indigo
+- Theme: pastel-pink light (2026-10-23), neutrals dimmed to soft grey-pink (2026-11-12). Primary buttons stay indigo
   (`--action`), never pink. Colors come from `app.css` tokens. No side-stripe
   borders. Don't change the theme without asking the user.
 - Keep the 14px Thai text floor in `app.css`.

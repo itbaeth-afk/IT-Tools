@@ -181,7 +181,7 @@
   const total = D.status.reduce((a, b) => a + b, 0);
   if (total) new Chart(document.getElementById('chStatus'), {
     type: 'doughnut',
-    data: { labels: ['วิกฤต', 'น้อย', 'ปกติ'], datasets: [{ data: D.status, backgroundColor: [C.red, C.amber, C.teal], borderWidth: 2, borderColor: '#fffbfd' }] },
+    data: { labels: ['วิกฤต', 'น้อย', 'ปกติ'], datasets: [{ data: D.status, backgroundColor: [C.red, C.amber, C.teal], borderWidth: 2, borderColor: '#f1edef' }] },
     options: { cutout: '45%', plugins: { datalabels: { color: '#fff', font: { weight: 'bold' },
       formatter: (v) => v ? `${v} (${Math.round(v * 100 / total)}%)` : '' } } },
   }); else empty('chStatus', 'ยังไม่มีอุปกรณ์');

@@ -1,32 +1,17 @@
 {# Reusable pagination nav. Expects:
-   - pagination: dict from web.paginate() — keys: page, has_prev, has_next, prev_page, next_page, showing_count, start_idx, end_idx
+   - pagination: dict from web.paginate() (or web.device_groups_page())
    - page_query: pre-built "?k=v&..." query string of current filters (no page key)
    Only renders when there's more than one page worth of data. #}
+{% from "_pager_links.html" import pager_links %}
 {% if pagination.has_prev or pagination.has_next %}
 <nav aria-label="หน้า" class="pagination-row">
   <small class="text-muted">
     {% if pagination.showing_count %}
-      แสดง {{ pagination.start_idx }}-{{ pagination.end_idx }}
+      แสดง {{ pagination.start_idx }}-{{ pagination.end_idx }} จาก {{ pagination.total }}
     {% else %}
       ไม่มีรายการ
     {% endif %}
   </small>
-  <ul class="pagination pagination-sm mb-0">
-    <li class="page-item {% if not pagination.has_prev %}disabled{% endif %}">
-      <a class="page-link" href="{{ page_query }}{% if page_query %}&{% else %}?{% endif %}page={{ pagination.prev_page }}"
-         aria-label="หน้าก่อน">
-        <i class="bi bi-chevron-left" aria-hidden="true"></i>
-      </a>
-    </li>
-    <li class="page-item active" aria-current="page">
-      <span class="page-link">หน้า {{ pagination.page }}</span>
-    </li>
-    <li class="page-item {% if not pagination.has_next %}disabled{% endif %}">
-      <a class="page-link" href="{{ page_query }}{% if page_query %}&{% else %}?{% endif %}page={{ pagination.next_page }}"
-         aria-label="หน้าถัดไป">
-        <i class="bi bi-chevron-right" aria-hidden="true"></i>
-      </a>
-    </li>
-  </ul>
+  {{ pager_links(pagination, page_query ~ ('&' if page_query else '?') ~ 'page=') }}
 </nav>
 {% endif %}

@@ -707,3 +707,37 @@ with engine.begin() as c:
         except Exception as e: print('skip', s, e)
 "
 ```
+
+## Neutrals dimmed to soft grey-pink (2026-11-12)
+
+User report: the pastel-pink light theme was "bright enough to sting the eyes". User picked
+"เทาอมชมพูนุ่ม" (over "same pink, dimmer" and "add a dark mode"). Only the neutral tokens in
+`app.css :root` changed -- identity colors (indigo `--action`, plum hero gradient, icon tiles,
+state colors) are untouched.
+
+| Token | Before | After |
+|---|---|---|
+| `--content-bg` | `#f8eef3` | `#e6e0e3` |
+| `--surface` | `#fffbfd` | `#f1edef` |
+| `--surface-hover` | `#fbedf3` | `#e8e1e5` |
+| `--surface-soft` | `#fcf3f7` | `#eae4e7` |
+| `--hairline` | `#eedbe5` | `#d8cdd3` |
+| `--sidebar-bg` / `-deep` | `#fffbfd` / `#fdf4f8` | `#eee9ec` / `#e8e2e5` |
+| `--pink-50` / `--pink-100` | `#fdf2f7` / `#fae3ee` | `#efe5ea` / `#e8d6df` |
+| new `--field-bg` / `--field-border` | (inputs hard-coded `#fffdfe` / `#ead3df`) | `#f6f3f5` / `#d3c6cd` |
+
+Page luminance 0.876 → 0.757, cards 0.973 → 0.855. Inputs, checkboxes, filter-row inputs and the
+hero/page-header light buttons now read the tokens instead of hard-coded near-white. Placeholder
+darkened `#8f7f94` → `#6f6274`. Contrast checked: every text token ≥ 4.5:1 on every background it
+is used on (muted on the sidebar active tint is the lowest, 4.5). The stock dashboard donut's
+segment border matches `--surface`. Left white on purpose: signature pad, TOTP QR, logo preview,
+image previews, print styles.
+
+## Numbered pager on every list (2026-11-12)
+
+User request: replace "‹ หน้า 2 ›" with « ‹ 1 … 4 5 6 … 20 › » everywhere. `paginate()` now
+also runs a COUNT and returns `total` / `total_pages` (page is clamped into range). The links
+live in one macro, `templates/_pager_links.html`, used by `_pagination.html` (assets, tickets,
+notifications, consumables report, Remote Support, Endpoint Control) and by the stock module's
+`_stock_ui.html` pager (items, document history). 44px buttons. Fixed on the way: stock page
+links dropped `per_page`, so with "10/หน้า" the next page silently went back to 25 per page.

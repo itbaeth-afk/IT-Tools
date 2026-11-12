@@ -38,9 +38,6 @@
       <option value="online" {% if filters.status=='online' %}selected{% endif %}>เฉพาะออนไลน์</option>
     </select>
   </div>
-  <div class="col-12 col-md-2 d-flex align-items-center">
-    <span class="rs-online-total"><span class="rs-dot is-online" aria-hidden="true"></span> ออนไลน์ <strong>{{ online_count }}</strong> เครื่อง</span>
-  </div>
 </form>
 
 {% if not devices %}
@@ -50,24 +47,32 @@
   </div>
 </div>
 {% else %}
-<div class="row g-3" id="rsGrid">
+<div id="rsGrid">
   {% for d in devices %}
   {% set a = d.asset %}
+  {% if loop.changed(d.online) %}
+  {% if not loop.first %}</div>{% endif %}
+  <h2 class="dev-group-title">
+    <span class="dev-status {{ 'is-online' if d.online else 'is-offline' }}"><span class="dev-dot" aria-hidden="true"></span>{{ 'ออนไลน์' if d.online else 'ออฟไลน์' }}</span>
+    <span class="dev-group-count">{{ group_counts.online if d.online else group_counts.offline }} เครื่อง</span>
+  </h2>
+  <div class="row g-3">
+  {% endif %}
   <div class="col-12 col-sm-6 col-lg-4 col-xl-3">
-    <button type="button" class="rs-card {{ 'is-online' if d.online else 'is-offline' }}"
+    <button type="button" class="rs-card dev-card {{ 'is-online' if d.online else 'is-offline' }}"
             data-asset-id="{{ a.id }}"
             {% if not a.remote_id or not remote_ready %}disabled{% endif %}
             aria-label="เชื่อมต่อ {{ a.pc_name or a.device_code or a.serial_number }}">
       <span class="rs-card-top">
-        <span class="rs-icon" aria-hidden="true">
+        <span class="rs-icon dev-icon" aria-hidden="true">
           <i class="bi {{ 'bi-laptop' if a.asset_type == 'Notebook' else 'bi-pc-display' }}"></i>
         </span>
-        <span class="rs-status">
-          <span class="rs-dot {{ 'is-online' if d.online else '' }}" aria-hidden="true"></span>
+        <span class="dev-status {{ 'is-online' if d.online else 'is-offline' }}">
+          <span class="dev-dot" aria-hidden="true"></span>
           {{ 'ออนไลน์' if d.online else 'ออฟไลน์' }}
         </span>
       </span>
-      <span class="rs-name">{{ a.pc_name or a.device_code or a.serial_number }}</span>
+      <span class="rs-name dev-name">{{ a.pc_name or a.device_code or a.serial_number }}</span>
       <span class="rs-meta">
         <i class="bi bi-person" aria-hidden="true"></i>
         {{ a.employee.name if a.employee else 'ยังไม่มีผู้ใช้งาน' }}
@@ -86,6 +91,7 @@
       </span>
     </button>
   </div>
+  {% if loop.last %}</div>{% endif %}
   {% endfor %}
 </div>
 {% include "_pagination.html" %}
@@ -101,8 +107,6 @@
 </div>
 
 <style>
-.rs-online-total { color: var(--muted); }
-.rs-online-total strong { color: var(--ink); font-size: 1.15rem; }
 .rs-card {
   display: flex; flex-direction: column; gap: .35rem; width: 100%; height: 100%;
   min-height: 44px; padding: 1rem 1.1rem; text-align: left;
@@ -115,13 +119,8 @@
 }
 .rs-card:focus-visible { outline: 3px solid var(--action-soft); outline-offset: 2px; }
 .rs-card:disabled { cursor: not-allowed; }
-.rs-card.is-offline .rs-name, .rs-card.is-offline .rs-icon { color: var(--muted); }
 .rs-card-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: .25rem; }
 .rs-icon { font-size: 1.75rem; color: var(--action); line-height: 1; }
-.rs-status { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .95rem; }
-.rs-card.is-online .rs-status { color: var(--state-done-700); font-weight: 600; }
-.rs-dot { width: .65rem; height: .65rem; border-radius: 50%; background: #b9a9bf; display: inline-block; }
-.rs-dot.is-online { background: var(--state-done-500); box-shadow: 0 0 0 3px rgba(20, 184, 166, .2); }
 .rs-name { font-size: 1.15rem; font-weight: 700; color: var(--ink); word-break: break-word; }
 .rs-meta { color: var(--muted); }
 .rs-meta .bi { margin-right: .3rem; }

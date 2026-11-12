@@ -70,8 +70,15 @@
         {% if pending_asset_count %}<span class="badge rounded-pill text-bg-warning ms-auto">{{ pending_asset_count }}</span>{% endif %}
       </a>
       {{ navlink('/employees', 'bi-people-fill', 'ico-teal', 'พนักงาน', p.startswith('/employees')) }}
+
+      {% if can_remote_support or is_supervisor %}
+      <div class="nav-group">Support</div>
       {% if can_remote_support %}
       {{ navlink('/remote-support', 'bi-display-fill', 'ico-indigo', 'Remote Support', p.startswith('/remote-support')) }}
+      {% endif %}
+      {% if is_supervisor %}
+      {{ navlink('/endpoint-control', 'bi-shield-lock-fill', 'ico-slate', 'Endpoint Control', p.startswith('/endpoint-control')) }}
+      {% endif %}
       {% endif %}
 
       <div class="nav-group">เบิก-ยืมอุปกรณ์ไอที</div>
@@ -88,7 +95,6 @@
       <div class="nav-group">ตั้งค่า</div>
       {{ navlink('/stock/master', 'bi-sliders', 'ico-violet', 'ตัวเลือกอุปกรณ์ (Master)', p.startswith('/stock/master')) }}
       {% if is_supervisor %}
-      {{ navlink('/endpoint-control', 'bi-shield-lock-fill', 'ico-indigo', 'Endpoint Control', p.startswith('/endpoint-control')) }}
       {{ navlink('/settings', 'bi-gear-fill', 'ico-slate', 'ตั้งค่าระบบ', p.startswith('/settings') or p.startswith('/users')) }}
       {% endif %}
     </nav>

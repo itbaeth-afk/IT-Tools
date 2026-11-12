@@ -1,4 +1,5 @@
 {# Shared bits for the stock module pages. Import with context. #}
+{% from "_pager_links.html" import pager_links %}
 
 {% macro status_badge(status) -%}
   {% if status == 'critical' %}<span class="badge st-critical"><i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i> วิกฤต</span>
@@ -16,7 +17,7 @@
 {% macro pager(pagination, qs, per_page) -%}
 <div class="stock-pager">
   <small class="text-muted">
-    {% if pagination.showing_count %}แสดง {{ pagination.start_idx }}-{{ pagination.end_idx }} รายการ{% else %}ไม่มีรายการ{% endif %}
+    {% if pagination.showing_count %}แสดง {{ pagination.start_idx }}-{{ pagination.end_idx }} จาก {{ pagination.total }} รายการ{% else %}ไม่มีรายการ{% endif %}
   </small>
   <div class="d-flex align-items-center gap-2">
     <form method="get" class="d-inline">
@@ -26,15 +27,7 @@
         {% for n in (10, 25, 50, 100) %}<option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}/หน้า</option>{% endfor %}
       </select>
     </form>
-    <ul class="pagination pagination-sm mb-0">
-      <li class="page-item {% if not pagination.has_prev %}disabled{% endif %}">
-        <a class="page-link" href="?{{ qs }}{% if qs %}&{% endif %}page={{ pagination.prev_page }}" aria-label="หน้าก่อน"><i class="bi bi-chevron-left" aria-hidden="true"></i></a>
-      </li>
-      <li class="page-item active" aria-current="page"><span class="page-link">{{ pagination.page }}</span></li>
-      <li class="page-item {% if not pagination.has_next %}disabled{% endif %}">
-        <a class="page-link" href="?{{ qs }}{% if qs %}&{% endif %}page={{ pagination.next_page }}" aria-label="หน้าถัดไป"><i class="bi bi-chevron-right" aria-hidden="true"></i></a>
-      </li>
-    </ul>
+    {{ pager_links(pagination, '?' ~ qs ~ ('&' if qs else '') ~ 'per_page=' ~ per_page ~ '&page=') }}
   </div>
 </div>
 {%- endmacro %}

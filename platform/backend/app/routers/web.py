@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import case, func, or_, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from .. import ai_providers, assignment, endpoint_control, knowledge, print_templates, remote_support, runtime_config, stock_service, telegram_bot
 from ..auth import (
@@ -378,18 +378,65 @@ def _elapsed_seconds_expr(db: Session, start_col, end_col):
 
 
 def paginate(query, page: int, per_page: int = 50):
-    page = max(int(page or 1), 1)
-    items = query.limit(per_page + 1).offset((page - 1) * per_page).all()
-    has_next = len(items) > per_page
-    items = items[:per_page]
+    """One page of `query` plus the dict _pagination.html / _pager_links.html render
+    (numbered pages with first/last, so the total is counted too)."""
+    total = query.order_by(None).count()
+    total_pages = max((total + per_page - 1) // per_page, 1)
+    page = min(max(int(page or 1), 1), total_pages)
+    items = query.limit(per_page).offset((page - 1) * per_page).all()
     return items, {
         "page": page, "per_page": per_page,
-        "has_prev": page > 1, "has_next": has_next,
+        "has_prev": page > 1, "has_next": page < total_pages,
         "prev_page": page - 1, "next_page": page + 1,
         "showing_count": len(items),
         "start_idx": (page - 1) * per_page + 1 if items else 0,
         "end_idx": (page - 1) * per_page + len(items),
+        "total": total, "total_pages": total_pages,
     }
+
+
+_THAI_LEADING_VOWEL_RE = re.compile(r"([เแโใไ])([ก-ฮ])")
+
+
+def thai_sort_key(text: str | None) -> tuple[int, str]:
+    """Dictionary-style key for Thai/English text: a leading vowel (เ แ โ ใ ไ) is typed first
+    but sorted by the consonant after it, so "เฉลิม" files under ฉ, not after ฮ. Blank sorts last."""
+    if not text or not text.strip():
+        return (1, "")
+    return (0, _THAI_LEADING_VOWEL_RE.sub(r"\2\1", text.strip().casefold()))
+
+
+def device_groups_page(query, page: int, per_page: int = 24):
+    """Remote Support / Endpoint Control card grids: online machines first, then offline; each
+    group by department, then user name, then PC name. Online status lives in the in-process
+    websocket registry, not the DB, so this sorts in Python over the filtered set (hundreds of
+    rows at most) and paginates the result, returning the same pagination dict as paginate()."""
+    rows = []
+    for a in query.all():
+        emp = a.employee
+        online = endpoint_control.is_connected(a.serial_number)
+        rows.append(({"asset": a, "online": online}, (
+            not online,
+            thai_sort_key(emp.department if emp else None),
+            thai_sort_key(emp.name if emp else None),
+            thai_sort_key(a.pc_name or a.device_code or a.serial_number),
+        )))
+    rows.sort(key=lambda r: r[1])
+    devices = [r[0] for r in rows]
+    online_total = sum(1 for d in devices if d["online"])
+    total_pages = max((len(devices) + per_page - 1) // per_page, 1)
+    page = min(max(int(page or 1), 1), total_pages)
+    start = (page - 1) * per_page
+    items = devices[start:start + per_page]
+    return items, {
+        "page": page, "per_page": per_page,
+        "has_prev": page > 1, "has_next": page < total_pages,
+        "prev_page": page - 1, "next_page": page + 1,
+        "showing_count": len(items),
+        "start_idx": start + 1 if items else 0,
+        "end_idx": start + len(items),
+        "total": len(devices), "total_pages": total_pages,
+    }, {"online": online_total, "offline": len(devices) - online_total}
 
 
 def build_query_string(filters: dict, extra: dict | None = None) -> str:
@@ -5965,18 +6012,16 @@ def remote_support_page(
         ))
     if status == "online":
         query = query.filter(Asset.serial_number.in_(endpoint_control.connected_serials() or [""]))
-    assets, pagination = paginate(
-        query.order_by(Asset.device_code, Asset.pc_name), page=page, per_page=24,
+    devices, pagination, group_counts = device_groups_page(
+        query.options(joinedload(Asset.employee)), page=page, per_page=24,
     )
-    devices = [{"asset": a, "online": endpoint_control.is_connected(a.serial_number)} for a in assets]
     departments = [d.name for d in db.query(Department).order_by(Department.name).all()]
     filters = {"q": q, "department": department, "status": status}
     return templates.TemplateResponse(
         "remote_support.html",
         ctx(request, db, devices=devices, departments=departments, filters=filters,
             pagination=pagination, page_query=build_query_string(filters),
-            remote_ready=remote_support.is_configured(db),
-            online_count=len(endpoint_control.connected_serials())),
+            remote_ready=remote_support.is_configured(db), group_counts=group_counts),
     )
 
 
@@ -6040,26 +6085,20 @@ def endpoint_control_list(
             Asset.pc_name.ilike(like),
             Employee.name.ilike(like),
         ))
-    assets, pagination = paginate(
-        query.order_by(Asset.device_code, Asset.pc_name),
-        page=page, per_page=24,
+    devices, pagination, group_counts = device_groups_page(
+        query.options(joinedload(Asset.employee)), page=page, per_page=24,
     )
-    statuses = endpoint_control.device_statuses(db, [a.id for a in assets])
-    devices = [
-        {
-            "asset": a,
-            "online": endpoint_control.is_connected(a.serial_number),
-            "last_seen_at": statuses[a.id].last_seen_at if a.id in statuses else None,
-            "process_control_enabled": statuses[a.id].process_control_enabled if a.id in statuses else None,
-        }
-        for a in assets
-    ]
+    statuses = endpoint_control.device_statuses(db, [d["asset"].id for d in devices])
+    for d in devices:
+        st = statuses.get(d["asset"].id)
+        d["last_seen_at"] = st.last_seen_at if st else None
+        d["process_control_enabled"] = st.process_control_enabled if st else None
     departments = [d.name for d in db.query(Department).order_by(Department.name).all()]
     filters = {"q": q, "department": department}
     return templates.TemplateResponse(
         "endpoint_control_list.html",
         ctx(request, db, devices=devices, departments=departments,
-            filters=filters, pagination=pagination,
+            filters=filters, pagination=pagination, group_counts=group_counts,
             page_query=build_query_string(filters)),
     )
 

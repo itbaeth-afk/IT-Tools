@@ -101,3 +101,17 @@ PowerShell 5.1 console + Thai is unreliable).
 - Service: harness + fake `rustdesk.exe` — command order/args (password with quotes/spaces
   intact), tampered/other-key/older-version/garbage requests rejected, password never logged.
 - Not tested on a real RustDesk install yet (would install a service on the dev machine).
+
+## Device grid: online first, grouped and sorted (2026-11-12)
+
+`/remote-support` and `/endpoint-control` both use `web.device_groups_page()`: online group first,
+then offline, each sorted by department, user name, PC name. Online status is the in-process
+websocket registry, so it sorts in Python over the filtered set and paginates after.
+`thai_sort_key()` files a leading vowel (เ แ โ ใ ไ) under the consonant after it; blank sorts
+last. Online cards are tinted green with a solid pill, offline cards flat/muted (`.dev-card`,
+`.dev-status` in app.css). Sidebar: both pages moved into a "Support" group (Endpoint Control
+still supervisor-only).
+
+"Online" means Endpoint Smart Guard's websocket (through Cloudflare) is up -- not that RustDesk
+is registered. A machine outside the office with WireGuard off shows online but RustDesk says
+"ID does not exist" (seen 2026-11-12).
