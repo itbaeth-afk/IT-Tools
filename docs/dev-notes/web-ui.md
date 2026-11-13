@@ -755,12 +755,13 @@ drops it). Details never contain the secret.
 | telegram | Telegram `getMe` with the saved token |
 | smtp | connect + STARTTLS/SSL + login, no mail sent |
 | gemini / openai | `ai_providers.list_models()` with the saved key |
-| rustdesk | TCP connect to the server's port only -- the open-source server cannot tell whether a key is right, and the badge says so (user chose this over no badge) |
+| rustdesk | Verifies the key itself (user asked, 2026-11-13: the badge should answer "is the key right", not "is the port open"). Sends hbbs a TCP `PunchHoleRequest` on 21116 for an ID that cannot exist (`it-tools-key-check`) with the saved key as `licence_key`; hbbs compares the key before looking up the ID, so a wrong key gets `PunchHoleResponse.failure = LICENSE_MISMATCH` (3) and a right key gets an empty response (ID_NOT_EXIST). No machine is contacted. Hand-rolled protobuf + hbb_common `BytesCodec` framing (2-bit header-length prefix), so no RustDesk dependency. Verified against the real 1.1.14 server: right key → online, wrong key → offline. A server started without `-k` accepts any key, so the badge would read online |
 
 "Not configured" shows no badge (every card already has its own "ยังไม่ตั้งค่า"). The Endpoint
 API key has no badge: the system generates it, there is nothing external to verify. The RustDesk
-check runs from the IT-Tools container, so it reads "offline" if that host can't route to the
-RustDesk server even when office PCs can.
+check runs from the IT-Tools container, so it reads "offline · ติดต่อเซิร์ฟเวอร์ RustDesk ไม่ได้
+จึงตรวจ Key ไม่ได้" if that host can't route to the RustDesk server, even when PCs on WireGuard
+connect fine.
 
 Also 2026-11-13: the RustDesk Key popover and its validation message no longer name the server's
 key file -- user asked not to point at it in the UI.
