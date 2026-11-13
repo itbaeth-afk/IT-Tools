@@ -24,7 +24,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import case, func, or_, text
 from sqlalchemy.orm import Session, joinedload
 
-from .. import ai_providers, assignment, endpoint_control, knowledge, print_templates, remote_support, runtime_config, stock_service, telegram_bot
+from .. import ai_providers, assignment, endpoint_control, key_status, knowledge, print_templates, remote_support, runtime_config, stock_service, telegram_bot
 from ..auth import (
     authenticate,
     authenticate_recovery_code,
@@ -1108,6 +1108,7 @@ def system_save_telegram(
         )
     runtime_config.set_value(db, runtime_config.KEY_TELEGRAM_BOT_USERNAME, cleaned_username)
     db.commit()
+    key_status.invalidate("telegram")
     # Hot-apply: stop the old worker (if any) and start with the new token.
     effective = runtime_config.telegram_token(db)
     try:
@@ -1171,6 +1172,7 @@ def system_save_smtp(
     runtime_config.set_value(db, runtime_config.KEY_SMTP_USE_SSL,
                              "true" if smtp_use_ssl else "false")
     db.commit()
+    key_status.invalidate("smtp")
     return flash(_SYS_FLASH, "บันทึกการตั้งค่า SMTP แล้ว", "success")
 
 
@@ -4204,6 +4206,8 @@ async def settings_ai_save(request: Request, db: Session = Depends(get_db)):
                 )
         runtime_config.set_value(db, runtime_config.KEY_AI_ENABLED, "true" if enabled_requested else "false")
         db.commit()
+    key_status.invalidate("gemini")
+    key_status.invalidate("openai")
     return flash(_AI_FLASH, "บันทึกการตั้งค่า AI Mode แล้ว", "success")
 
 
@@ -5956,6 +5960,17 @@ _RUSTDESK_KEY_RE = re.compile(r"^[A-Za-z0-9+/=]{20,100}$")
 _RUSTDESK_PASSWORD_RE = re.compile(r"^[\x21-\x7e]{8,64}$")
 
 
+@router.get("/settings/key-status")
+def settings_key_status(request: Request, db: Session = Depends(get_db),
+                        name: str = "", force: str = ""):
+    """JSON for the online/offline badges next to each key/credential on Settings (see
+    key_status.py). Fetched by the page after it loads, so a slow provider never delays it."""
+    require_supervisor(request, db)
+    if name not in key_status.NAMES:
+        return {"state": "unset", "detail": ""}
+    return key_status.check(db, name, force=force == "1")
+
+
 @router.post("/settings/endpoint/remote-support")
 async def settings_remote_support_save(
     request: Request,
@@ -5970,7 +5985,7 @@ async def settings_remote_support_save(
     if not _RUSTDESK_HOST_RE.match(host):
         return flash(back, "ที่อยู่เซิร์ฟเวอร์ไม่ถูกต้อง ใส่ชื่อโดเมนหรือ IP เท่านั้น", "danger")
     if not _RUSTDESK_KEY_RE.match(key):
-        return flash(back, "Key ไม่ถูกต้อง ให้คัดลอกจากไฟล์ id_ed25519.pub บนเซิร์ฟเวอร์", "danger")
+        return flash(back, "Key ไม่ถูกต้อง กรุณาตรวจสอบกับผู้ดูแลเซิร์ฟเวอร์ RustDesk", "danger")
     if password:
         if not _RUSTDESK_PASSWORD_RE.match(password):
             return flash(back, "รหัสผ่านต้องยาว 8-64 ตัวอักษร และไม่มีช่องว่างหรือภาษาไทย", "danger")
@@ -5978,6 +5993,7 @@ async def settings_remote_support_save(
         return flash(back, "กรุณาตั้งรหัสผ่าน Remote Support", "danger")
     remote_support.save_config(db, host, key, password or None)
     db.commit()
+    key_status.invalidate("rustdesk")
     sent = await remote_support.push_config_to_all(db)
     return flash(back, f"บันทึกแล้ว ส่งค่าใหม่ไปยังเครื่องที่ออนไลน์ {sent} เครื่อง "
                        "เครื่องที่ออฟไลน์จะได้รับเมื่อเชื่อมต่อครั้งถัดไป")

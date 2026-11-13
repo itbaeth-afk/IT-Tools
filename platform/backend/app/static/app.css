@@ -1850,3 +1850,15 @@ tr.row-inactive td img { opacity: .5; }
   min-width: 44px; min-height: 44px; display: flex; align-items: center; justify-content: center;
   border-radius: var(--radius-md) !important;
 }
+/* Key/credential status badge on Settings (online / offline / not set). */
+.key-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 4px 0 2px; min-height: 44px; }
+.key-status:empty { display: none; }
+.dev-status.is-bad { background: var(--state-danger-soft); color: var(--state-danger-ink); }
+.dev-status.is-bad .dev-dot { background: var(--state-danger-500); }
+.key-status-detail { color: var(--muted); font-size: .9rem; }
+.key-status-refresh {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; min-height: 44px; padding: 0; border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill); background: var(--surface); color: var(--action);
+}
+.key-status-refresh:hover { background: var(--surface-hover); }

@@ -1087,6 +1087,7 @@
         <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
           <div>
             <h2 class="card-title mb-1"><i class="bi bi-telegram"></i> Telegram bot</h2>
+            <div class="key-status" data-key-status="telegram" aria-live="polite"></div>
             <div class="small">
               {% if system.telegram_bot_running %}
                 <span class="badge bg-success"><i class="bi bi-check-circle-fill"></i> ทำงานอยู่</span>
@@ -1149,6 +1150,7 @@
         <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
           <div>
             <h2 class="card-title mb-1"><i class="bi bi-envelope"></i> SMTP (ส่งอีเมล)</h2>
+            <div class="key-status" data-key-status="smtp" aria-live="polite"></div>
             <div class="small">
               {% if system.smtp_host %}
                 <span class="badge bg-success"><i class="bi bi-check-circle-fill"></i> ตั้งค่าแล้ว</span>
@@ -1622,6 +1624,7 @@
             <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
               <div class="d-flex align-items-center gap-2">
                 <h2 class="card-title mb-0 h5">Gemini</h2>
+            <div class="key-status" data-key-status="gemini" aria-live="polite"></div>
                 {% if ai_provider == 'gemini' %}
                   <span class="badge bg-success">กำลังใช้งาน</span>
                 {% endif %}
@@ -1696,6 +1699,7 @@
             <div class="d-flex justify-content-between align-items-start mb-3 flex-wrap gap-2">
               <div class="d-flex align-items-center gap-2">
                 <h2 class="card-title mb-0 h5">OpenAI (ChatGPT)</h2>
+            <div class="key-status" data-key-status="openai" aria-live="polite"></div>
                 {% if ai_provider == 'openai' %}
                   <span class="badge bg-success">กำลังใช้งาน</span>
                 {% endif %}
@@ -1952,6 +1956,7 @@
         <div class="card mb-3" id="remote-support-settings">
           <div class="card-body">
             <h2 class="card-title h5"><i class="bi bi-display"></i> Remote Support (RustDesk)</h2>
+            <div class="key-status" data-key-status="rustdesk" aria-live="polite"></div>
             <p class="small text-muted">
               ค่าที่บันทึกจะถูกส่งไปตั้งค่า RustDesk บนทุกเครื่องที่ติดตั้ง Endpoint Smart Guard
               ทุกเครื่องใช้รหัสผ่านเดียวกัน
@@ -1981,7 +1986,7 @@
                 <label class="form-label" for="rd-key">Key
                   <span class="d-inline-block" tabindex="0" role="button" aria-label="คำอธิบาย Key"
                         data-bs-toggle="popover" data-bs-trigger="focus" data-bs-placement="top"
-                        data-bs-content="คัดลอกข้อความทั้งหมดจากไฟล์ id_ed25519.pub ในโฟลเดอร์ข้อมูลของเซิร์ฟเวอร์ RustDesk">
+                        data-bs-content="รหัสยืนยันตัวตนของเซิร์ฟเวอร์ RustDesk ของบริษัท เครื่องที่มีรหัสนี้เท่านั้นจึงเชื่อมต่อได้ ขอค่านี้ได้จากผู้ดูแลเซิร์ฟเวอร์">
                     <i class="bi bi-question-circle text-muted"></i>
                   </span>
                 </label>
@@ -2929,4 +2934,50 @@ document.querySelectorAll('.sig-save-btn').forEach(function (btn) {
   });
 });
 </script>
+{% if is_supervisor %}
+<script>
+/* Online/offline badge next to every key/credential (see key_status.py). Loaded after the page
+   so a slow provider never delays it; the refresh button re-checks without the server cache. */
+(function () {
+  var LABELS = { online: 'ออนไลน์', offline: 'ออฟไลน์', unset: '', loading: 'กำลังตรวจ…' };
+  var PILL = { online: 'is-online', offline: 'is-bad', loading: 'is-offline' };
+  function render(box, state, detail) {
+    // Every card already says when it isn't set up; only show a badge for a real check.
+    if (state === 'unset') { box.textContent = ''; return; }
+    box.textContent = '';
+    var pill = document.createElement('span');
+    pill.className = 'dev-status ' + PILL[state];
+    var dot = document.createElement('span');
+    dot.className = 'dev-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    pill.appendChild(dot);
+    pill.appendChild(document.createTextNode(LABELS[state]));
+    box.appendChild(pill);
+    if (detail) {
+      var d = document.createElement('span');
+      d.className = 'key-status-detail';
+      d.textContent = detail;
+      box.appendChild(d);
+    }
+    if (state !== 'loading') {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'key-status-refresh';
+      btn.setAttribute('aria-label', 'ตรวจสถานะใหม่');
+      btn.innerHTML = '<i class="bi bi-arrow-clockwise" aria-hidden="true"></i>';
+      btn.addEventListener('click', function () { load(box, true); });
+      box.appendChild(btn);
+    }
+  }
+  function load(box, force) {
+    render(box, 'loading', '');
+    fetch('/settings/key-status?name=' + encodeURIComponent(box.dataset.keyStatus) + (force ? '&force=1' : ''))
+      .then(function (r) { return r.json(); })
+      .then(function (d) { render(box, d.state in LABELS ? d.state : 'offline', d.detail || ''); })
+      .catch(function () { render(box, 'offline', 'ตรวจสอบไม่สำเร็จ'); });
+  }
+  document.querySelectorAll('[data-key-status]').forEach(function (box) { load(box, false); });
+})();
+</script>
+{% endif %}
 {% endblock %}

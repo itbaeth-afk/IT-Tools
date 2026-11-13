@@ -741,3 +741,26 @@ live in one macro, `templates/_pager_links.html`, used by `_pagination.html` (as
 notifications, consumables report, Remote Support, Endpoint Control) and by the stock module's
 `_stock_ui.html` pager (items, document history). 44px buttons. Fixed on the way: stock page
 links dropped `per_page`, so with "10/หน้า" the next page silently went back to 25 per page.
+
+## Key/credential status badges on Settings (2026-11-13)
+
+User request: show online/offline next to every key or API field, where it can really be checked.
+`app/key_status.py` + `GET /settings/key-status?name=...` (supervisor only, JSON). The page
+renders empty slots (`data-key-status`) and fetches each after load, so a slow provider never
+delays Settings. Results are cached 5 minutes (re-check button bypasses it; saving that setting
+drops it). Details never contain the secret.
+
+| Slot | Check |
+|---|---|
+| telegram | Telegram `getMe` with the saved token |
+| smtp | connect + STARTTLS/SSL + login, no mail sent |
+| gemini / openai | `ai_providers.list_models()` with the saved key |
+| rustdesk | TCP connect to the server's port only -- the open-source server cannot tell whether a key is right, and the badge says so (user chose this over no badge) |
+
+"Not configured" shows no badge (every card already has its own "ยังไม่ตั้งค่า"). The Endpoint
+API key has no badge: the system generates it, there is nothing external to verify. The RustDesk
+check runs from the IT-Tools container, so it reads "offline" if that host can't route to the
+RustDesk server even when office PCs can.
+
+Also 2026-11-13: the RustDesk Key popover and its validation message no longer name the server's
+key file -- user asked not to point at it in the UI.
