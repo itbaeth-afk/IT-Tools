@@ -115,3 +115,21 @@ still supervisor-only).
 "Online" means Endpoint Smart Guard's websocket (through Cloudflare) is up -- not that RustDesk
 is registered. A machine outside the office with WireGuard off shows online but RustDesk says
 "ID does not exist" (seen 2026-11-12).
+
+## New-server guide button (2026-11-13)
+
+The RustDesk card in Settings → Endpoint has an icon-only button (`bi-journal-code`, `.icon-btn`,
+44px, label in `aria-label`/`title`) in its header that opens `#rustdeskServerGuide`: a step-by-step
+guide for standing up hbbs/hbbr on a new host (compose file, keeping the old key by copying `data/`,
+ports, reading the public key, saving it here, WireGuard AllowedIPs, testing, "Not ready" checks).
+Icon-only because the user asked for a button that doesn't clutter the card.
+
+- No IPs are hardcoded in the guide: the server address differs per site.
+- The guide names `data/id_ed25519.pub`, unlike the Key popover (which the user asked not to point
+  at the file): the guide is an explicit setup procedure behind a click on a supervisor-only tab.
+- Each command block has its own copy button; "คัดลอกทั้งหมด" rebuilds plain text with step numbers
+  (`innerText` drops `<ol>` numbering). Clipboard API needs a secure context, so LAN `http://` falls
+  back to a hidden textarea + `execCommand('copy')`.
+- Keep the compose text in the modal in sync with `platform/rustdesk/docker-compose.yml`.
+
+The Settings key-status badge for RustDesk was removed the same day; see `web-ui.md`.

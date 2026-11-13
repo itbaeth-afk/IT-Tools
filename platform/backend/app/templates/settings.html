@@ -1955,8 +1955,14 @@
         {# ── Remote Support (RustDesk) ── #}
         <div class="card mb-3" id="remote-support-settings">
           <div class="card-body">
-            <h2 class="card-title h5"><i class="bi bi-display"></i> Remote Support (RustDesk)</h2>
-            <div class="key-status" data-key-status="rustdesk" aria-live="polite"></div>
+            <div class="d-flex align-items-start justify-content-between gap-2">
+              <h2 class="card-title h5"><i class="bi bi-display"></i> Remote Support (RustDesk)</h2>
+              <button type="button" class="icon-btn flex-shrink-0" data-bs-toggle="modal"
+                      data-bs-target="#rustdeskServerGuide" aria-label="วิธีติดตั้งเซิร์ฟเวอร์ RustDesk ใหม่"
+                      title="วิธีติดตั้งเซิร์ฟเวอร์ RustDesk ใหม่">
+                <i class="bi bi-journal-code" aria-hidden="true"></i>
+              </button>
+            </div>
             <p class="small text-muted">
               ค่าที่บันทึกจะถูกส่งไปตั้งค่า RustDesk บนทุกเครื่องที่ติดตั้ง Endpoint Smart Guard
               ทุกเครื่องใช้รหัสผ่านเดียวกัน
@@ -2004,6 +2010,116 @@
               </div>
               <button type="submit" class="btn btn-primary btn-sm"><i class="bi bi-save"></i> บันทึกและส่งไปทุกเครื่อง</button>
             </form>
+          </div>
+        </div>
+
+        <div class="modal fade" id="rustdeskServerGuide" tabindex="-1" aria-labelledby="rustdeskServerGuideTitle" aria-hidden="true">
+          <div class="modal-dialog modal-lg modal-dialog-scrollable">
+            <div class="modal-content">
+              <div class="modal-header">
+                <h2 class="modal-title h5" id="rustdeskServerGuideTitle"><i class="bi bi-journal-code"></i> ติดตั้งเซิร์ฟเวอร์ RustDesk ใหม่</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="ปิด"></button>
+              </div>
+              <div class="modal-body guide" id="rustdeskGuideBody">
+                <p class="guide-lead">ใช้เมื่อย้ายไปเครื่องเซิร์ฟเวอร์ใหม่ หรือตั้งเซิร์ฟเวอร์ให้สาขาอื่น เครื่องพนักงานไม่ต้องแก้อะไร Endpoint Smart Guard จะรับค่าใหม่จากหน้านี้เอง</p>
+
+                <ol class="guide-steps">
+                  <li>
+                    <h3>เตรียมเครื่องเซิร์ฟเวอร์</h3>
+                    <p>เครื่อง Linux หรือ TrueNAS ที่ติดตั้ง Docker และ Docker Compose แล้ว ตั้ง IP ให้คงที่ (ไม่เปลี่ยนเมื่อรีสตาร์ต)</p>
+                  </li>
+                  <li>
+                    <h3>สร้างโฟลเดอร์และไฟล์ docker-compose.yml</h3>
+                    <div class="guide-code">
+                      <button type="button" class="icon-btn guide-copy" data-copy="#rdg-mkdir" aria-label="คัดลอกคำสั่ง"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+<pre id="rdg-mkdir">mkdir -p rustdesk &amp;&amp; cd rustdesk
+nano docker-compose.yml</pre>
+                    </div>
+                    <p>วางข้อความนี้ในไฟล์ แล้วบันทึก</p>
+                    <div class="guide-code">
+                      <button type="button" class="icon-btn guide-copy" data-copy="#rdg-compose" aria-label="คัดลอกไฟล์"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+<pre id="rdg-compose">services:
+  hbbs:
+    image: rustdesk/rustdesk-server:1.1.14
+    container_name: rustdesk-hbbs
+    restart: unless-stopped
+    command: hbbs -k _
+    network_mode: host
+    volumes:
+      - ./data:/root
+    depends_on:
+      - hbbr
+
+  hbbr:
+    image: rustdesk/rustdesk-server:1.1.14
+    container_name: rustdesk-hbbr
+    restart: unless-stopped
+    command: hbbr -k _
+    network_mode: host
+    volumes:
+      - ./data:/root</pre>
+                    </div>
+                    <p class="guide-note"><code>-k _</code> ทำให้เซิร์ฟเวอร์รับเฉพาะเครื่องที่มี Key ของเซิร์ฟเวอร์นี้</p>
+                  </li>
+                  <li>
+                    <h3>ถ้าต้องการใช้ Key เดิม (ข้ามได้ถ้าจะใช้ Key ใหม่)</h3>
+                    <p>คัดลอกโฟลเดอร์ <code>data</code> ทั้งโฟลเดอร์จากเซิร์ฟเวอร์เก่ามาไว้ในโฟลเดอร์ <code>rustdesk</code> <strong>ก่อน</strong>เริ่มรันครั้งแรก ถ้าไม่คัดลอก เซิร์ฟเวอร์จะสร้าง Key ใหม่ให้เอง</p>
+                    <div class="guide-code">
+                      <button type="button" class="icon-btn guide-copy" data-copy="#rdg-copykey" aria-label="คัดลอกคำสั่ง"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+<pre id="rdg-copykey">scp -r &lt;ผู้ใช้&gt;@&lt;IP เซิร์ฟเวอร์เก่า&gt;:&lt;โฟลเดอร์ rustdesk เดิม&gt;/data ./data</pre>
+                    </div>
+                  </li>
+                  <li>
+                    <h3>เริ่มเซิร์ฟเวอร์และตรวจว่าทำงาน</h3>
+                    <div class="guide-code">
+                      <button type="button" class="icon-btn guide-copy" data-copy="#rdg-up" aria-label="คัดลอกคำสั่ง"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+<pre id="rdg-up">docker compose up -d
+docker compose ps
+docker compose logs hbbs --tail=20</pre>
+                    </div>
+                    <p>ทั้ง <code>rustdesk-hbbs</code> และ <code>rustdesk-hbbr</code> ต้องมีสถานะ running</p>
+                  </li>
+                  <li>
+                    <h3>เปิดพอร์ต</h3>
+                    <p>TCP <strong>21115–21117</strong> และ UDP <strong>21116</strong> ที่ firewall ของเครื่องเซิร์ฟเวอร์ ไม่ต้องเปิดพอร์ตออกอินเทอร์เน็ต เครื่องนอกออฟฟิศเข้าผ่าน WireGuard</p>
+                  </li>
+                  <li>
+                    <h3>ดู Key ของเซิร์ฟเวอร์</h3>
+                    <div class="guide-code">
+                      <button type="button" class="icon-btn guide-copy" data-copy="#rdg-key" aria-label="คัดลอกคำสั่ง"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+<pre id="rdg-key">cat data/id_ed25519.pub</pre>
+                    </div>
+                    <p>ได้ข้อความยาว 44 ตัวอักษร ลงท้ายด้วย <code>=</code> คือ Key ที่จะนำไปใส่ในหน้านี้</p>
+                    <p class="guide-warn"><i class="bi bi-shield-lock" aria-hidden="true"></i> ไฟล์ <code>data/id_ed25519</code> (ไม่มี .pub) เป็นกุญแจลับของเซิร์ฟเวอร์ ห้ามส่งให้ใคร และควรสำรองไว้ ถ้าหายต้องเปลี่ยน Key ใหม่ทุกเครื่อง</p>
+                  </li>
+                  <li>
+                    <h3>ตั้งค่าที่หน้านี้</h3>
+                    <p>ใส่ IP ของเซิร์ฟเวอร์ใหม่ในช่อง "ที่อยู่เซิร์ฟเวอร์ RustDesk" และใส่ Key จากขั้นที่แล้ว จากนั้นกด "บันทึกและส่งไปทุกเครื่อง" เครื่องที่ออนไลน์อยู่จะได้รับค่าใหม่ทันที เครื่องที่ปิดอยู่จะได้รับเมื่อเปิดเครื่อง</p>
+                  </li>
+                  <li>
+                    <h3>เครื่องนอกออฟฟิศ (WireGuard)</h3>
+                    <p>ถ้า IP ของเซิร์ฟเวอร์ใหม่อยู่นอกวงที่ WireGuard ส่งผ่านอยู่ ให้เพิ่ม IP นั้นในช่อง AllowedIPs ของแต่ละเครื่อง แล้วเชื่อมต่อ WireGuard ใหม่</p>
+                  </li>
+                  <li>
+                    <h3>ทดสอบ</h3>
+                    <p>เปิด RustDesk บนเครื่องพนักงาน ด้านล่างต้องขึ้นว่าพร้อมใช้งาน (Ready) แล้วลองกดเชื่อมต่อจากหน้า Remote Support</p>
+                  </li>
+                </ol>
+
+                <h3 class="guide-sub">ถ้าเครื่องพนักงานขึ้นว่ายังไม่พร้อม (Not ready)</h3>
+                <ul class="guide-list">
+                  <li>เครื่องพนักงานติดต่อเซิร์ฟเวอร์ไม่ได้ ตรวจ WireGuard และ firewall โดยเฉพาะ UDP 21116</li>
+                  <li>Key บนเครื่องไม่ตรงกับเซิร์ฟเวอร์ กดบันทึกในหน้านี้อีกครั้งเพื่อส่งค่าใหม่</li>
+                  <li>ดู log ของเซิร์ฟเวอร์ด้วย <code>docker compose logs hbbs --tail=50</code></li>
+                </ul>
+              </div>
+              <div class="modal-footer guide-footer">
+                <button type="button" class="btn btn-link text-muted text-decoration-none" data-bs-dismiss="modal">ปิด</button>
+                <button type="button" class="btn btn-primary" data-copy="#rustdeskGuideBody" data-copy-label="คัดลอกทั้งหมด">
+                  <i class="bi bi-clipboard" aria-hidden="true"></i> <span>คัดลอกทั้งหมด</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -2980,4 +3096,62 @@ document.querySelectorAll('.sig-save-btn').forEach(function (btn) {
 })();
 </script>
 {% endif %}
+<script>
+/* Copy buttons in the RustDesk server guide. The whole-guide copy rebuilds plain text with step
+   numbers (innerText drops <ol> numbering); clipboard API needs HTTPS, so LAN http falls back. */
+(function () {
+  function guideText(body) {
+    var out = [];
+    body.querySelectorAll(':scope > p, :scope > ol > li, :scope > h3, :scope > ul').forEach(function (el, i) {
+      if (el.tagName === 'LI') {
+        var n = Array.prototype.indexOf.call(el.parentNode.children, el) + 1;
+        el.querySelectorAll(':scope > h3, :scope > p, :scope > .guide-code pre').forEach(function (c) {
+          out.push(c.tagName === 'H3' ? '\n' + n + '. ' + c.textContent.trim()
+                 : c.tagName === 'PRE' ? c.textContent.replace(/^/gm, '    ')
+                 : c.textContent.replace(/\s+/g, ' ').trim());
+        });
+      } else if (el.tagName === 'UL') {
+        el.querySelectorAll('li').forEach(function (li) { out.push('- ' + li.textContent.replace(/\s+/g, ' ').trim()); });
+      } else {
+        out.push((el.tagName === 'H3' ? '\n' : '') + el.textContent.replace(/\s+/g, ' ').trim());
+      }
+    });
+    return out.join('\n').trim() + '\n';
+  }
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  }
+  function done(btn, ok) {
+    var icon = btn.querySelector('i');
+    var label = btn.querySelector('span');
+    icon.className = ok ? 'bi bi-clipboard-check' : 'bi bi-x-lg';
+    if (label) label.textContent = ok ? 'คัดลอกแล้ว' : 'คัดลอกไม่สำเร็จ';
+    setTimeout(function () {
+      icon.className = 'bi bi-clipboard';
+      if (label) label.textContent = btn.dataset.copyLabel;
+    }, 1500);
+  }
+  document.querySelectorAll('[data-copy]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var target = document.querySelector(btn.dataset.copy);
+      var text = target.tagName === 'PRE' ? target.textContent : guideText(target);
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(function () { done(btn, true); },
+                                                  function () { done(btn, fallbackCopy(text)); });
+      } else {
+        done(btn, fallbackCopy(text));
+      }
+    });
+  });
+})();
+</script>
 {% endblock %}

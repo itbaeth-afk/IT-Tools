@@ -1856,9 +1856,33 @@ tr.row-inactive td img { opacity: .5; }
 .dev-status.is-bad { background: var(--state-danger-soft); color: var(--state-danger-ink); }
 .dev-status.is-bad .dev-dot { background: var(--state-danger-500); }
 .key-status-detail { color: var(--muted); font-size: .9rem; }
-.key-status-refresh {
+.key-status-refresh, .icon-btn {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 44px; min-height: 44px; padding: 0; border: 1px solid var(--hairline);
   border-radius: var(--radius-pill); background: var(--surface); color: var(--action);
 }
-.key-status-refresh:hover { background: var(--surface-hover); }
+.key-status-refresh:hover, .icon-btn:hover { background: var(--surface-hover); }
+.icon-btn:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+
+/* Step-by-step setup guide in a modal (RustDesk server). */
+.guide { color: var(--ink); }
+.guide-lead { color: var(--muted); margin-bottom: 1.25rem; }
+.guide-steps { padding-left: 1.5rem; margin-bottom: 1.5rem; }
+.guide-steps > li { margin-bottom: 1.25rem; padding-left: .25rem; }
+.guide-steps > li::marker { font-weight: 700; color: var(--action); }
+.guide h3 { font-size: 1rem; font-weight: 700; margin: 0 0 .4rem; }
+.guide p { margin-bottom: .5rem; }
+.guide-sub { margin-top: .5rem; }
+.guide-list { padding-left: 1.25rem; }
+.guide-list li { margin-bottom: .35rem; }
+.guide-note { font-size: .875rem; color: var(--muted); }
+.guide-warn { font-size: .875rem; padding: .6rem .75rem; border: 1px solid var(--field-border);
+  border-radius: var(--radius-md); background: var(--surface-soft); }
+.guide-code { position: relative; margin: .25rem 0 .6rem; }
+.guide-code pre {
+  margin: 0; padding: .75rem 3.5rem .75rem .9rem; font-size: .875rem; line-height: 1.5;
+  background: var(--field-bg); border: 1px solid var(--field-border); border-radius: var(--radius-md);
+  white-space: pre; overflow-x: auto; color: var(--ink);
+}
+.guide-copy { position: absolute; top: 4px; right: 4px; }
+.guide-footer .btn { min-height: 44px; }

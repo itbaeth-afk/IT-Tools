@@ -5993,7 +5993,6 @@ async def settings_remote_support_save(
         return flash(back, "กรุณาตั้งรหัสผ่าน Remote Support", "danger")
     remote_support.save_config(db, host, key, password or None)
     db.commit()
-    key_status.invalidate("rustdesk")
     sent = await remote_support.push_config_to_all(db)
     return flash(back, f"บันทึกแล้ว ส่งค่าใหม่ไปยังเครื่องที่ออนไลน์ {sent} เครื่อง "
                        "เครื่องที่ออฟไลน์จะได้รับเมื่อเชื่อมต่อครั้งถัดไป")

@@ -755,12 +755,12 @@ drops it). Details never contain the secret.
 | telegram | Telegram `getMe` with the saved token |
 | smtp | connect + STARTTLS/SSL + login, no mail sent |
 | gemini / openai | `ai_providers.list_models()` with the saved key |
-| rustdesk | Online = the saved key is a well-formed base64 32-byte public key **and** one TCP connect to the saved host (port 21116 unless the host gives one) succeeds. No detail text, just ออนไลน์/ออฟไลน์. Host is never hardcoded -- it comes from Settings, since the server IP differs per site. **Superseded (2026-11-13, same day):** a version that asked hbbs to compare the key (punch-hole request with `licence_key`, hbbs replies `LICENSE_MISMATCH` for a wrong key) worked against the real server, but production's web host can't route to the RustDesk host, so it could only ever say "couldn't check"; the user chose format + reachability instead. The key is *not* proven to belong to that server |
+| ~~rustdesk~~ | **Removed 2026-11-13** at the user's request: production's web host can't route to the RustDesk server, so every variant below read offline. Not to be re-added without asking. History: online = the saved key is a well-formed base64 32-byte public key **and** one TCP connect to the saved host (port 21116 unless the host gives one) succeeds. No detail text, just ออนไลน์/ออฟไลน์. Host is never hardcoded -- it comes from Settings, since the server IP differs per site. **Superseded (2026-11-13, same day):** a version that asked hbbs to compare the key (punch-hole request with `licence_key`, hbbs replies `LICENSE_MISMATCH` for a wrong key) worked against the real server, but production's web host can't route to the RustDesk host, so it could only ever say "couldn't check"; the user chose format + reachability instead. The key is *not* proven to belong to that server |
 
 "Not configured" shows no badge (every card already has its own "ยังไม่ตั้งค่า"). The Endpoint
-API key has no badge: the system generates it, there is nothing external to verify. The RustDesk
-check runs from the IT-Tools container, so it reads "offline" if that host can't route to the
-RustDesk server, even when PCs on WireGuard connect fine.
+API key has no badge: the system generates it, there is nothing external to verify. Every check runs
+from the IT-Tools container, not the viewer's browser -- the reason the RustDesk badge was dropped
+(PCs on WireGuard reach the RustDesk server, the web host doesn't).
 
 Also 2026-11-13: the RustDesk Key popover and its validation message no longer name the server's
 key file -- user asked not to point at it in the UI.

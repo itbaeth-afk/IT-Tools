@@ -4,14 +4,11 @@ Each check returns {"state": "online" | "offline" | "unset", "detail": str}. Res
 for a few minutes so opening Settings doesn't call Telegram/Google/OpenAI/the mail server on
 every page load; saving a setting drops its cache entry. Details never echo the secret itself.
 
-RustDesk can only be checked loosely: the key must be a well-formed 32-byte public key and the
-saved server must answer on its port once. Whether the key belongs to that server is not checked
-(user's choice, 2026-11-13).
+RustDesk has no badge: the web host can't always reach the RustDesk server, so any check
+from here would mostly report offline (user removed it, 2026-11-13).
 """
-import base64
 import json
 import smtplib
-import socket
 import ssl
 import time
 import urllib.error
@@ -19,11 +16,11 @@ import urllib.request
 
 from sqlalchemy.orm import Session
 
-from . import ai_providers, remote_support, runtime_config
+from . import ai_providers, runtime_config
 
 CACHE_SECONDS = 300
 TIMEOUT = 8
-NAMES = ("telegram", "smtp", "gemini", "openai", "rustdesk")
+NAMES = ("telegram", "smtp", "gemini", "openai")
 
 _cache: dict[str, tuple[float, dict]] = {}
 
@@ -102,32 +99,9 @@ def _ai(provider: str):
     return run
 
 
-def _rustdesk_key_ok(key: str) -> bool:
-    try:
-        return len(base64.b64decode(key, validate=True)) == 32
-    except ValueError:
-        return False
-
-
-def _rustdesk(db: Session) -> dict:
-    cfg = remote_support.get_config(db)
-    if not (cfg["host"] and cfg["key"]):
-        return _result("unset")
-    if not _rustdesk_key_ok(cfg["key"]):
-        return _result("offline")
-    host, _, port = cfg["host"].partition(":")
-    try:
-        with socket.create_connection((host, int(port or 21116)), timeout=4):
-            pass
-    except (OSError, ValueError):
-        return _result("offline")
-    return _result("online")
-
-
 _CHECKS = {
     "telegram": _telegram,
     "smtp": _smtp,
     "gemini": _ai("gemini"),
     "openai": _ai("openai"),
-    "rustdesk": _rustdesk,
 }
