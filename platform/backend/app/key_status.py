@@ -4,9 +4,11 @@ Each check returns {"state": "online" | "offline" | "unset", "detail": str}. Res
 for a few minutes so opening Settings doesn't call Telegram/Google/OpenAI/the mail server on
 every page load; saving a setting drops its cache entry. Details never echo the secret itself.
 
-RustDesk is checked by asking its server directly, so the web server itself must be able to
-reach the RustDesk server; when it can't, the badge says the key could not be checked.
+RustDesk can only be checked loosely: the key must be a well-formed 32-byte public key and the
+saved server must answer on its port once. Whether the key belongs to that server is not checked
+(user's choice, 2026-11-13).
 """
+import base64
 import json
 import smtplib
 import socket
@@ -100,89 +102,26 @@ def _ai(provider: str):
     return run
 
 
-def _varint(buf: bytes, i: int) -> tuple[int, int]:
-    value = shift = 0
-    while True:
-        b = buf[i]
-        i += 1
-        value |= (b & 0x7F) << shift
-        if not b & 0x80:
-            return value, i
-        shift += 7
-
-
-def _fields(buf: bytes) -> dict[int, int | bytes]:
-    out: dict[int, int | bytes] = {}
-    i = 0
-    while i < len(buf):
-        tag, i = _varint(buf, i)
-        number, wire = tag >> 3, tag & 7
-        if wire == 0:
-            out[number], i = _varint(buf, i)
-        elif wire == 2:
-            size, i = _varint(buf, i)
-            out[number] = buf[i:i + size]
-            i += size
-        elif wire in (1, 5):
-            i += 8 if wire == 1 else 4
-        else:
-            raise ValueError("unsupported wire type")
-    return out
-
-
-def _len_field(number: int, data: bytes) -> bytes:
-    size, out = len(data), b""
-    while size > 0x7F:
-        out += bytes([size & 0x7F | 0x80])
-        size >>= 7
-    return bytes([number << 3 | 2]) + out + bytes([size]) + data
-
-
-def _recv_exact(sock: socket.socket, n: int) -> bytes:
-    data = b""
-    while len(data) < n:
-        chunk = sock.recv(n - len(data))
-        if not chunk:
-            raise ConnectionError("closed")
-        data += chunk
-    return data
-
-
-# hbbs answers a punch-hole request whose licence_key differs from its own key with
-# PunchHoleResponse.failure = LICENSE_MISMATCH, before looking at the ID at all. Asking for an
-# ID that cannot exist therefore checks the key without contacting any machine.
-_PROBE_ID = b"it-tools-key-check"
-_LICENSE_MISMATCH = 3
+def _rustdesk_key_ok(key: str) -> bool:
+    try:
+        return len(base64.b64decode(key, validate=True)) == 32
+    except ValueError:
+        return False
 
 
 def _rustdesk(db: Session) -> dict:
     cfg = remote_support.get_config(db)
     if not (cfg["host"] and cfg["key"]):
         return _result("unset")
+    if not _rustdesk_key_ok(cfg["key"]):
+        return _result("offline")
     host, _, port = cfg["host"].partition(":")
-    request = _len_field(8, _len_field(1, _PROBE_ID) + _len_field(3, cfg["key"].encode()))
-    size = len(request)
-    head_len = 1 if size <= 0x3F else 2 if size <= 0x3FFF else 3
-    frame = ((size << 2) | (head_len - 1)).to_bytes(head_len, "little") + request
     try:
-        with socket.create_connection((host, int(port or 21116)), timeout=4) as sock:
-            sock.settimeout(TIMEOUT)
-            sock.sendall(frame)
-            first = _recv_exact(sock, 1)
-            head = first + _recv_exact(sock, first[0] & 3)
-            reply = _recv_exact(sock, int.from_bytes(head, "little") >> 2)
-    except (OSError, ValueError, ConnectionError):
-        return _result("offline", "ติดต่อเซิร์ฟเวอร์ RustDesk ไม่ได้ จึงตรวจ Key ไม่ได้")
-    try:
-        response = _fields(reply).get(11)
-        failure = _fields(response).get(3, 0) if isinstance(response, bytes) else None
-    except (ValueError, IndexError):
-        failure = None
-    if failure is None:
-        return _result("offline", "เซิร์ฟเวอร์ตอบกลับไม่ใช่รูปแบบของ RustDesk")
-    if failure == _LICENSE_MISMATCH:
-        return _result("offline", "Key ไม่ถูกต้อง")
-    return _result("online", "Key ถูกต้อง")
+        with socket.create_connection((host, int(port or 21116)), timeout=4):
+            pass
+    except (OSError, ValueError):
+        return _result("offline")
+    return _result("online")
 
 
 _CHECKS = {
