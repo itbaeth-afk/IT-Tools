@@ -635,3 +635,20 @@ different mechanism, since assets spans separate pages rather than modals):
   transfer → delete without dropping back to the unfiltered list at any
   step. `asset_new_submit` doesn't participate — there's no list filter to
   return to when creating a brand new row.
+
+## Battery health (2026-11-25)
+
+`Asset.battery_health` (Integer, nullable; added to existing DBs by `main._ensure_columns()`, which
+now covers `Asset`). Value = sum(FullChargeCapacity) / sum(DesignCapacity) * 100 from
+`powercfg /batteryreport /xml`, rounded, capped at 100 (user's choice: new batteries often report
+>100%). NULL = desktop or never reported.
+
+- Reported by both clients as `BatteryHealth` (string, '' when unknown) in the `/exec` submit.
+  Handled **outside FIELD_MAP** in `legacy._submit()` (same reason as `RemoteID`): '' / missing /
+  garbage never wipes the last good value; numbers are clamped 0-100. `getAsset` returns it as a
+  string like every other field.
+- Shown on the asset detail page (สเปก card, popover explains it), the asset list (`แบตเตอรี่`
+  column, `d-lg` and up) and as the last Excel export column `Battery Health (%)`. Not on the manual
+  edit form: it is measured, never typed.
+- Reading it needs no admin rights. The report goes to a unique `%TEMP%` file that is always
+  deleted; never run powercfg without `/output` (it drops battery-report.html in the cwd).

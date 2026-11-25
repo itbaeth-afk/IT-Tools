@@ -151,6 +151,35 @@ if (-not $detectedType) {
   } catch {}
 }
 
+# Battery health % = full-charge / design capacity from powercfg's battery report, capped at 100.
+# Desktops are skipped (powercfg errors without a battery). The report goes to a uniquely named
+# file in %TEMP% and is always deleted -- without /output powercfg drops battery-report.html in
+# the current directory. Its console line is discarded: stdout here must be only the JSON.
+$batteryHealth = ''
+try {
+  if (@(Get-CimInstance Win32_Battery -ErrorAction Stop).Count -gt 0) {
+    $reportPath = Join-Path $env:TEMP ('itassetsync-battery-' + [guid]::NewGuid().ToString('N') + '.xml')
+    try {
+      $null = & "$env:SystemRoot\\System32\\powercfg.exe" /batteryreport /xml /output $reportPath 2>$null
+      if (Test-Path -LiteralPath $reportPath) {
+        $report = New-Object System.Xml.XmlDocument
+        $report.Load($reportPath)
+        $design = 0.0
+        $full = 0.0
+        foreach ($b in @($report.BatteryReport.Batteries.Battery)) {
+          $design += [double]$b.DesignCapacity
+          $full += [double]$b.FullChargeCapacity
+        }
+        if ($design -gt 0) {
+          $batteryHealth = [string][int][math]::Min(100, [math]::Round($full / $design * 100))
+        }
+      }
+    } finally {
+      Remove-Item -LiteralPath $reportPath -Force -ErrorAction SilentlyContinue
+    }
+  }
+} catch {}
+
 $serial = if ($bios.SerialNumber) { ($bios.SerialNumber).Trim() } else { '' }
 if (-not $serial -or $serial -match '^(To be filled|Default string|System Serial Number|None)$') {
   $cs2 = Get-CimInstance Win32_ComputerSystemProduct
@@ -180,6 +209,7 @@ $result = [PSCustomObject]@{
   OSBuild           = $os.BuildNumber
   WindowsActivation = $windowsActivation
   MacAddress        = $macStr
+  BatteryHealth     = $batteryHealth
   CurrentUser       = $env:USERNAME
   DetectedAssetType = $detectedType
 }
@@ -262,6 +292,7 @@ function fallbackInfoOnReadFailure(): AssetSystemInfo {
     OSBuild: '',
     WindowsActivation: '',
     MacAddress: '',
+    BatteryHealth: '',
     CurrentUser: getFallbackCurrentUser(),
     DetectedAssetType: ''
   }

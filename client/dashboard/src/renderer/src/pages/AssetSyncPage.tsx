@@ -16,7 +16,8 @@ import {
   Lock,
   CheckCircle2,
   AlertTriangle,
-  RefreshCw
+  RefreshCw,
+  BatteryMedium
 } from 'lucide-react'
 import type { AssetSystemInfo, AssetSyncOptions, ExistingAssetRecord } from '@shared/assetSync'
 
@@ -354,6 +355,7 @@ export default function AssetSyncPage(): JSX.Element {
       OSBuild: systemInfo.OSBuild,
       WindowsActivation: systemInfo.WindowsActivation,
       MacAddress: systemInfo.MacAddress,
+      BatteryHealth: systemInfo.BatteryHealth,
       User: form.stockOnly ? '' : form.employeeName.trim(),
       Department: form.stockOnly ? '' : form.department,
       Branch: form.stockOnly ? '' : form.branch,
@@ -482,6 +484,11 @@ export default function AssetSyncPage(): JSX.Element {
           <InfoRow icon={MonitorSmartphone} label={t('assetSync.fields.os')} value={`${systemInfo.OS} (Build ${systemInfo.OSBuild})`} />
           <InfoRow icon={ShieldCheck} label={t('assetSync.fields.activation')} value={systemInfo.WindowsActivation} />
           <InfoRow icon={Wifi} label={t('assetSync.fields.mac')} value={systemInfo.MacAddress} />
+          <InfoRow
+            icon={BatteryMedium}
+            label={t('assetSync.fields.batteryHealth')}
+            value={systemInfo.BatteryHealth ? `${systemInfo.BatteryHealth}%` : ''}
+          />
         </div>
       </div>
 

@@ -137,6 +137,14 @@ def _resolve_employee(db: Session, data: dict,
     return e
 
 
+def _parse_battery_health(value) -> int | None:
+    try:
+        pct = round(float(str(value).strip().rstrip('%')))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return min(max(pct, 0), 100)
+
+
 def _fmt(v):
     if isinstance(v, datetime):
         return v.strftime("%Y-%m-%d %H:%M:%S")
@@ -176,6 +184,7 @@ def _asset_to_legacy_dict(a: Asset) -> dict:
         "OSBuild": _fmt(a.os_build),
         "WindowsActivation": _fmt(a.windows_activation),
         "MacAddress": _fmt(a.mac_address),
+        "BatteryHealth": "" if a.battery_health is None else str(a.battery_health),
         "Antivirus": _fmt(a.antivirus),
         "AVExpireDate": _fmt(a.antivirus_expiry),
         "LastSync": _fmt(a.last_sync),
@@ -283,6 +292,11 @@ def _submit(db: Session, data, actor: str = "collector") -> dict:
     # Not in FIELD_MAP: an empty RemoteID (RustDesk not installed yet, or the old collector,
     # which never sends it) must not wipe an ID the device or an admin already stored.
     remote_support.set_remote_id(db, a, data.get("RemoteID"))
+    # Also outside FIELD_MAP for the same reason: a failed battery read sends nothing (or "")
+    # and must not wipe the last good value.
+    battery = _parse_battery_health(data.get("BatteryHealth"))
+    if battery is not None:
+        a.battery_health = battery
 
     # Stock mode: IT just wants to register the hardware while it sits in
     # storage. Leave employee unset and force status to Available so the

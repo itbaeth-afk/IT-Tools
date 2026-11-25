@@ -325,6 +325,9 @@ class Asset(Base):
     os_build = Column(String(100))
     windows_activation = Column(String(100))
     mac_address = Column(String(300))
+    # Battery health % = full-charge / design capacity (powercfg battery report), capped at
+    # 100; NULL for machines without a battery or before the device first reports it.
+    battery_health = Column(Integer)
 
     # last_sync is read by the "stale sync" alert chip on the dashboard;
     # the *_expiry columns above already index=True for the same reason.

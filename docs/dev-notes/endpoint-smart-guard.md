@@ -1735,3 +1735,12 @@ LockScreen's two real callers (after showing the recovery code) are unaffected.
 - After setting a password it unlocks once.
 - After `lockNow()` it stays locked again.
 - `unlock(password)` still works.
+
+## Battery health in System Info (2026-11-25, dashboard 2.0.13 / bundle 5.18)
+
+`ASSET_SYSTEM_INFO_SCRIPT` (assetInfoService.ts) adds `BatteryHealth`; System Info shows it as
+"สุขภาพแบตเตอรี่" and re-reads it every time the page opens (the script runs on each mount, nothing
+cached). Sent with the manual submit and the daily auto-sync (which spreads all hardware fields).
+Gotchas: the script is a plain JS template literal, so Windows paths need `\` (a single `\S`
+silently becomes `S`); powercfg's console line must be discarded or the JSON parse fails. Full
+design in `assets-employees.md` "Battery health".

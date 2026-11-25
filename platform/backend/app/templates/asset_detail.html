@@ -123,6 +123,14 @@
           <div class="k">OS</div><div class="v">{{ asset.os or '—' }} {% if asset.os_build %}(build {{ asset.os_build }}){% endif %}</div>
           <div class="k">สถานะ Windows</div><div class="v">{{ asset.windows_activation or '—' }}</div>
           <div class="k">MAC Address</div><div class="v">{{ asset.mac_address or '—' }}</div>
+          <div class="k">สุขภาพแบตเตอรี่
+            <span class="d-inline-block" tabindex="0" role="button" aria-label="คำอธิบายสุขภาพแบตเตอรี่"
+                  data-bs-toggle="popover" data-bs-trigger="focus" data-bs-placement="top"
+                  data-bs-content="ความจุที่แบตเตอรี่เก็บไฟได้จริงตอนชาร์จเต็ม เทียบกับความจุตอนเป็นแบตใหม่ ยิ่งต่ำแปลว่าแบตเสื่อมมาก">
+              <i class="bi bi-question-circle text-muted"></i>
+            </span>
+          </div>
+          <div class="v">{{ '%d%%' % asset.battery_health if asset.battery_health is not none else '—' }}</div>
         </div>
       </div>
     </div>

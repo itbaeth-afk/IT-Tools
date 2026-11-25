@@ -6,7 +6,7 @@
 # bar label, specifically so a rebuilt .exe can be told apart from a stale
 # one at a glance during support/bug reports, instead of guessing from
 # build timestamps.
-$script:APP_VERSION = '5.2'
+$script:APP_VERSION = '5.3'
 # Every date sent to or read back from the server uses this, never the Windows regional
 # format: on a machine set to Thai, ToString('yyyy-MM-dd') gives the Buddhist year (2569)
 # and a date-only Parse reads 2026 as a Buddhist year (AD 1483).
@@ -533,6 +533,39 @@ function Test-ServerAuthentic {
 }
 
 # === System info ============================================================
+function Get-BatteryHealth {
+    # Battery health % = full-charge / design capacity from powercfg's battery report, capped at
+    # 100; '' on desktops (powercfg errors without a battery) or when the report can't be read.
+    # The report goes to a uniquely named file in %TEMP% and is always deleted -- without /output
+    # powercfg drops battery-report.html in the current directory (the USB stick, when run from
+    # one).
+    try {
+        if (@(Get-CimInstance Win32_Battery -ErrorAction Stop).Count -eq 0) { return '' }
+        $reportPath = Join-Path $env:TEMP ('itassetsync-battery-' + [guid]::NewGuid().ToString('N') + '.xml')
+        try {
+            # Hidden Start-Process, not `&`: the built exe has no console (ps2exe NoConsole), so a
+            # console program launched with `&` would flash a black window.
+            Start-Process -FilePath "$env:SystemRoot\System32\powercfg.exe" -WindowStyle Hidden -Wait `
+                -ArgumentList "/batteryreport /xml /output `"$reportPath`""
+            if (-not (Test-Path -LiteralPath $reportPath)) { return '' }
+            $report = New-Object System.Xml.XmlDocument
+            $report.Load($reportPath)
+            $design = 0.0
+            $full = 0.0
+            foreach ($b in @($report.BatteryReport.Batteries.Battery)) {
+                $design += [double]$b.DesignCapacity
+                $full += [double]$b.FullChargeCapacity
+            }
+            if ($design -le 0) { return '' }
+            return [string][int][math]::Min(100, [math]::Round($full / $design * 100))
+        } finally {
+            Remove-Item -LiteralPath $reportPath -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        return ''
+    }
+}
+
 function Get-SystemInfo {
     $os   = Get-CimInstance Win32_OperatingSystem
     $bios = Get-CimInstance Win32_BIOS
@@ -715,6 +748,7 @@ function Get-SystemInfo {
         OSBuild           = $os.BuildNumber
         WindowsActivation = $windowsActivation
         MacAddress        = $macStr
+        BatteryHealth     = Get-BatteryHealth
         CurrentUser       = $env:USERNAME
     }
 }
@@ -1391,6 +1425,7 @@ function Show-MainWindow {
     Add-WpfReadOnlyRow $pcInfoPanel 'ดิสก์'                 $SysInfo.Storage
     Add-WpfReadOnlyRow $pcInfoPanel 'OS'                    $SysInfo.OS
     Add-WpfReadOnlyRow $pcInfoPanel 'สถานะ Windows'         $SysInfo.WindowsActivation
+    Add-WpfReadOnlyRow $pcInfoPanel 'สุขภาพแบตเตอรี่'       $(if ($SysInfo.BatteryHealth) { "$($SysInfo.BatteryHealth)%" } else { '-' })
 
     if ($script:Existing -and $script:Existing.Email)          { $tbEmail.Text    = [string]$script:Existing.Email }
     if ($script:Existing -and $script:Existing.Phone)           { $tbPhone.Text    = [string]$script:Existing.Phone }
@@ -1768,6 +1803,7 @@ function Show-MainWindow {
                 OSBuild           = $SysInfo.OSBuild
                 WindowsActivation = $SysInfo.WindowsActivation
                 MacAddress        = $SysInfo.MacAddress
+                BatteryHealth     = $SysInfo.BatteryHealth
                 LastSync          = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $script:InvCulture)
                 StockOnly         = $stockMode
             }

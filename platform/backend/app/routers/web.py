@@ -5159,9 +5159,10 @@ def assets_export(db: Session = Depends(get_db)):
             _fmt_date(a.antivirus_expiry), a.antivirus_renewal_count or "",
             _fmt_date(a.purchase_date), _fmt_date(a.warranty_expiry),
             a.remote_id or "", a.supplier or "",
+            a.battery_health if a.battery_health is not None else "",
         ]])
     widths = [6, 10, 12, 18, 22, 14, 14, 26, 16, 14, 22, 22, 24, 8, 8, 12, 14,
-              22, 16, 8, 14, 16, 14, 36]
+              22, 16, 8, 14, 16, 14, 36, 18]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
     ws.freeze_panes = "A2"
@@ -5556,7 +5557,7 @@ EXPORT_HEADERS = [
     "Branch", "Email", "Phone Number", "Brand", "Model", "Serial Number",
     "CPU", "Gen", "RAM", "Storage Type", "Storage Capacity", "OS",
     "Antivirus Expiry", "Antivirus Count", "Purchase Date", "Warranty Expiry",
-    "Remote ID", "Supplier",
+    "Remote ID", "Supplier", "Battery Health (%)",
 ]
 
 

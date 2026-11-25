@@ -322,6 +322,7 @@
       "os": "Operating system",
       "activation": "Windows activation",
       "mac": "MAC address",
+      "batteryHealth": "Battery health",
       "employee": "Employee",
       "department": "Department",
       "branch": "Branch",

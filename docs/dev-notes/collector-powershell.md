@@ -1594,3 +1594,11 @@ so `Read-Session` was left alone.)
 - The fix script lists only the bad row, changes nothing without `--apply`, fixes both
   fields with it, leaves good rows alone, and finds nothing on a second run.
 - **Not run** against the production database yet.
+
+## Battery health (2026-11-25, collector 5.3)
+
+`Get-BatteryHealth` (called from `Get-SystemInfo`) returns the battery health % as a string, ''
+on desktops/failures; shown as a read-only row "สุขภาพแบตเตอรี่" and sent as `BatteryHealth`.
+powercfg runs via `Start-Process -WindowStyle Hidden -Wait`, not `&`: the exe is built NoConsole,
+so `&` on a console program flashes a black window (and its output would leak into the return
+value). Read once per launch. Full design in `assets-employees.md` "Battery health".

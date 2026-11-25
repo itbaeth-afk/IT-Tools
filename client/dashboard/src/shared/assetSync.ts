@@ -20,6 +20,8 @@ export interface AssetSystemInfo {
   OSBuild: string
   WindowsActivation: string
   MacAddress: string
+  // Battery health % as a whole number ('' on desktops or when the battery report can't be read).
+  BatteryHealth: string
   CurrentUser: string
   // WMI chassis-type + battery-presence heuristic (assetInfoService.ts) -- 'PC' / 'Notebook', or
   // '' when neither signal was conclusive. Only ever a *suggestion* for AssetSyncPage.tsx's own
@@ -75,6 +77,7 @@ export interface ExistingAssetRecord {
   OSBuild: string
   WindowsActivation: string
   MacAddress: string
+  BatteryHealth: string
   Antivirus: string
   AVExpireDate: string
   LastSync: string

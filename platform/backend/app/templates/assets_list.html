@@ -92,6 +92,7 @@
           <th>ผู้ใช้ / แผนก</th>
           <th class="d-none d-lg-table-cell">CPU</th>
           <th class="d-none d-lg-table-cell">RAM / Storage</th>
+          <th class="d-none d-lg-table-cell">แบตเตอรี่</th>
           <th class="d-none d-md-table-cell">OS</th>
           <th class="d-none d-md-table-cell">Antivirus</th>
           <th class="d-none d-xl-table-cell">Sync ล่าสุด</th>
@@ -135,6 +136,9 @@
               {% if asset.storage %}<br>{{ asset.storage }}{% endif %}
             </small>
           </td>
+          <td class="d-none d-lg-table-cell">
+            <small>{{ '%d%%' % asset.battery_health if asset.battery_health is not none else '—' }}</small>
+          </td>
           <td class="d-none d-md-table-cell"><small>{{ asset.os or '—' }}</small></td>
           <td class="d-none d-md-table-cell">
             <div class="small">{{ asset.antivirus or '—' }}</div>
@@ -174,7 +178,7 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="11">
+        <tr><td colspan="12">
           <div class="empty-state">
             {# Line-art "stacked rack" illustration — represents the
                asset inventory metaphor without using a stock-photo style. #}

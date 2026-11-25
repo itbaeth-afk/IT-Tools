@@ -30,6 +30,7 @@ from .config import get_settings
 from .database import Base, SessionLocal, engine
 from .models import (
     Antivirus,
+    Asset,
     AssetTypeOption,
     AssignmentMode,
     Department,
@@ -267,7 +268,7 @@ def _ensure_columns() -> None:
     integer is enough for the ORM); the server_default keeps NOT NULL valid
     for existing rows."""
     insp = inspect(engine)
-    for model in (Consumable, ConsumableIssue, User):
+    for model in (Asset, Consumable, ConsumableIssue, User):
         table = model.__table__
         if not insp.has_table(table.name):
             continue
