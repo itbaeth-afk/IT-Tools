@@ -175,7 +175,9 @@ const api: AppApi = {
     runWingetUpgrade: () => ipcRenderer.invoke('windowsSetting:run-winget-upgrade'),
     runSmartClean: () => ipcRenderer.invoke('windowsSetting:run-smart-clean'),
     removeWebExperiencePack: () => ipcRenderer.invoke('windowsSetting:remove-web-experience-pack'),
-    updateRustDesk: () => ipcRenderer.invoke('windowsSetting:update-rustdesk')
+    updateRustDesk: () => ipcRenderer.invoke('windowsSetting:update-rustdesk'),
+    checkRustDeskUpdate: () => ipcRenderer.invoke('windowsSetting:check-rustdesk-update'),
+    dismissRustDeskUpdate: (latest: string) => ipcRenderer.invoke('windowsSetting:dismiss-rustdesk-update', latest)
   }
 }
 

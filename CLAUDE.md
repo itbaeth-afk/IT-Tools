@@ -129,7 +129,9 @@ whole codebase.
   (`uninstallProbe` / `quitForUninstall`); the 'second-instance' handler must not show the
   window for them, and a quit request must re-check the admin password.
 - RustDesk settings change only through the service's `RemoteSupportWorker`, and only from a
-  server-signed `remote_config` frame with a newer version; never trust the inbox file unsigned.
+  server-signed `remote_config` frame with a newer version — or the same version again when
+  rustdesk.exe changed since it was applied (re-verified signed copy in admin-only `applied\`).
+  Never trust the inbox file unsigned, never accept an older version.
 - A generated file whose bytes must equal a string: `Blob` +
   `URL.createObjectURL()`, never a base64 `data:` URI.
 

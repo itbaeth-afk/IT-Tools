@@ -1744,3 +1744,8 @@ cached). Sent with the manual submit and the daily auto-sync (which spreads all 
 Gotchas: the script is a plain JS template literal, so Windows paths need `\` (a single `\S`
 silently becomes `S`); powercfg's console line must be discarded or the JSON parse fails. Full
 design in `assets-employees.md` "Battery health".
+
+## RustDesk update prompt (2026-12-14, dashboard 2.0.14 / bundle 5.19)
+
+Banner after unlock when a newer RustDesk exists — design, limits and the service-side re-apply
+are in `remote-support.md` ("Update prompt in the dashboard", "Re-apply after a RustDesk update").

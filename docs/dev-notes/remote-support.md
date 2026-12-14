@@ -45,8 +45,10 @@ TCP 21115-21117 / UDP 21116 to the internet was considered and rejected in favou
   `RemoteSupportWorker.cs` (same values as `serverAuth.ts` / `config.json`; overridable in
   `appsettings.json` for tests only). Without this, any user could point RustDesk at their own
   server or set a password they know.
-- **Replay protection**: the service applies a config only if `version` is greater than the one
-  it applied. `version` = `max(old+1, unix seconds)`, so it keeps rising even after a DB restore.
+- **Replay protection**: the service never applies a `version` lower than the one it applied.
+  A greater one is always applied; the same one only when rustdesk.exe changed since (see
+  "Re-apply after a RustDesk update"). `version` = `max(old+1, unix seconds)`, so it keeps
+  rising even after a DB restore.
 - **Shared password** (explicit user choice 2026-11-12, over per-machine random passwords): a
   user who extracts it from their own machine could reach other machines. Rotate it from Settings
   if it leaks — every online device gets the new one immediately.
@@ -68,15 +70,58 @@ download folder), both admin-only. RustDesk's own files are filtered out of
 `Update-RustDesk.ps1` reads GitHub's latest release, compares with the installed
 `ProductVersion`, downloads `rustdesk-<ver>-x86_64.exe` into `<install>\RustDesk`, checks the
 GitHub-published SHA-256 `digest` and that the Authenticode signer is `O=PURSLANE` (RustDesk's
-publisher), then runs `--silent-install` and waits up to 90 s for the new version. Settings,
-ID and the permanent password survive the reinstall. Console text is English (Windows
-PowerShell 5.1 console + Thai is unreliable).
+publisher), then runs `--silent-install` and waits up to 90 s for the new version. The ID survives, but
+**server/key/password can be lost** (seen on a real machine 2026-12) — the service re-applies
+them, see below. Console text is English (Windows PowerShell 5.1 console + Thai is unreliable).
+
+## Re-apply after a RustDesk update (2026-12-14, bundle 5.19)
+
+Before 5.19 the service applied each config version once; after RustDesk lost its settings the
+server's resend (every reconnect) was skipped as "already applied", so the host had to be set
+again. Manual fix for older installs: press "บันทึกและส่งไปทุกเครื่อง" unchanged (new version) —
+the `?` popover next to that button says so.
+
+- `status.json` keeps `AppliedFingerprint` = rustdesk.exe ProductVersion|size|write time at the
+  last successful apply.
+- The verified signed request (raw `config` + `signature`) is kept in
+  `RemoteSupport\applied\config-request.json`. Users can pre-create folders under ProgramData,
+  so on every service start the folder's whole DACL is replaced (protected, SYSTEM +
+  Administrators only — `icacls /grant:r` would keep a planted explicit entry), owner set to
+  Administrators, a reparse point deleted, and every file inside deleted except the stored copy,
+  which is recreated so it carries only the inherited ACL. The `.tmp` is deleted before each write. It holds the permanent password in plain text — accepted
+  trade-off, admin-only. Re-verified (signature + `version == AppliedVersion`) every time it is
+  loaded; a bad copy is deleted.
+- Fingerprint differs → wait until it is unchanged for 45 s (installer keeps writing) → re-apply
+  from the stored copy, retry every 2 min on failure. A resend of the same version also
+  re-applies when the fingerprint differs, which fixes machines upgraded from <5.19 (no stored
+  copy, empty fingerprint) once, on first dashboard connect.
+- Not re-applied on every start or resend: setting the rendezvous server drops a live session.
+- Why a fingerprint instead of reading `--option custom-rendezvous-server`: the read needs an
+  elevated test we couldn't run, and if it printed nothing the service would re-apply forever.
+- Tests: scratch console project compiling the real `RemoteSupportWorker.cs` with
+  `RemoteSupport:DataDir` / `RustDeskExe` (a `.cmd` logging its args) / a throwaway RSA key
+  (13 checks: pre-created folder with Everyone:F + planted files reset, once-only, older ignored,
+  settle wait, re-apply once, upgrade path, tampered copy rejected, no password in status.json).
+  Non-elevated, the test compiles a copy that also grants the test user (standing in for SYSTEM).
+
+## Update prompt in the dashboard (2026-12-14, dashboard 2.0.14)
+
+After unlock, `RustDeskUpdateBanner` (in `AppShell`) shows "มี RustDesk เวอร์ชันใหม่" with
+"อัปเดตตอนนี้" (runs the same `Update-RustDesk.ps1` via UAC) and "ภายหลัง" (remembers that
+version; a newer one is offered again). `rustDeskUpdateCheck.ts`: GitHub latest release at most
+once a day per machine (60 req/h per IP, the office shares one IP), one attempt per app run on
+failure, state in `userData\rustdesk-update-check.json`; offered only when RustDesk is installed,
+installed ProductVersion (build suffix `+71` dropped) is lower, and the release has
+`rustdesk-<v>-x86_64.exe`. Explicit user choice: prompt + click (UAC), not a silent service-side
+update.
 
 ## Install / uninstall (global uninstaller rules)
 
 - Existing RustDesk → left installed; the service just re-points it at our server (explicit
   user choice) and it is **not** marked as ours.
 - Installed by us → `HKLM\Software\ITAssetSync\RustDeskInstalledByITAssetSync=1`.
+- Uninstall deletes exactly `RemoteSupport\applied\config-request.json` (stored password) and
+  that folder if empty; nothing else under ProgramData.
 - Uninstall offers to remove RustDesk only when that flag is set, asks first (default **No**,
   also the silent-uninstall answer), runs `rustdesk.exe --uninstall`, logs it, then deletes the
   flag.

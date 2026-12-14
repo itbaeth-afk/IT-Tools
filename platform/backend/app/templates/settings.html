@@ -2008,7 +2008,15 @@
                   {% if remote_cfg.password %}เว้นว่างไว้หากไม่ต้องการเปลี่ยน · {% endif %}8-64 ตัวอักษร ภาษาอังกฤษ ตัวเลข หรือสัญลักษณ์
                 </div>
               </div>
-              <button type="submit" class="btn btn-primary btn-sm"><i class="bi bi-save"></i> บันทึกและส่งไปทุกเครื่อง</button>
+              <div class="d-flex align-items-center gap-2">
+                <button type="submit" class="btn btn-primary btn-sm"><i class="bi bi-save"></i> บันทึกและส่งไปทุกเครื่อง</button>
+                <button type="button" class="icon-btn flex-shrink-0" aria-label="เครื่องพนักงานต้องตั้งค่า host ใหม่หลังอัปเดต RustDesk"
+                        data-bs-toggle="popover" data-bs-trigger="focus" data-bs-placement="top"
+                        data-bs-title="อัปเดต RustDesk แล้วต้องตั้งค่า host ใหม่"
+                        data-bs-content="กด “บันทึกและส่งไปทุกเครื่อง” โดยไม่ต้องแก้ค่าใด และเว้นช่องรหัสผ่านไว้ได้ ระบบจะส่งค่าชุดใหม่ เครื่องที่ออนไลน์อยู่จะตั้ง host, Key และรหัสผ่านให้ใหม่ภายในไม่กี่วินาที เครื่องที่ปิดอยู่จะได้รับเมื่อเปิดเครื่อง">
+                  <i class="bi bi-question-circle" aria-hidden="true"></i>
+                </button>
+              </div>
             </form>
           </div>
         </div>

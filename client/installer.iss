@@ -22,7 +22,7 @@
 ; to the dashboard's own package.json or process-control-service's .csproj.
 
 #define MyAppName "IT Asset Sync"
-#define MyAppVersion "5.18"
+#define MyAppVersion "5.19"
 #define MyAppPublisher "IT Department"
 ; No longer bundled -- kept only so upgrade cleanup (InstallDelete below) can remove a leftover
 ; copy + its shortcuts from a machine that installed an older, collector-included version of this
@@ -126,6 +126,12 @@ Filename: "{app}\Dashboard\{#MyDashboardExeName}"; Description: "Launch {#MyDash
 [UninstallRun]
 Filename: "{sys}\sc.exe"; Parameters: "stop {#MyServiceName}"; Flags: runhidden; RunOnceId: "StopITAssetSyncProcessControlService"
 Filename: "{sys}\sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidden; RunOnceId: "DeleteITAssetSyncProcessControlService"
+
+[UninstallDelete]
+; The service's kept copy of the signed RustDesk config holds the permanent password -- remove
+; exactly that file (and its folder only if empty). Nothing else under ProgramData is touched.
+Type: files; Name: "{commonappdata}\ITAssetSync\RemoteSupport\applied\config-request.json"
+Type: dirifempty; Name: "{commonappdata}\ITAssetSync\RemoteSupport\applied"
 
 [Code]
 // The collector is no longer bundled by this installer (see the header comment), but a machine

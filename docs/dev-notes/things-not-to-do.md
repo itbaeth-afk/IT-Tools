@@ -1849,3 +1849,11 @@
   supervisor can broaden it to a specific admin via
   `User.can_transfer_tickets`, checked through `_can_transfer_tickets(me)`
   instead. Self-claim (`/tickets/{id}/claim`) is unaffected either way.
+- Don't make `RemoteSupportWorker` re-apply the RustDesk config on every service start or every
+  same-version resend — setting the rendezvous server drops a live remote session. Re-apply only
+  when rustdesk.exe's fingerprint changed (see remote-support.md "Re-apply after a RustDesk
+  update"), and never apply a lower version.
+- Don't loosen the ACL of `RemoteSupport\applied\` or move its file under `inbox\` — it holds the
+  permanent password; it must stay SYSTEM + Administrators only, and is re-verified on load.
+- Don't make the dashboard's RustDesk update check poll GitHub on a timer — at most once a day per
+  machine (60 unauthenticated requests/hour per office IP).

@@ -15,6 +15,7 @@ import { AssetSyncClient } from './assetSync/assetSyncClient'
 import { getAssetSystemInfoDiagnostic } from './assetSync/assetInfoService'
 import { runDailyAssetSyncIfDue } from './assetSync/dailyAssetSync'
 import { WindowsSettingService } from './windowsSetting/windowsSettingService'
+import { RustDeskUpdateCheck } from './windowsSetting/rustDeskUpdateCheck'
 import { rustDeskSetupDir } from './remoteSupport/remoteSupport'
 import type { AssetSubmitData } from '@shared/assetSync'
 import type { WindowsSettingDeepLink } from '@shared/windowsSetting'
@@ -145,6 +146,7 @@ if (!gotSingleInstanceLock) {
   let endpointBridge!: EndpointBridge
   let assetSyncClient!: AssetSyncClient
   let windowsSettingService!: WindowsSettingService
+  let rustDeskUpdateCheck!: RustDeskUpdateCheck
 
   app.on('second-instance', (_event, _argv, _cwd, additionalData) => {
     const data = (additionalData ?? {}) as SecondInstanceData
@@ -792,6 +794,10 @@ if (!gotSingleInstanceLock) {
       windowsSettingService.removeWebExperiencePack()
     )
     ipcMain.handle('windowsSetting:update-rustdesk', () => windowsSettingService.updateRustDesk())
+    ipcMain.handle('windowsSetting:check-rustdesk-update', () => rustDeskUpdateCheck.check())
+    ipcMain.handle('windowsSetting:dismiss-rustdesk-update', (_event, latest: unknown) => {
+      if (typeof latest === 'string' && latest.length <= 32) rustDeskUpdateCheck.dismiss(latest)
+    })
   }
 
   app.whenReady().then(() => {
@@ -841,6 +847,7 @@ if (!gotSingleInstanceLock) {
     const rustDeskUpdateScriptPath = isDev
       ? join(app.getAppPath(), 'resources', 'rustdesk', 'Update-RustDesk.ps1')
       : join(process.resourcesPath, 'rustdesk', 'Update-RustDesk.ps1')
+    rustDeskUpdateCheck = new RustDeskUpdateCheck(join(app.getPath('userData'), 'rustdesk-update-check.json'))
     windowsSettingService = new WindowsSettingService(
       smartCleanScriptPath,
       rustDeskUpdateScriptPath,

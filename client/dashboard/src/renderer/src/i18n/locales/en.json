@@ -429,5 +429,12 @@
       "confirm": "If a newer version exists it is downloaded from RustDesk's publisher, its signature is checked, and it is installed over the current one. An open Remote Support session will drop briefly.",
       "confirmButton": "Update"
     }
+  },
+  "rustDeskUpdate": {
+    "title": "A new RustDesk version is available",
+    "versions": "This PC has version {{installed}}. The latest is {{latest}}.",
+    "update": "Update now",
+    "later": "Later",
+    "close": "Close"
   }
 }

@@ -13,6 +13,11 @@
 // 10/11 features), so those two keep using shell.openExternal() here.
 export type WindowsSettingDeepLink = 'delivery-optimization' | 'display-language'
 
+export interface RustDeskUpdateInfo {
+  installed: string
+  latest: string
+}
+
 export interface WindowsSettingResult {
   ok: boolean
   error?: string
@@ -53,4 +58,8 @@ export interface WindowsSettingApi {
   /** Runs the bundled Update-RustDesk.ps1 in a new elevated console -- Windows shows a UAC prompt
    * first. The caller must confirm first. */
   updateRustDesk: () => Promise<WindowsSettingResult>
+  /** A newer RustDesk the admin hasn't put off yet, or null. Asks GitHub at most once a day. */
+  checkRustDeskUpdate: () => Promise<RustDeskUpdateInfo | null>
+  /** "Later": stop offering this version (a newer one is offered again). */
+  dismissRustDeskUpdate: (latest: string) => Promise<void>
 }
