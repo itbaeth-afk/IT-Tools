@@ -73,6 +73,9 @@ GitHub-published SHA-256 `digest` and that the Authenticode signer is `O=PURSLAN
 publisher), then runs `--silent-install` and waits up to 90 s for the new version. The ID survives, but
 **server/key/password can be lost** (seen on a real machine 2026-12) — the service re-applies
 them, see below. Console text is English (Windows PowerShell 5.1 console + Thai is unreliable).
+Launched without `-NoExit` (2026-12-14, dashboard 2.0.15 / bundle 5.20, user request): on success
+or "already up to date" the window closes itself after 3 s; on failure it waits for Enter so the
+error can be read.
 
 ## Re-apply after a RustDesk update (2026-12-14, bundle 5.19)
 

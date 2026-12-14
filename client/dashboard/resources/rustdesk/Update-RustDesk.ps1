@@ -34,6 +34,7 @@ try {
     if ($current -and $current -ge $latest) {
         Write-Host ''
         Write-Host 'RustDesk is already up to date.' -ForegroundColor Green
+        Start-Sleep -Seconds 3
         return
     }
 
@@ -69,10 +70,14 @@ try {
             Remove-Item -Force -ErrorAction SilentlyContinue
         Write-Host ''
         Write-Host "RustDesk updated to $now." -ForegroundColor Green
+        Start-Sleep -Seconds 3
     } else {
         throw "Installation did not finish (installed version: $now)."
     }
 } catch {
     Write-Host ''
     Write-Host "Update failed: $($_.Exception.Message)" -ForegroundColor Red
+    # Launched without -NoExit, so keep the window open until the error has been read.
+    Write-Host ''
+    Read-Host 'Press Enter to close this window' | Out-Null
 }

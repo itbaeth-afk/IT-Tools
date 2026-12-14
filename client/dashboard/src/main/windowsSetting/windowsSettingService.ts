@@ -238,12 +238,13 @@ export class WindowsSettingService {
   // The script checks GitHub's latest release, downloads into rustDeskSetupDir (Program Files,
   // trusted by Process Control), verifies the publisher signature + published SHA-256, then runs
   // RustDesk's own --silent-install. Same quoted single-string -ArgumentList as runSmartClean().
+  // No -NoExit: the script closes its own window on success and waits for Enter on failure.
   updateRustDesk(): Promise<WindowsSettingResult> {
     if (!existsSync(this.rustDeskUpdateScriptPath)) {
       return Promise.resolve({ ok: false, error: 'script_missing' })
     }
     return this.launchElevatedPowerShell(
-      `-NoProfile -ExecutionPolicy Bypass -NoExit -File "${this.rustDeskUpdateScriptPath}" -SetupDir "${this.rustDeskSetupDir}"`
+      `-NoProfile -ExecutionPolicy Bypass -File "${this.rustDeskUpdateScriptPath}" -SetupDir "${this.rustDeskSetupDir}"`
     )
   }
 
