@@ -1857,3 +1857,5 @@
   permanent password; it must stay SYSTEM + Administrators only, and is re-verified on load.
 - Don't make the dashboard's RustDesk update check poll GitHub on a timer — at most once a day per
   machine (60 unauthenticated requests/hour per office IP).
+- Don't `Start-Process -Wait` an installer that launches its app (RustDesk) — PS 5.1 waits for every
+  descendant, so the script hangs until the user quits the app. Use `-PassThru` + `WaitForExit()`.

@@ -76,6 +76,13 @@ them, see below. Console text is English (Windows PowerShell 5.1 console + Thai 
 Launched without `-NoExit` (2026-12-14, dashboard 2.0.15 / bundle 5.20, user request): on success
 or "already up to date" the window closes itself after 3 s; on failure it waits for Enter so the
 error can be read.
+Dashboard 2.0.16 / bundle 5.21 (seen on a real machine): never `Start-Process -Wait` the installer —
+in PS 5.1 it waits for all descendants, including the RustDesk tray app the installer leaves
+running, so the window hung until the tray was quit. Use `-PassThru` + `WaitForExit(120 s)`, then
+the version poll. Also an update over an existing install left RustDesk's own service stopped:
+after the version check the script finds the service by `rustdesk.exe` path in `PathName`, waits
+20 s for it, else sets it Automatic and starts it (failure → error, window stays open). The
+installer-launched (elevated) RustDesk window is left alone — user chose no restart.
 
 ## Re-apply after a RustDesk update (2026-12-14, bundle 5.19)
 

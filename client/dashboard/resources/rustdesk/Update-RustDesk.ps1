@@ -18,6 +18,27 @@ function Get-InstalledVersion {
     try { return [version]($v -replace '[^0-9.].*$', '') } catch { return $null }
 }
 
+function Get-RustDeskService {
+    Get-CimInstance Win32_Service | Where-Object { $_.PathName -and $_.PathName.ToLowerInvariant().Contains($installedExe.ToLowerInvariant()) } |
+        Select-Object -First 1
+}
+
+# An update over an existing install can leave RustDesk's own service stopped.
+function Confirm-RustDeskServiceRunning {
+    $deadline = (Get-Date).AddSeconds(20)
+    do {
+        $svc = Get-RustDeskService
+        if ($svc -and $svc.State -eq 'Running') { return }
+        Start-Sleep -Seconds 2
+    } while ((Get-Date) -lt $deadline)
+    if (-not $svc) { throw 'RustDesk service is not installed.' }
+
+    Write-Host 'Starting the RustDesk service ...'
+    if ($svc.StartMode -ne 'Auto') { Set-Service -Name $svc.Name -StartupType Automatic }
+    Start-Service -Name $svc.Name
+    (Get-Service -Name $svc.Name).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+}
+
 try {
     Write-Host 'Checking the latest RustDesk release...'
     $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest' `
@@ -58,13 +79,17 @@ try {
     }
 
     Write-Host "Installing RustDesk $latest ..."
-    Start-Process -FilePath $target -ArgumentList '--silent-install' -Wait
+    # Not -Wait: in Windows PowerShell 5.1 it also waits for every process the installer starts,
+    # including the RustDesk tray app it leaves running, so the window would never close.
+    $installer = Start-Process -FilePath $target -ArgumentList '--silent-install' -PassThru
+    $installer.WaitForExit(120000) | Out-Null
     # The installer hands the copy over to a helper and can return before it finishes.
     $deadline = (Get-Date).AddSeconds(90)
     while ((Get-Date) -lt $deadline -and -not ((Get-InstalledVersion) -ge $latest)) { Start-Sleep -Seconds 2 }
 
     $now = Get-InstalledVersion
     if ($now -and $now -ge $latest) {
+        Confirm-RustDeskServiceRunning
         # Keep only the installer just used.
         Get-ChildItem -Path $SetupDir -Filter 'rustdesk-*.exe' | Where-Object { $_.Name -ne $assetName } |
             Remove-Item -Force -ErrorAction SilentlyContinue
